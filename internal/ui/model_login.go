@@ -17,7 +17,11 @@ import (
 // passes the app, which then starts in the tray without showing its window.
 const HiddenFlag = "hidden"
 
-const defaultDarwinBundleID = "io.github.ironpark.gvx-desktop"
+var (
+	loginExecutableFunc = currentLoginExecutable
+	loginAppIDFunc      = ggui.AppID
+	setOpenAtLoginFunc  = ggui.SetOpenAtLogin
+)
 
 // The registration of a start at login is ggui's, named for the app's id:
 // the bundle identifier, the id ggui build links in, or the one main gives
@@ -25,15 +29,23 @@ const defaultDarwinBundleID = "io.github.ironpark.gvx-desktop"
 // built otherwise has the last only once SingleInstance has run, so the
 // registration is read no sooner than Start.
 
-// loginCommand is what a start at login runs, the program running now and
-// its flag, as the settings remember it.
-func loginCommand() string {
+func currentLoginExecutable() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
+	}
+	return exe, nil
+}
+
+// loginCommand is what a start at login runs, the program running now and
+// its flag, as the settings remember it.
+func loginCommand() string {
+	exe, err := loginExecutableFunc()
+	if err != nil {
+		return ""
 	}
 	return loginCommandFor(goruntime.GOOS, exe)
 }
@@ -68,44 +80,22 @@ func appBundleForExecutable(exe string) string {
 	return bundle
 }
 
-// bundleIdentifierFromPlist extracts CFBundleIdentifier from a macOS Info.plist
-// XML file, returning "" if unreadable or absent.
-func bundleIdentifierFromPlist(plistPath string) string {
-	b, err := os.ReadFile(plistPath)
-	if err != nil {
-		return ""
+// sanitizeLaunchAgentID matches ggui's placementDirName filename sanitization
+// so the LaunchAgent filename and Label always agree with ggui.OpenAtLogin and
+// ggui.SetOpenAtLogin(false).
+func sanitizeLaunchAgentID(id string) string {
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case r < ' ', strings.ContainsRune(`/\:*?"<>|`, r):
+			return '_'
+		}
+		return r
+	}, id)
+	name = strings.Trim(name, ". ")
+	if name == "" {
+		return "ggui"
 	}
-	dec := xml.NewDecoder(bytes.NewReader(b))
-	wantString := false
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return ""
-		}
-		se, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		switch se.Name.Local {
-		case "key":
-			var key string
-			if err := dec.DecodeElement(&key, &se); err != nil {
-				return ""
-			}
-			wantString = key == "CFBundleIdentifier"
-		case "string":
-			if !wantString {
-				continue
-			}
-			var val string
-			if err := dec.DecodeElement(&val, &se); err != nil {
-				return ""
-			}
-			return strings.TrimSpace(val)
-		default:
-			wantString = false
-		}
-	}
+	return name
 }
 
 // launchAgentForOpen builds a macOS LaunchAgent plist that starts bundle via
@@ -113,7 +103,7 @@ func bundleIdentifierFromPlist(plistPath string) string {
 // executing the app bundle's binary directly from launchd (which triggers
 // AMFI Launch Constraint Violation on modern macOS for ad-hoc signed bundles
 // carrying virtualization entitlements and provenance metadata).
-func launchAgentForOpen(id, bundle string, args ...string) []byte {
+func launchAgentForOpen(label, bundleID, bundle string, args ...string) []byte {
 	var b bytes.Buffer
 	writeXML := func(s string) {
 		_ = xml.EscapeText(&b, []byte(s))
@@ -124,8 +114,16 @@ func launchAgentForOpen(id, bundle string, args ...string) []byte {
 <dict>
 	<key>Label</key>
 	<string>`)
-	writeXML(id)
-	b.WriteString(`</string>
+	writeXML(label)
+	b.WriteString(`</string>`)
+	if bundleID != "" {
+		b.WriteString(`
+	<key>AssociatedBundleIdentifiers</key>
+	<string>`)
+		writeXML(bundleID)
+		b.WriteString(`</string>`)
+	}
+	b.WriteString(`
 	<key>ProgramArguments</key>
 	<array>
 		<string>/usr/bin/open</string>
@@ -152,28 +150,27 @@ func launchAgentForOpen(id, bundle string, args ...string) []byte {
 	return b.Bytes()
 }
 
-// rewriteBundleLaunchAgent rewrites the LaunchAgent plist for a macOS .app
-// bundle so launchd invokes `/usr/bin/open -g -a <bundle> --args ...`.
-func rewriteBundleLaunchAgent(home, exe string, args ...string) error {
+// writeBundleLaunchAgent atomically writes the LaunchAgent plist for a macOS
+// .app bundle under the sanitized appID so launchd invokes
+// `/usr/bin/open -g -a <bundle> --args ...` and ggui.OpenAtLogin /
+// ggui.SetOpenAtLogin(false) manage the exact same plist file.
+func writeBundleLaunchAgent(home, appID, exe string, args ...string) error {
 	bundle := appBundleForExecutable(exe)
 	if bundle == "" {
 		return nil
 	}
-	id := bundleIdentifierFromPlist(filepath.Join(bundle, "Contents", "Info.plist"))
-	if id == "" {
-		id = defaultDarwinBundleID
-	}
+	plistID := sanitizeLaunchAgentID(appID)
 	dir := filepath.Join(home, "Library", "LaunchAgents")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	dst := filepath.Join(dir, id+".plist")
-	tmp, err := os.CreateTemp(dir, id+".plist.*")
+	dst := filepath.Join(dir, plistID+".plist")
+	tmp, err := os.CreateTemp(dir, "."+plistID+".plist-*")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.Write(launchAgentForOpen(id, bundle, args...)); err != nil {
+	if _, err := tmp.Write(launchAgentForOpen(plistID, strings.TrimSpace(appID), bundle, args...)); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return err
@@ -207,11 +204,18 @@ func (m *Model) SetAutostart(on bool) {
 // registerLogin registers the start at login, or takes it away, and
 // remembers what it registered.
 func (m *Model) registerLogin(on bool) error {
-	if err := ggui.SetOpenAtLogin(on, "-"+HiddenFlag); err != nil {
-		return err
-	}
 	if on {
-		if err := rewriteDarwinBundleLoginItem("-" + HiddenFlag); err != nil {
+		handled, err := setDarwinBundleLoginItem("-" + HiddenFlag)
+		if err != nil {
+			return err
+		}
+		if !handled {
+			if err := setOpenAtLoginFunc(true, "-"+HiddenFlag); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := setOpenAtLoginFunc(false, "-"+HiddenFlag); err != nil {
 			return err
 		}
 	}

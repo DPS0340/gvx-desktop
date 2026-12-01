@@ -115,12 +115,9 @@ func TestAppBundleLaunchAgentUsesOpen(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	plist := `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-	<key>CFBundleIdentifier</key>
-	<string>io.github.ironpark.gvx-desktop</string>
-</dict></plist>`
-	if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+	// Simulate a binary Info.plist (bplist00): writeBundleLaunchAgent must use
+	// the supplied ggui.AppID rather than XML-parsing Info.plist.
+	if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte("bplist00\x00\x01"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -138,16 +135,25 @@ func TestAppBundleLaunchAgentUsesOpen(t *testing.T) {
 		t.Fatalf("loginCommandFor(linux, bundle) = %q", got)
 	}
 
-	if err := rewriteBundleLaunchAgent(home, exe, "-"+HiddenFlag); err != nil {
-		t.Fatalf("rewriteBundleLaunchAgent: %v", err)
+	const customID = "com.example.custom/gvx:desktop"
+	if got := sanitizeLaunchAgentID(customID); got != "com.example.custom_gvx_desktop" {
+		t.Fatalf("sanitizeLaunchAgentID = %q", got)
 	}
-	data, err := os.ReadFile(filepath.Join(home, "Library", "LaunchAgents", "io.github.ironpark.gvx-desktop.plist"))
+	if got := sanitizeLaunchAgentID(" . . "); got != "ggui" {
+		t.Fatalf("sanitizeLaunchAgentID(blank) = %q, want ggui", got)
+	}
+
+	if err := writeBundleLaunchAgent(home, customID, exe, "-"+HiddenFlag); err != nil {
+		t.Fatalf("writeBundleLaunchAgent: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "Library", "LaunchAgents", "com.example.custom_gvx_desktop.plist"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(data)
 	for _, want := range []string{
-		"<string>io.github.ironpark.gvx-desktop</string>",
+		"<key>Label</key>\n\t<string>com.example.custom_gvx_desktop</string>",
+		"<key>AssociatedBundleIdentifiers</key>\n\t<string>com.example.custom/gvx:desktop</string>",
 		"<string>/usr/bin/open</string>",
 		"<string>-g</string>",
 		"<string>-a</string>",

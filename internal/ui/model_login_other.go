@@ -2,4 +2,4 @@
 
 package ui
 
-func rewriteDarwinBundleLoginItem(args ...string) error { return nil }
+func setDarwinBundleLoginItem(args ...string) (bool, error) { return false, nil }

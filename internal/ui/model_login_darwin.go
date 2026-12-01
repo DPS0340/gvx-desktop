@@ -2,25 +2,23 @@
 
 package ui
 
-import (
-	"os"
-	"path/filepath"
-)
+import "os"
 
-func rewriteDarwinBundleLoginItem(args ...string) error {
-	exe, err := os.Executable()
+// setDarwinBundleLoginItem writes the macOS LaunchAgent plist directly for an
+// enclosing .app bundle so launchd launches it via `/usr/bin/open` in a single
+// atomic write rather than writing a direct-exec plist via ggui first. It
+// reports handled=false when the current binary is not inside a .app bundle.
+func setDarwinBundleLoginItem(args ...string) (bool, error) {
+	exe, err := loginExecutableFunc()
 	if err != nil {
-		return nil
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
+		return false, err
 	}
 	if appBundleForExecutable(exe) == "" {
-		return nil
+		return false, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		return true, err
 	}
-	return rewriteBundleLaunchAgent(home, exe, args...)
+	return true, writeBundleLaunchAgent(home, loginAppIDFunc(), exe, args...)
 }

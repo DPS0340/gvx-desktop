@@ -147,6 +147,8 @@ func run(st store.Store, dir string, hidden bool) error {
 	if errors.Is(err, gguiruntime.ErrRunning) {
 		return nil
 	}
+	endActivity := beginBackgroundActivity()
+	defer endActivity()
 	// An interrupt or termination of the app ends it the same way a quit
 	// does, so its sandboxes are stopped rather than orphaned.
 	sigs := make(chan os.Signal, 1)

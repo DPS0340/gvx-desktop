@@ -100,6 +100,11 @@ entitlements = "assets/entitlements.plist"
 # English only: the panels it shows for the app, such as the one that picks
 # a file, are English, and System Settings offers the app no language.
 CFBundleLocalizations = ["en", "ko", "ja", "zh-Hans", "zh-Hant", "de", "hi"]
+# GVX Desktop hosts live sandboxes, the Docker Engine API, and the container
+# overlay network while hidden in the menu bar; macOS must never terminate it
+# silently without running graceful sandbox shutdown.
+NSSupportsAutomaticTermination = false
+NSSupportsSuddenTermination = false
 
 # How to reach the notary service: a notarytool keychain profile (made
 # once with xcrun notarytool store-credentials NAME), an App Store

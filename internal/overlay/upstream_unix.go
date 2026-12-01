@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -33,41 +34,58 @@ func parseResolvConf(s string) []string {
 	return out
 }
 
-// parseScutilDNS extracts reachable global nameservers from `scutil --dns`
-// output in resolver order. On macOS, /etc/resolv.conf frequently lists only a
-// subset of resolvers (for example, a VPN's supplemental resolver such as
-// Tailscale MagicDNS) while omitting the primary fallback resolvers listed in
-// scutil's main "DNS configuration" section.
+// parseScutilDNS extracts reachable global and domain-scoped nameservers from
+// `scutil --dns` output in resolver order. On macOS, /etc/resolv.conf
+// frequently lists only a subset of resolvers (for example, a VPN's
+// supplemental resolver such as Tailscale MagicDNS) while omitting the primary
+// fallback resolvers or split-DNS domain blocks listed in scutil's primary
+// "DNS configuration" section.
 //
-// Scoped query resolvers, domain-specific resolvers, mDNS resolvers, and
-// unreachable resolvers are skipped.
-func parseScutilDNS(s string) []string {
+// Secondary sections (scoped queries, service-specific queries), mDNS
+// resolvers, and unreachable resolvers are skipped.
+func parseScutilDNS(s string) upstreamConfig {
 	var (
-		out         []string
+		cfg         upstreamConfig
+		domainIndex = map[string]int{}
 		inBlock     bool
-		hasDomain   bool
+		domain      string
+		port        string
 		isMDNS      bool
 		unreachable bool
-		block       []string
+		addrs       []netip.Addr
 	)
 	flush := func() {
-		if inBlock && !hasDomain && !isMDNS && !unreachable {
-			for _, srv := range block {
-				if !slices.Contains(out, srv) {
-					out = append(out, srv)
+		if inBlock && !isMDNS && !unreachable && len(addrs) > 0 {
+			if port == "" {
+				port = "53"
+			}
+			var srvs []string
+			for _, a := range addrs {
+				srv := net.JoinHostPort(a.String(), port)
+				if !slices.Contains(srvs, srv) {
+					srvs = append(srvs, srv)
 				}
+			}
+			if domain == "" {
+				cfg.global = mergeDNSServers(cfg.global, srvs)
+			} else if idx, ok := domainIndex[domain]; ok {
+				cfg.domains[idx].servers = mergeDNSServers(cfg.domains[idx].servers, srvs)
+			} else {
+				domainIndex[domain] = len(cfg.domains)
+				cfg.domains = append(cfg.domains, domainServers{domain: domain, servers: srvs})
 			}
 		}
 		inBlock = false
-		hasDomain = false
+		domain = ""
+		port = "53"
 		isMDNS = false
 		unreachable = false
-		block = block[:0]
+		addrs = addrs[:0]
 	}
 
 	for raw := range strings.SplitSeq(s, "\n") {
 		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "DNS configuration (for scoped queries)") {
+		if strings.HasPrefix(line, "DNS configuration (") {
 			break
 		}
 		if strings.HasPrefix(line, "resolver #") {
@@ -86,13 +104,15 @@ func parseScutilDNS(s string) []string {
 		val = strings.TrimSpace(val)
 		switch {
 		case strings.HasPrefix(key, "nameserver["):
-			if srv, ok := normalizeNameserver(val); ok {
-				block = append(block, srv)
+			if a, ok := parseNameserverAddr(val); ok {
+				addrs = append(addrs, a)
+			}
+		case key == "port":
+			if p, err := strconv.Atoi(val); err == nil && p >= 1 && p <= 65535 {
+				port = strconv.Itoa(p)
 			}
 		case key == "domain":
-			if val != "" {
-				hasDomain = true
-			}
+			domain = strings.ToLower(strings.Trim(val, "."))
 		case key == "options":
 			if slices.Contains(strings.Fields(strings.ToLower(val)), "mdns") {
 				isMDNS = true
@@ -104,29 +124,32 @@ func parseScutilDNS(s string) []string {
 		}
 	}
 	flush()
-	return out
+	slices.SortStableFunc(cfg.domains, func(a, b domainServers) int {
+		return len(b.domain) - len(a.domain)
+	})
+	return cfg
 }
 
-func normalizeNameserver(raw string) (string, bool) {
+func parseNameserverAddr(raw string) (netip.Addr, bool) {
 	host, _, _ := strings.Cut(strings.TrimSpace(raw), "%") // fe80::1%en0
 	a, err := netip.ParseAddr(host)
 	if err != nil {
-		return "", false
+		return netip.Addr{}, false
+	}
+	a = a.Unmap()
+	if !a.IsValid() || a.IsUnspecified() {
+		return netip.Addr{}, false
 	}
 	if a.Is6() && a.IsLinkLocalUnicast() {
+		return netip.Addr{}, false
+	}
+	return a, true
+}
+
+func normalizeNameserver(raw string) (string, bool) {
+	a, ok := parseNameserverAddr(raw)
+	if !ok {
 		return "", false
 	}
 	return net.JoinHostPort(a.String(), "53"), true
-}
-
-func mergeDNSServers(lists ...[]string) []string {
-	var out []string
-	for _, list := range lists {
-		for _, srv := range list {
-			if srv != "" && !slices.Contains(out, srv) {
-				out = append(out, srv)
-			}
-		}
-	}
-	return out
 }

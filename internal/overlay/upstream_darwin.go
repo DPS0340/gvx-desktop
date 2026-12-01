@@ -10,16 +10,18 @@ import (
 
 const scutilDNSTimeout = 2 * time.Second
 
-// hostDNSServers discovers reachable global nameservers on macOS via
-// `scutil --dns`, merging any entries from /etc/resolv.conf as fallback.
-// On macOS, /etc/resolv.conf can omit primary resolvers when a supplemental
-// VPN resolver (such as Tailscale MagicDNS) is installed.
-func hostDNSServers() []string {
+// hostDNSConfig discovers reachable global and domain-scoped nameservers on
+// macOS via `scutil --dns`, merging any entries from /etc/resolv.conf as
+// global fallback. On macOS, /etc/resolv.conf can omit primary resolvers or
+// split-DNS domain blocks when a supplemental VPN resolver (such as Tailscale
+// MagicDNS) is installed.
+func hostDNSConfig() upstreamConfig {
 	ctx, cancel := context.WithTimeout(context.Background(), scutilDNSTimeout)
 	defer cancel()
-	var fromScutil []string
+	var cfg upstreamConfig
 	if out, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--dns").Output(); err == nil {
-		fromScutil = parseScutilDNS(string(out))
+		cfg = parseScutilDNS(string(out))
 	}
-	return mergeDNSServers(fromScutil, resolvConfServers())
+	cfg.global = mergeDNSServers(cfg.global, resolvConfServers())
+	return cfg
 }

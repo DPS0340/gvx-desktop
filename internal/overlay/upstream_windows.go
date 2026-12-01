@@ -10,6 +10,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// hostDNSConfig returns the DNS servers of the adapters that are up.
+func hostDNSConfig() upstreamConfig {
+	return upstreamConfig{global: hostDNSServers()}
+}
+
 // hostDNSServers returns the DNS servers of the adapters that are up.
 func hostDNSServers() []string {
 	size := uint32(15 << 10)

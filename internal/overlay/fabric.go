@@ -183,7 +183,7 @@ func New(logf func(string, ...any)) *Fabric {
 	}
 	f := &Fabric{
 		logf:    logf,
-		up:      &upstreams{discover: hostDNSServers},
+		up:      &upstreams{discover: hostDNSConfig},
 		peers:   map[string]*peer{},
 		members: map[string]Member{},
 	}
@@ -511,7 +511,6 @@ func (f *Fabric) rebuildLocked() {
 // Close stops the hub and the DNS servers.
 func (f *Fabric) Close() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.closed = true
 	for id := range f.peers {
 		f.leaveLocked(id)
@@ -522,6 +521,10 @@ func (f *Fabric) Close() {
 		f.hub = nil
 	}
 	f.rebuildLocked()
+	f.mu.Unlock()
+	if f.up != nil {
+		f.up.close()
+	}
 }
 
 // CanReach reports whether a packet from src may reach dst: both are

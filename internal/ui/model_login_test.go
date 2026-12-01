@@ -107,3 +107,59 @@ func TestStartAtLogin(t *testing.T) {
 		t.Errorf("the entry of an older build was not replaced: %s", data)
 	}
 }
+
+func TestAppBundleLaunchAgentUsesOpen(t *testing.T) {
+	home := t.TempDir()
+	bundle := filepath.Join(home, "Applications", "GVX Desktop.app")
+	exe := filepath.Join(bundle, "Contents", "MacOS", "gvx-desktop")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.ironpark.gvx-desktop</string>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := appBundleForExecutable(exe); got != bundle {
+		t.Fatalf("appBundleForExecutable = %q, want %q", got, bundle)
+	}
+	if got := appBundleForExecutable("/usr/local/bin/gvx-desktop"); got != "" {
+		t.Fatalf("appBundleForExecutable(non-bundle) = %q, want empty", got)
+	}
+	wantCmd := "/usr/bin/open -g -a " + bundle + " --args -" + HiddenFlag
+	if got := loginCommandFor("darwin", exe); got != wantCmd {
+		t.Fatalf("loginCommandFor(darwin, bundle) = %q, want %q", got, wantCmd)
+	}
+	if got := loginCommandFor("linux", exe); got != exe+" -"+HiddenFlag {
+		t.Fatalf("loginCommandFor(linux, bundle) = %q", got)
+	}
+
+	if err := rewriteBundleLaunchAgent(home, exe, "-"+HiddenFlag); err != nil {
+		t.Fatalf("rewriteBundleLaunchAgent: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "Library", "LaunchAgents", "io.github.ironpark.gvx-desktop.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	for _, want := range []string{
+		"<string>io.github.ironpark.gvx-desktop</string>",
+		"<string>/usr/bin/open</string>",
+		"<string>-g</string>",
+		"<string>-a</string>",
+		"<string>" + bundle + "</string>",
+		"<string>--args</string>",
+		"<string>-" + HiddenFlag + "</string>",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("plist missing %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, exe) {
+		t.Errorf("plist must not invoke bundle executable directly:\n%s", s)
+	}
+}

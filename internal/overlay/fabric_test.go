@@ -518,3 +518,85 @@ func TestDirectPeerPacketsDNSAndHubBridge(t *testing.T) {
 		t.Fatal("dpA.Recv should return ok=false after Leave")
 	}
 }
+
+func fakeUpstreamWithRCode(t *testing.T, rcode dnsmessage.RCode, ip [4]byte) string {
+	t.Helper()
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, a, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var m dnsmessage.Message
+			if m.Unpack(buf[:n]) != nil {
+				continue
+			}
+			m.Response = true
+			m.RCode = rcode
+			if rcode == dnsmessage.RCodeSuccess {
+				m.Answers = []dnsmessage.Resource{{
+					Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 1},
+					Body:   &dnsmessage.AResource{A: ip},
+				}}
+			}
+			out, _ := m.Pack()
+			pc.WriteTo(out, a)
+		}
+	}()
+	return pc.LocalAddr().String()
+}
+
+func TestUpstreamsFailoverOnServfailAndRefused(t *testing.T) {
+	servfailSrv := fakeUpstreamWithRCode(t, dnsmessage.RCodeServerFailure, [4]byte{})
+	refusedSrv := fakeUpstreamWithRCode(t, dnsmessage.RCodeRefused, [4]byte{})
+	goodSrv := fakeUpstreamWithRCode(t, dnsmessage.RCodeSuccess, [4]byte{198, 51, 100, 7})
+
+	f := New(t.Logf)
+	f.up.discover = func() []string { return []string{servfailSrv, refusedSrv, goodSrv} }
+	t.Cleanup(f.Close)
+
+	_, dnsAddr, err := f.Join("c1", []netip.Prefix{pfx("10.89.1.2/24")}, JoinOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := aRecords(query(t, dnsAddr, "udp", "example.com", dnsmessage.TypeA))
+	if !slices.Equal(got, []string{"198.51.100.7"}) {
+		t.Fatalf("failover A records = %v, want [198.51.100.7]", got)
+	}
+}
+
+func TestUpstreamsFallbackToSystemResolverWhenAllFail(t *testing.T) {
+	servfailSrv := fakeUpstreamWithRCode(t, dnsmessage.RCodeServerFailure, [4]byte{})
+
+	f := New(t.Logf)
+	f.up.discover = func() []string { return []string{servfailSrv} }
+	f.up.system = func(_ context.Context, q []byte, question dnsmessage.Question) ([]byte, error) {
+		var p dnsmessage.Parser
+		h, err := p.Start(q)
+		if err != nil {
+			return nil, err
+		}
+		return local(h, question, []netip.Addr{addr("203.0.113.42")}), nil
+	}
+	t.Cleanup(f.Close)
+
+	_, dnsAddr, err := f.Join("c1", []netip.Prefix{pfx("10.89.1.2/24")}, JoinOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := aRecords(query(t, dnsAddr, "udp", "example.com", dnsmessage.TypeA))
+	if !slices.Equal(got, []string{"203.0.113.42"}) {
+		t.Fatalf("system fallback A records = %v, want [203.0.113.42]", got)
+	}
+	// Non-A/AAAA queries must preserve the upstream SERVFAIL rather than
+	// synthesizing NOTIMP from systemAnswer.
+	if m := query(t, dnsAddr, "udp", "example.com", dnsmessage.TypeTXT); m.RCode != dnsmessage.RCodeServerFailure {
+		t.Fatalf("TXT RCode when upstream fails = %v, want SERVFAIL", m.RCode)
+	}
+}

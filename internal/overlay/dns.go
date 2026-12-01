@@ -214,41 +214,94 @@ func failure(h dnsmessage.Header, q dnsmessage.Question, rcode dnsmessage.RCode)
 // upstreams are the host's DNS servers, read again now and then so a
 // change of network reaches the containers.
 type upstreams struct {
-	mu      sync.Mutex
-	servers []string
-	read    time.Time
+	mu         sync.Mutex
+	discoverMu sync.Mutex
+	servers    []string
+	read       time.Time
 	// discover returns the servers as host:port; tests replace it.
 	discover func() []string
+	// system resolves A/AAAA queries via the host OS when no upstream succeeds;
+	// nil uses systemAnswer.
+	system func(ctx context.Context, q []byte, question dnsmessage.Question) ([]byte, error)
 }
 
 const upstreamsTTL = 30 * time.Second
 
 func (u *upstreams) list() []string {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.read.IsZero() || time.Since(u.read) > upstreamsTTL {
-		u.servers = u.discover()
-		u.read = time.Now()
+	if !u.read.IsZero() && time.Since(u.read) <= upstreamsTTL {
+		servers := u.servers
+		u.mu.Unlock()
+		return servers
 	}
-	return u.servers
+	u.mu.Unlock()
+
+	u.discoverMu.Lock()
+	defer u.discoverMu.Unlock()
+
+	u.mu.Lock()
+	if !u.read.IsZero() && time.Since(u.read) <= upstreamsTTL {
+		servers := u.servers
+		u.mu.Unlock()
+		return servers
+	}
+	discover := u.discover
+	u.mu.Unlock()
+
+	servers := discover()
+
+	u.mu.Lock()
+	u.servers = servers
+	u.read = time.Now()
+	u.mu.Unlock()
+	return servers
 }
 
-// exchange sends q to the host's servers in turn. With none, it answers A
-// and AAAA queries from the system resolver.
+// exchange sends q to the host's servers in turn, failing over when a server
+// errors or returns SERVFAIL/REFUSED. When no configured server returns a
+// usable answer, A and AAAA queries fall back to the host system resolver.
 func (u *upstreams) exchange(ctx context.Context, q []byte, network string, question dnsmessage.Question) ([]byte, error) {
 	servers := u.list()
-	var lastErr error = errors.New("no DNS servers")
+	var (
+		lastErr    error = errors.New("no DNS servers")
+		failedResp []byte
+	)
 	for _, srv := range servers {
 		out, err := exchangeWith(ctx, srv, q, network)
-		if err == nil {
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if rcode, ok := dnsResponseRCode(out); ok && (rcode == dnsmessage.RCodeServerFailure || rcode == dnsmessage.RCodeRefused) {
+			if failedResp == nil {
+				failedResp = out
+			}
+			continue
+		}
+		return out, nil
+	}
+	if len(servers) == 0 || question.Type == dnsmessage.TypeA || question.Type == dnsmessage.TypeAAAA {
+		fallback := u.system
+		if fallback == nil {
+			fallback = systemAnswer
+		}
+		if out, err := fallback(ctx, q, question); err == nil {
 			return out, nil
 		}
-		lastErr = err
 	}
-	if len(servers) == 0 {
-		return systemAnswer(ctx, q, question)
+	if failedResp != nil {
+		return failedResp, nil
 	}
 	return nil, lastErr
+}
+
+func dnsResponseRCode(msg []byte) (dnsmessage.RCode, bool) {
+	var p dnsmessage.Parser
+	h, err := p.Start(msg)
+	if err != nil {
+		return 0, false
+	}
+	return h.RCode, true
 }
 
 func exchangeWith(ctx context.Context, server string, q []byte, network string) ([]byte, error) {

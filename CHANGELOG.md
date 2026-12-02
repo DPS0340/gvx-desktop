@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS background reliability (App Nap & LaunchAgent)**: acquire an `NSProcessInfo` background activity assertion (`NSActivityUserInitiatedAllowingIdleSystemSleep`) and disable automatic/sudden termination in `Info.plist` so macOS App Nap does not throttle or suspend the Docker Engine API, WireGuard overlay hub, or per-container DNS servers when hidden in the menu bar; atomically write `.app` bundle LaunchAgents using `ggui.AppID()`, `AssociatedBundleIdentifiers`, and `/usr/bin/open -g -a <bundle> --args -hidden` to avoid AMFI Launch Constraint violations on direct `launchd` execution.
+- **Overlay DNS discovery & failover**: discover reachable global and domain-scoped resolvers (including custom ports) from `scutil --dns` on macOS (merged with `/etc/resolv.conf`), route split-DNS queries by longest domain suffix, refresh expired caches asynchronously (stale-while-revalidate), slice the per-query timeout budget across upstreams with a reserved slice for host system fallback, fail over on malformed/`SERVFAIL`/`REFUSED` responses, and fall back to the host system resolver (`LookupNetIP("ip", ...)`) for `IN` `A`/`AAAA` queries with proper `NODATA` handling.
+
 ## [0.12.0] - 2026-11-29
 
 ### Added

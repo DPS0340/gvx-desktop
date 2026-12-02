@@ -1,9 +1,12 @@
 package ui
 
 import (
+	"bytes"
+	"encoding/xml"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 
 	"github.com/ironpark/ggui"
 
@@ -14,23 +17,178 @@ import (
 // passes the app, which then starts in the tray without showing its window.
 const HiddenFlag = "hidden"
 
+var (
+	loginExecutableFunc = currentLoginExecutable
+	loginAppIDFunc      = ggui.AppID
+	setOpenAtLoginFunc  = ggui.SetOpenAtLogin
+)
+
 // The registration of a start at login is ggui's, named for the app's id:
 // the bundle identifier, the id ggui build links in, or the one main gives
 // SingleInstance, which are all io.github.ironpark.gvx-desktop. A binary
 // built otherwise has the last only once SingleInstance has run, so the
 // registration is read no sooner than Start.
 
-// loginCommand is what a start at login runs, the program running now and
-// its flag, as the settings remember it.
-func loginCommand() string {
+func currentLoginExecutable() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	return exe, nil
+}
+
+// loginCommand is what a start at login runs, the program running now and
+// its flag, as the settings remember it.
+func loginCommand() string {
+	exe, err := loginExecutableFunc()
+	if err != nil {
+		return ""
+	}
+	return loginCommandFor(goruntime.GOOS, exe)
+}
+
+func loginCommandFor(goos, exe string) string {
+	if goos == "darwin" {
+		if bundle := appBundleForExecutable(exe); bundle != "" {
+			return "/usr/bin/open -g -a " + bundle + " --args -" + HiddenFlag
+		}
+	}
 	return exe + " -" + HiddenFlag
+}
+
+// appBundleForExecutable returns the enclosing .app bundle path when exe is
+// <bundle>.app/Contents/MacOS/<binary>, or "" otherwise.
+func appBundleForExecutable(exe string) string {
+	if exe == "" {
+		return ""
+	}
+	macOSDir := filepath.Dir(exe)
+	if filepath.Base(macOSDir) != "MacOS" {
+		return ""
+	}
+	contentsDir := filepath.Dir(macOSDir)
+	if filepath.Base(contentsDir) != "Contents" {
+		return ""
+	}
+	bundle := filepath.Dir(contentsDir)
+	if !strings.EqualFold(filepath.Ext(bundle), ".app") {
+		return ""
+	}
+	return bundle
+}
+
+// sanitizeLaunchAgentID matches ggui's placementDirName filename sanitization
+// so the LaunchAgent filename and Label always agree with ggui.OpenAtLogin and
+// ggui.SetOpenAtLogin(false).
+func sanitizeLaunchAgentID(id string) string {
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case r < ' ', strings.ContainsRune(`/\:*?"<>|`, r):
+			return '_'
+		}
+		return r
+	}, id)
+	name = strings.Trim(name, ". ")
+	if name == "" {
+		return "ggui"
+	}
+	return name
+}
+
+// launchAgentForOpen builds a macOS LaunchAgent plist that starts bundle via
+// `/usr/bin/open -g -a <bundle> --args ...` through LaunchServices instead of
+// executing the app bundle's binary directly from launchd (which triggers
+// AMFI Launch Constraint Violation on modern macOS for ad-hoc signed bundles
+// carrying virtualization entitlements and provenance metadata).
+func launchAgentForOpen(label, bundleID, bundle string, args ...string) []byte {
+	var b bytes.Buffer
+	writeXML := func(s string) {
+		_ = xml.EscapeText(&b, []byte(s))
+	}
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>`)
+	writeXML(label)
+	b.WriteString(`</string>`)
+	if bundleID != "" {
+		b.WriteString(`
+	<key>AssociatedBundleIdentifiers</key>
+	<string>`)
+		writeXML(bundleID)
+		b.WriteString(`</string>`)
+	}
+	b.WriteString(`
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/open</string>
+		<string>-g</string>
+		<string>-a</string>
+		<string>`)
+	writeXML(bundle)
+	b.WriteString(`</string>`)
+	if len(args) > 0 {
+		b.WriteString("\n\t\t<string>--args</string>")
+		for _, a := range args {
+			b.WriteString("\n\t\t<string>")
+			writeXML(a)
+			b.WriteString("</string>")
+		}
+	}
+	b.WriteString(`
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+`)
+	return b.Bytes()
+}
+
+// writeBundleLaunchAgent atomically writes the LaunchAgent plist for a macOS
+// .app bundle under the sanitized appID so launchd invokes
+// `/usr/bin/open -g -a <bundle> --args ...` and ggui.OpenAtLogin /
+// ggui.SetOpenAtLogin(false) manage the exact same plist file.
+func writeBundleLaunchAgent(home, appID, exe string, args ...string) error {
+	bundle := appBundleForExecutable(exe)
+	if bundle == "" {
+		return nil
+	}
+	plistID := sanitizeLaunchAgentID(appID)
+	dir := filepath.Join(home, "Library", "LaunchAgents")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, plistID+".plist")
+	tmp, err := os.CreateTemp(dir, "."+plistID+".plist-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(launchAgentForOpen(plistID, strings.TrimSpace(appID), bundle, args...)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // SetAutostart registers the app to start when the user logs in, or takes
@@ -46,8 +204,20 @@ func (m *Model) SetAutostart(on bool) {
 // registerLogin registers the start at login, or takes it away, and
 // remembers what it registered.
 func (m *Model) registerLogin(on bool) error {
-	if err := ggui.SetOpenAtLogin(on, "-"+HiddenFlag); err != nil {
-		return err
+	if on {
+		handled, err := setDarwinBundleLoginItem("-" + HiddenFlag)
+		if err != nil {
+			return err
+		}
+		if !handled {
+			if err := setOpenAtLoginFunc(true, "-"+HiddenFlag); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := setOpenAtLoginFunc(false, "-"+HiddenFlag); err != nil {
+			return err
+		}
 	}
 	cmd := ""
 	if on {

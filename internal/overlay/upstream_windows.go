@@ -3,12 +3,22 @@
 package overlay
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// hostDNSConfig returns the DNS servers of the adapters that are up.
+func hostDNSConfig() upstreamConfig {
+	return upstreamConfig{global: hostDNSServers()}
+}
+
+func hostDNSConfigContext(context.Context) upstreamConfig {
+	return hostDNSConfig()
+}
 
 // hostDNSServers returns the DNS servers of the adapters that are up.
 func hostDNSServers() []string {

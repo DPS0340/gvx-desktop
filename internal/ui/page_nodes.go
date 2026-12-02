@@ -26,7 +26,7 @@ func nodesCard(m *Model) ggui.Widget {
 	})
 	add := ggui.View(blocked, func(st addState) ggui.Widget {
 		if st.adding {
-			return ui.ButtonOf(widget.Row(ui.Spinner().Size(12), widget.Text(tr("Adding node…"))).Gap(6).Align(widget.AlignCenter), nil).
+			return ui.ButtonWith(widget.Row(ui.Spinner().Size(12), widget.Text(tr("Adding node…"))).Gap(6).Align(widget.AlignCenter), nil).
 				Outline().Size(ui.ButtonSmall).Name(tr("Add node")).Disabled(true)
 		}
 		b := ui.Button(tr("Add node"), m.AddNode).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)).Disabled(st.why != "")

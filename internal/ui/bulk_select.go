@@ -91,7 +91,7 @@ func selectCheckboxColumn[T any](
 	keyFn func(T) string,
 	labelFn func(T) string,
 	canSelect func(T) (bool, string),
-) ui.Column[T] {
+) ui.TableColumn[T] {
 	type headState struct {
 		total   int
 		checked int

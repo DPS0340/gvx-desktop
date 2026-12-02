@@ -148,7 +148,7 @@ func installReleaseButton(m *Model, u Update, tag, label string) *ui.ButtonWidge
 				doing = u.Phase
 			}
 		}
-		return ui.ButtonOf(widget.Row(ui.Spinner().Size(12), widget.Text(doing)).Gap(6).Align(widget.AlignCenter), func() {}).
+		return ui.ButtonWith(widget.Row(ui.Spinner().Size(12), widget.Text(doing)).Gap(6).Align(widget.AlignCenter), func() {}).
 			Name(label).Disabled(true)
 	}
 	return ui.Button(label, func() {
@@ -214,7 +214,7 @@ func diskSize(rows []rungv.DiskUsage, kind string) string {
 
 func recentSandboxes(m *Model) ggui.Widget {
 	list := widget.EachKeyed(m.Rows, func(r Row) string { return r.Spec.ID }, func(row widget.EachItem[Row]) ggui.Widget {
-		id := row.Item.Spec.ID
+		id := row.Initial().Spec.ID
 		return ggui.View(row.Value, func(r Row) ggui.Widget {
 			// One line: name and image fill the left, while usage, status,
 			// and action buttons align in consistent columns on the right.
@@ -228,7 +228,7 @@ func recentSandboxes(m *Model) ggui.Widget {
 			).Gap(10).Align(widget.AlignCenter), func() { m.ShowSandbox(id, 0) })
 		})
 	}).Gap(2).Else(func() ggui.Widget {
-		return ui.Empty(tr("No sandboxes yet"), tr("Create one from an image, or start a recipe below.")).
+		return ui.EmptyState(tr("No sandboxes yet"), tr("Create one from an image, or start a recipe below.")).
 			Media(glyph(lucide.Box, 28).Color(colorGray)).
 			Action(ui.Button(tr("New sandbox"), func() { m.NewSandbox("") }).Outline())
 	})

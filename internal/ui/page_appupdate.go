@@ -37,7 +37,7 @@ func appUpdateAlert(m *Model) ggui.Widget {
 func appUpdateButton(m *Model, u AppUpdate, size *ui.ButtonSizeVariant) *ui.ButtonWidget {
 	label := appUpdateVerb(u)
 	if u.Downloading {
-		return ui.ButtonOf(widget.Row(ui.Spinner().Size(12), widget.Text(tr("Downloading… %d%%", u.Percent))).Gap(6).Align(widget.AlignCenter), func() {}).
+		return ui.ButtonWith(widget.Row(ui.Spinner().Size(12), widget.Text(tr("Downloading… %d%%", u.Percent))).Gap(6).Align(widget.AlignCenter), func() {}).
 			Name(label).Disabled(true).Size(size)
 	}
 	icon := lucide.Download

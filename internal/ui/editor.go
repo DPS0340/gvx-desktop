@@ -7,7 +7,7 @@ import (
 
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
-	"github.com/ironpark/ggui/runtime"
+	"github.com/ironpark/ggui/platform"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/icons"
 	"github.com/ironpark/ggui/widget"
@@ -416,10 +416,10 @@ func editorSheet(m *Model) ggui.Widget {
 
 // browseFolder asks for a folder and writes it to target.
 func browseFolder(m *Model, target ggui.Binding[string], then func(string)) {
-	host := ggui.UseHost()
+	host := ggui.CurrentHost()
 	start := rungv.ExpandHome(ggui.Peek[string](target))
 	ggui.Async(func() (string, error) {
-		return host.Dialogs().PickFolder(runtime.FileDialog{Title: tr("Choose a folder"), Directory: start})
+		return host.Dialogs().PickFolder(platform.FileDialog{Title: tr("Choose a folder"), Directory: start})
 	}, func(path string, err error) {
 		if err != nil || path == "" {
 			return
@@ -433,9 +433,9 @@ func browseFolder(m *Model, target ggui.Binding[string], then func(string)) {
 
 // browseFile asks for a file and writes it to target.
 func browseFile(m *Model, target ggui.Binding[string], then func(string)) {
-	host := ggui.UseHost()
+	host := ggui.CurrentHost()
 	ggui.Async(func() (string, error) {
-		return host.Dialogs().OpenFile(runtime.FileDialog{Title: tr("Choose a file")})
+		return host.Dialogs().OpenFile(platform.FileDialog{Title: tr("Choose a file")})
 	}, func(path string, err error) {
 		if err != nil || path == "" {
 			return

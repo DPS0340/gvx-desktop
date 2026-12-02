@@ -184,7 +184,7 @@ func nodePortCell(m *Model, list []NodePortReach) ggui.Widget {
 			ui.Mono(r.Address).Size(12).Color(colorLink).NoWrap(),
 			glyph(lucide.ExternalLink, 12).Color(colorLink),
 		).Gap(4).Align(widget.AlignCenter)
-		first = tip(ui.ButtonOf(label, func() { m.Open(url) }).Ghost().Size(ui.ButtonExtraSmall).Pad(2, 4).
+		first = tip(ui.ButtonWith(label, func() { m.Open(url) }).Ghost().Size(ui.ButtonExtraSmall).Pad(2, 4).
 			Name(tr("Open %s", url)), tr("Open %s", url))
 	} else {
 		first = tip(widget.Row(
@@ -215,7 +215,7 @@ func serviceMenu(m *Model, s kubeapi.Service, spec sandbox.Spec) ggui.Widget {
 		)
 	}
 	items = append(items,
-		ui.MenuDivider(),
+		ui.MenuSeparator(),
 		ui.MenuItem(tr("Copy name"), func() { m.Copy(s.Name(), s.Name()) }),
 		ui.MenuItem(tr("Copy kubectl describe command"), func() {
 			m.Copy(kubectlCommand(link, "describe", "service", "-n", s.Namespace(), s.Name()), "kubectl describe")

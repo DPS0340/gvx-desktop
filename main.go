@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"github.com/ironpark/ggui"
-	"github.com/ironpark/ggui/record"
-	gguiruntime "github.com/ironpark/ggui/runtime"
+	"github.com/ironpark/ggui/dev/record"
+	"github.com/ironpark/ggui/platform"
 	uitheme "github.com/ironpark/ggui/ui/theme"
 
 	"github.com/ironpark/gvx-desktop-vm/vmhelper"
@@ -143,8 +143,8 @@ func run(st store.Store, dir string, hidden bool) error {
 	// Opening the app again, from another launch or (on macOS) from the
 	// Finder or the Dock, brings its window back from the tray.
 	app.OnReopen(app.ShowFromTray)
-	err := app.SingleInstance("io.github.ironpark.gvx-desktop", func(gguiruntime.Launch) { app.ShowFromTray() })
-	if errors.Is(err, gguiruntime.ErrRunning) {
+	err := app.SingleInstance("io.github.ironpark.gvx-desktop", func(platform.Launch) { app.ShowFromTray() })
+	if errors.Is(err, platform.ErrRunning) {
 		return nil
 	}
 	endActivity := beginBackgroundActivity()

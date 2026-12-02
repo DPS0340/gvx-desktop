@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/ironpark/ggui"
-	"github.com/ironpark/ggui/installer"
+	"github.com/ironpark/ggui/ship/installer"
 )
 
 func makeTestPayload(t *testing.T, meta installer.Metadata, files map[string][]byte) []byte {

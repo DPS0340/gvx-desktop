@@ -348,8 +348,8 @@ func (r *sidebarTabRow) Semantics() (ggui.Role, string) {
 	return ggui.RoleTab, r.labelText
 }
 
-func (r *sidebarTabRow) Describe() ggui.Node {
-	return ggui.Node{
+func (r *sidebarTabRow) Describe() ggui.SemanticsNode {
+	return ggui.SemanticsNode{
 		Role:     ggui.RoleTab,
 		Name:     r.labelText,
 		Selected: r.isActive(),
@@ -457,7 +457,7 @@ func (b *sidebarFoldButton) Semantics() (ggui.Role, string) {
 	return ggui.RoleDisclosure, tr("Unfold %s", b.name)
 }
 
-func (b *sidebarFoldButton) Describe() ggui.Node {
+func (b *sidebarFoldButton) Describe() ggui.SemanticsNode {
 	expanded := ggui.Untrack(b.open.Get)
 	label := tr("Unfold %s", b.name)
 	act := ggui.ActionPress | ggui.ActionExpand
@@ -465,7 +465,7 @@ func (b *sidebarFoldButton) Describe() ggui.Node {
 		label = tr("Fold %s", b.name)
 		act = ggui.ActionPress | ggui.ActionCollapse
 	}
-	return ggui.Node{
+	return ggui.SemanticsNode{
 		Role:     ggui.RoleDisclosure,
 		Name:     label,
 		Expanded: ggui.Expandable(expanded),

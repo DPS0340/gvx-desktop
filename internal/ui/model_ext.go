@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/ironpark/ggui"
-	gguiruntime "github.com/ironpark/ggui/runtime"
+	"github.com/ironpark/ggui/platform"
 	"github.com/ironpark/ggui/ui"
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
@@ -524,9 +524,9 @@ func (h modelUIHost) PickFolder(ctx context.Context, _ string) (string, bool, er
 	if h.m.host == nil {
 		return "", false, errors.New("desktop UI host is not attached")
 	}
-	dir, err := h.m.host.Dialogs().PickFolder(gguiruntime.FileDialog{Title: tr("Choose a folder")})
+	dir, err := h.m.host.Dialogs().PickFolder(platform.FileDialog{Title: tr("Choose a folder")})
 	if err != nil {
-		if errors.Is(err, gguiruntime.ErrCanceled) || errors.Is(err, context.Canceled) {
+		if errors.Is(err, platform.ErrCanceled) || errors.Is(err, context.Canceled) {
 			return "", false, nil
 		}
 		return "", false, err
@@ -551,7 +551,7 @@ func (h modelUIHost) OpenTerminal(targetType, targetID, _ string) error {
 }
 
 func (h modelUIHost) OpenURL(rawURL string) error {
-	return gguiruntime.OpenURL(rawURL)
+	return platform.OpenURL(rawURL)
 }
 
 func (h modelUIHost) CopyText(text string) error {

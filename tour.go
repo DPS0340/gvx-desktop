@@ -5,8 +5,8 @@ import (
 	"time"
 
 	"github.com/ironpark/ggui"
+	"github.com/ironpark/ggui/dev/record"
 	"github.com/ironpark/ggui/fonts/gofont"
-	"github.com/ironpark/ggui/record"
 	uitheme "github.com/ironpark/ggui/ui/theme"
 
 	"github.com/ironpark/gvx-desktop/internal/registry"

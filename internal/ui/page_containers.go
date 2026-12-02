@@ -75,7 +75,7 @@ func containersPage(m *Model) ggui.Widget {
 	})
 	body := ggui.View(state, func(s pageState) ggui.Widget {
 		empty := func(title, text string) *ui.EmptyWidget {
-			return ui.Empty(title, text).Media(glyph(lucide.Container, 32).Color(colorGray)).Outline()
+			return ui.EmptyState(title, text).Media(glyph(lucide.Container, 32).Color(colorGray)).Outline()
 		}
 		switch s.stage {
 		case 0:
@@ -406,7 +406,7 @@ func projectName(m *Model, r ggui.Readable[containerRow]) ggui.Widget {
 		if folded {
 			icon, name = lucide.ChevronRight, tr("Unfold %s", project)
 		}
-		return ui.ButtonOf(glyph(icon, 14), func() { m.ToggleProject(project) }).Name(name).Size(ui.ButtonIconExtraSmall).Ghost()
+		return ui.ButtonWith(glyph(icon, 14), func() { m.ToggleProject(project) }).Name(name).Size(ui.ButtonIconExtraSmall).Ghost()
 	})
 	services := ui.CaptionOf(ggui.Map(r, func(row containerRow) string {
 		return trn(len(row.Members), "Compose · %d container", "Compose · %d containers")
@@ -481,7 +481,7 @@ func projectMenu(m *Model, row containerRow) ggui.Widget {
 		ui.MenuItem(tr("Stop all"), func() { m.ProjectAction("stop", p, members) }).Disabled(busy || len(projectTargets("stop", members)) == 0),
 		ui.MenuItem(tr("Restart all"), func() { m.ProjectAction("restart", p, members) }).Disabled(busy),
 		ui.MenuItem(tr("Copy project name"), func() { m.Copy(p, p) }),
-		ui.MenuDivider(),
+		ui.MenuSeparator(),
 		ui.MenuItem(tr("Remove all…"), func() { m.AskRemoveProject(p, members) }).Destructive().Disabled(busy),
 	)
 }
@@ -630,7 +630,7 @@ func containerMenu(m *Model, c dockerapi.Container) ggui.Widget {
 		entries = append(entries, ui.MenuItem(tr("Copy docker exec command"), func() { m.Copy("docker exec -it "+name+" sh", "docker exec") }))
 	}
 	entries = append(entries,
-		ui.MenuDivider(),
+		ui.MenuSeparator(),
 		ui.MenuItem(tr("Remove…"), func() { m.AskRemoveContainer(c) }).Destructive().Disabled(busy),
 	)
 	return moreMenu(tr("More actions for %s", name), entries...)

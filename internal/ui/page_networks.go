@@ -223,7 +223,7 @@ func networkMenu(m *Model, n dockerapi.Network, busy bool) ggui.Widget {
 		ui.MenuItem(tr("Copy docker network inspect command"), func() {
 			m.Copy("docker network inspect "+n.Name, "docker network inspect")
 		}),
-		ui.MenuDivider(),
+		ui.MenuSeparator(),
 		ui.MenuItem(tr("Remove…"), func() { m.AskRemoveNetwork(n) }).Destructive().Disabled(networkRemovable(n) != "" || busy),
 	)
 }

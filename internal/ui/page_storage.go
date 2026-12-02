@@ -392,10 +392,10 @@ func cachedImagesView(m *Model) ggui.Widget {
 						}
 						m.Pull()
 					}).Disabled(!img.Pullable()),
-					ui.MenuDivider(),
+					ui.MenuSeparator(),
 					ui.MenuItem(tr("Load into cluster"), func() { m.LoadIntoCluster(img) }).Disabled(!canRun || !st.containersOpen),
 					ui.MenuItem(tr("Push to local registry"), func() { m.PushToRegistry(img) }).Disabled(!img.Pullable() || !st.containersOpen),
-					ui.MenuDivider(),
+					ui.MenuSeparator(),
 					ui.MenuItem(tr("Copy reference"), func() { m.Copy(ref, ref) }),
 					ui.MenuItem(tr("Copy ID"), func() { m.Copy(img.ID, img.ShortID) }),
 				}
@@ -415,7 +415,7 @@ func cachedImagesView(m *Model) ggui.Widget {
 					entries = append(entries, ui.MenuItem(tr("Copy docker run command"), func() { m.Copy("docker run --rm -it --platform linux/amd64 "+ref, "docker run") }))
 				}
 				entries = append(entries,
-					ui.MenuDivider(),
+					ui.MenuSeparator(),
 					ui.MenuItem(tr("Remove…"), func() { removeRow(row) }).Destructive().Disabled(st.busy),
 				)
 				return widget.Row(
@@ -460,7 +460,7 @@ func cachedImagesView(m *Model) ggui.Widget {
 	return ggui.View(state, func(st cachedViewState) ggui.Widget {
 		switch st.state {
 		case 1:
-			return ui.Empty(tr("No images cached"), tr("Pull an image, or start a sandbox: a missing image is pulled on first run.")).
+			return ui.EmptyState(tr("No images cached"), tr("Pull an image, or start a sandbox: a missing image is pulled on first run.")).
 				Media(glyph(lucide.Layers, 32).Color(colorGray)).
 				Action(ui.Button(tr("Pull an image"), func() {
 					if ggui.Peek(m.ContainersOpen) {
@@ -569,7 +569,7 @@ func gvxImagesView(m *Model) ggui.Widget {
 						ui.MenuItem(tr("Inspect"), func() { m.ExploreGVXImage(img, ExploreInspect) }),
 						ui.MenuItem(tr("Pull again"), func() { m.OpenPull(ref); m.Pull() }),
 						ui.MenuItem(tr("Copy reference"), func() { m.Copy(ref, ref) }),
-						ui.MenuDivider(),
+						ui.MenuSeparator(),
 						ui.MenuItem(tr("Remove…"), func() {
 							m.AskRemoveImageWithUsers(img, used(ref))
 						}).Destructive().Disabled(st.busy),
@@ -596,7 +596,7 @@ func gvxImagesView(m *Model) ggui.Widget {
 	}), func(st imgViewState) ggui.Widget {
 		switch st.state {
 		case 1:
-			return ui.Empty(tr("No images cached"), tr("Pull an image, or start a sandbox: a missing image is pulled on first run.")).
+			return ui.EmptyState(tr("No images cached"), tr("Pull an image, or start a sandbox: a missing image is pulled on first run.")).
 				Media(glyph(lucide.Layers, 32).Color(colorGray)).
 				Action(ui.Button(tr("Pull an image"), func() { m.OpenPull("") }).Icon(glyph(lucide.Download, 16))).Outline()
 		case 2:
@@ -750,7 +750,7 @@ func dockerImagesView(m *Model) ggui.Widget {
 					entries = append(entries, ui.MenuItem(tr("Copy docker run command"), func() { m.Copy("docker run --rm -it --platform linux/amd64 "+ref, "docker run") }))
 				}
 				entries = append(entries,
-					ui.MenuDivider(),
+					ui.MenuSeparator(),
 					ui.MenuItem(tr("Remove…"), func() { m.AskRemoveDockerImage(img) }).Destructive().Disabled(st.busy),
 				)
 				return widget.Row(
@@ -787,7 +787,7 @@ func dockerImagesView(m *Model) ggui.Widget {
 			stage := ggui.Map(m.ContainersAccess, func(a ContainersAccess) int { return int(a) })
 			return ggui.View(gateOf(m, recipes.Docker, stage), func(g engineGate) ggui.Widget { return engineNotRunning(m, g, dockerImagesGate()) })
 		case 1:
-			return ui.Empty(tr("No Docker images"), tr("Pull an image here, or build one with the docker CLI: docker build -t myapp .")).
+			return ui.EmptyState(tr("No Docker images"), tr("Pull an image here, or build one with the docker CLI: docker build -t myapp .")).
 				Media(glyph(lucide.Layers, 32).Color(colorGray)).
 				Action(ui.Button(tr("Pull an image"), func() { m.OpenDockerPull("") }).Icon(glyph(lucide.Download, 16))).Outline()
 		case 2:
@@ -834,7 +834,7 @@ func localRegistryImagesView(m *Model) ggui.Widget {
 
 	endpointPill := func(label, addr string) ggui.Widget {
 		return tip(
-			ui.ButtonOf(widget.Row(
+			ui.ButtonWith(widget.Row(
 				ui.Caption(label).Size(11).NoWrap(),
 				ui.Mono(addr).Size(12).NoWrap(),
 				glyph(lucide.Copy, 12).Color(colorGray),
@@ -967,7 +967,7 @@ func localRegistryImagesView(m *Model) ggui.Widget {
 						ui.MenuItem(tr("Copy local reference"), func() { m.Copy(localRef, localRef) }),
 						ui.MenuItem(tr("Copy docker pull command"), func() { m.Copy("docker pull "+localRef, "docker pull") }),
 						ui.MenuItem(tr("Copy digest"), func() { m.Copy(img.Digest, img.ShortDigest()) }),
-						ui.MenuDivider(),
+						ui.MenuSeparator(),
 						ui.MenuItem(tr("Delete…"), func() { m.AskDeleteLocalRegistryImage(img) }).Destructive().Disabled(st.busy),
 					),
 				).Gap(2).Justify(widget.JustifyEnd)
@@ -1000,7 +1000,7 @@ func localRegistryImagesView(m *Model) ggui.Widget {
 		switch st.state {
 		case 1:
 			pushCmd := "docker push " + recipes.RegistryLocal() + "/myapp:dev"
-			return ui.Empty(
+			return ui.EmptyState(
 				tr("No images in the local registry"),
 				tr("Push from Images → Push to local registry, or run docker push %s/myapp:dev. For one-off loads into k3s without tagging, use Load into cluster.", recipes.RegistryLocal()),
 			).Media(glyph(lucide.Warehouse, 32).Color(colorGray)).
@@ -1010,7 +1010,7 @@ func localRegistryImagesView(m *Model) ggui.Widget {
 		case 3:
 			return widget.Row(ui.Spinner(), ui.Caption(tr("Reading local registry…"))).Gap(8)
 		case 4:
-			return ui.Empty(
+			return ui.EmptyState(
 				tr("Local registry is off"),
 				tr("Enable it to push images with docker push %s/… and pull them from Kubernetes pods.", recipes.RegistryLocal()),
 			).Media(glyph(lucide.Warehouse, 32).Color(colorGray)).
@@ -1135,7 +1135,7 @@ func volumesPage(m *Model) ggui.Widget {
 					menuItems = append(menuItems, ui.MenuItem(tr("Copy path"), func() { m.Copy(v.Mountpoint, v.Mountpoint) }))
 				}
 				menuItems = append(menuItems,
-					ui.MenuDivider(),
+					ui.MenuSeparator(),
 					ui.MenuItem(tr("Delete…"), func() { m.AskRemoveVolume(v) }).Destructive().Disabled(v.InUse || st.busy),
 				)
 				delTip := tr("Delete")
@@ -1169,7 +1169,7 @@ func volumesPage(m *Model) ggui.Widget {
 	}), func(st volViewState) ggui.Widget {
 		switch st.state {
 		case 1:
-			return ui.Empty(tr("No volumes"), tr("A sandbox creates a named volume the first time it mounts one, or create one here.")).
+			return ui.EmptyState(tr("No volumes"), tr("A sandbox creates a named volume the first time it mounts one, or create one here.")).
 				Media(glyph(lucide.HardDrive, 32).Color(colorGray)).
 				Action(ui.Button(tr("Create volume"), m.OpenVolumeDialog).Icon(glyph(lucide.Plus, 16))).Outline()
 		case 2:
@@ -1271,7 +1271,7 @@ func snapshotsPage(m *Model) ggui.Widget {
 		case 0:
 			return widget.Row(ui.Spinner(), ui.Caption(tr("Reading snapshots…"))).Gap(8)
 		case 1:
-			return ui.Empty(tr("No snapshots yet"), tr("Checkpoint a running sandbox from its Snapshots tab to resume it later in milliseconds.")).
+			return ui.EmptyState(tr("No snapshots yet"), tr("Checkpoint a running sandbox from its Snapshots tab to resume it later in milliseconds.")).
 				Media(glyph(lucide.Camera, 32).Color(colorGray)).
 				Action(ui.Button(tr("Open Sandboxes"), func() { m.Go(PageSandboxes) }).Outline()).Outline()
 		}

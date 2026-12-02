@@ -163,7 +163,7 @@ func workloadMenu(m *Model, w kubeapi.Workload) ggui.Widget {
 		items = append(items, ui.MenuItem(tr("Restart…"), func() { m.AskRestart(w) }).Disabled(deleting))
 	}
 	items = append(items,
-		ui.MenuDivider(),
+		ui.MenuSeparator(),
 		ui.MenuItem(tr("Copy name"), func() { m.Copy(w.Name(), w.Name()) }),
 		ui.MenuItem(tr("Copy kubectl describe command"), func() { m.Copy(kubectlWorkload(link, w, "describe"), "kubectl describe") }),
 	)
@@ -176,7 +176,7 @@ func workloadMenu(m *Model, w kubeapi.Workload) ggui.Widget {
 		items = append(items, ui.MenuItem(tr("Copy kubectl rollout restart command"), func() { m.Copy(cmd, "kubectl rollout restart") }))
 	}
 	items = append(items,
-		ui.MenuDivider(),
+		ui.MenuSeparator(),
 		ui.MenuItem(tr("Delete…"), func() { m.AskDeleteWorkload(w) }).Destructive().Disabled(deleting),
 	)
 	return moreMenu(tr("More actions for %s", w.Name()), items...)

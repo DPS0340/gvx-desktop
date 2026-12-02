@@ -141,11 +141,11 @@ func TestAppBundleLaunchAgentUsesOpen(t *testing.T) {
 	}
 
 	const customID = "com.example.custom/gvx:desktop"
-	if got := sanitizeLaunchAgentID(customID); got != "com.example.custom_gvx_desktop" {
-		t.Fatalf("sanitizeLaunchAgentID = %q", got)
+	if got, err := sanitizeLaunchAgentID(customID); err != nil || got != "com.example.custom_gvx_desktop" {
+		t.Fatalf("sanitizeLaunchAgentID = (%q, %v)", got, err)
 	}
-	if got := sanitizeLaunchAgentID(" . . "); got != "ggui" {
-		t.Fatalf("sanitizeLaunchAgentID(blank) = %q, want ggui", got)
+	if _, err := sanitizeLaunchAgentID(" . . "); err == nil {
+		t.Fatal("sanitizeLaunchAgentID(blank) succeeded, want error")
 	}
 
 	if err := writeBundleLaunchAgent(home, customID, exe, "-"+HiddenFlag); err != nil {

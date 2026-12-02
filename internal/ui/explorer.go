@@ -78,7 +78,7 @@ func explorerFilesView(m *Model) ggui.Widget {
 			})
 			return widget.Box(widget.Row(ui.Spinner(), ui.CaptionOf(msg)).Gap(10).Align(widget.AlignCenter)).Height(470)
 		case s.note != "":
-			return widget.Box(ui.Empty(
+			return widget.Box(ui.EmptyState(
 				tr("Files unavailable"),
 				s.note,
 			).Media(glyph(lucide.FolderSearch, 32).Color(colorGray)).Outline()).Height(470)

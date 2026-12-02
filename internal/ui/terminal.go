@@ -105,7 +105,7 @@ func terminalTab(m *Model, target ggui.Readable[shellTarget], caption string, to
 }
 
 func terminalEmpty(title, text string, action ggui.Widget) ggui.Widget {
-	e := ui.Empty(title, text).Media(glyph(lucide.SquareTerminal, 32).Color(colorGray)).Outline()
+	e := ui.EmptyState(title, text).Media(glyph(lucide.SquareTerminal, 32).Color(colorGray)).Outline()
 	if action != nil {
 		e = e.Action(action)
 	}

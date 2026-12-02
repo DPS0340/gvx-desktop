@@ -6,6 +6,7 @@ import (
 
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/i18n"
+	"github.com/ironpark/ggui/platform"
 	"github.com/ironpark/ggui/ui"
 )
 
@@ -129,7 +130,7 @@ func ResolveLanguage(setting string) string {
 // for, English when none is. It is read once, so changing an unrelated
 // setting does not change the language under the user.
 var systemLanguage = sync.OnceValue(func() string {
-	return i18n.Match(LanguageTags(), ggui.SystemLanguages())
+	return i18n.Match(LanguageTags(), platform.SystemLanguages())
 })
 
 // languageName is how the settings name a language: each in its own words.

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ironpark/ggui/updater"
+	"github.com/ironpark/ggui/ship/updater"
 
 	"github.com/ironpark/gvx-desktop/internal/ghrelease"
 )

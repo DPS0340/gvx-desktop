@@ -3,12 +3,14 @@ package ui
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
 
 	"github.com/ironpark/ggui"
+	"github.com/ironpark/ggui/platform"
 
 	"github.com/ironpark/gvx-desktop/internal/store"
 )
@@ -20,7 +22,7 @@ const HiddenFlag = "hidden"
 var (
 	loginExecutableFunc = currentLoginExecutable
 	loginAppIDFunc      = ggui.AppID
-	setOpenAtLoginFunc  = ggui.SetOpenAtLogin
+	setOpenAtLoginFunc  = platform.SetOpenAtLogin
 )
 
 // The registration of a start at login is ggui's, named for the app's id:
@@ -80,10 +82,10 @@ func appBundleForExecutable(exe string) string {
 	return bundle
 }
 
-// sanitizeLaunchAgentID matches ggui's placementDirName filename sanitization
-// so the LaunchAgent filename and Label always agree with ggui.OpenAtLogin and
-// ggui.SetOpenAtLogin(false).
-func sanitizeLaunchAgentID(id string) string {
+// sanitizeLaunchAgentID matches ggui/platform's sanitizeLoginID filename
+// sanitization so the LaunchAgent filename and Label always agree with
+// platform.OpenAtLogin and platform.SetOpenAtLogin(id, false).
+func sanitizeLaunchAgentID(id string) (string, error) {
 	name := strings.Map(func(r rune) rune {
 		switch {
 		case r < ' ', strings.ContainsRune(`/\:*?"<>|`, r):
@@ -93,9 +95,9 @@ func sanitizeLaunchAgentID(id string) string {
 	}, id)
 	name = strings.Trim(name, ". ")
 	if name == "" {
-		return "ggui"
+		return "", errors.New("platform: login item id is empty")
 	}
-	return name
+	return name, nil
 }
 
 // launchAgentForOpen builds a macOS LaunchAgent plist that starts bundle via
@@ -159,7 +161,10 @@ func writeBundleLaunchAgent(home, appID, exe string, args ...string) error {
 	if bundle == "" {
 		return nil
 	}
-	plistID := sanitizeLaunchAgentID(appID)
+	plistID, err := sanitizeLaunchAgentID(appID)
+	if err != nil {
+		return err
+	}
 	dir := filepath.Join(home, "Library", "LaunchAgents")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -210,12 +215,12 @@ func (m *Model) registerLogin(on bool) error {
 			return err
 		}
 		if !handled {
-			if err := setOpenAtLoginFunc(true, "-"+HiddenFlag); err != nil {
+			if err := setOpenAtLoginFunc(loginAppIDFunc(), true, "-"+HiddenFlag); err != nil {
 				return err
 			}
 		}
 	} else {
-		if err := setOpenAtLoginFunc(false, "-"+HiddenFlag); err != nil {
+		if err := setOpenAtLoginFunc(loginAppIDFunc(), false, "-"+HiddenFlag); err != nil {
 			return err
 		}
 	}
@@ -231,7 +236,7 @@ func (m *Model) registerLogin(on bool) error {
 
 // readAutostart has the switch show whether the system will start the app.
 func (m *Model) readAutostart() {
-	on, _ := ggui.OpenAtLogin()
+	on, _ := platform.OpenAtLogin(loginAppIDFunc())
 	m.Autostart.Set(on)
 }
 
@@ -241,7 +246,7 @@ func (m *Model) readAutostart() {
 // is up to date is not written again, which macOS could take for a new
 // login item and tell the user of.
 func (m *Model) refreshAutostart() {
-	on, _ := ggui.OpenAtLogin()
+	on, _ := platform.OpenAtLogin(loginAppIDFunc())
 	if removeOldAutostartEntry() || on && ggui.Peek(m.Settings).LoginCommand != loginCommand() {
 		_ = m.registerLogin(true)
 	}

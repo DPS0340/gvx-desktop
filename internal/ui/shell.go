@@ -16,9 +16,9 @@ import (
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/i18n"
 	"github.com/ironpark/ggui/icons/lucide"
+	"github.com/ironpark/ggui/ship/updater"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/icons"
-	"github.com/ironpark/ggui/updater"
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/recipes"
@@ -88,7 +88,7 @@ func build(m *Model) ggui.Widget {
 	// holds its trigger. With the sidebar away the bar reaches the window's
 	// edge, and makes room for the lights itself.
 	var menubar ggui.Widget = widget.Box()
-	if !ggui.NativeMenu() && m.appMenu != nil {
+	if !ggui.NativeMenuSupported() && m.appMenu != nil {
 		menubar = ggui.View(m.Menus, func(MenuState) ggui.Widget { return ui.AppMenubar(m.appMenus()) })
 	}
 	main := widget.Column(
@@ -133,7 +133,7 @@ func dragRegion(child ggui.Widget) ggui.Widget {
 		return child
 	}
 	return widget.Pointer(child).OnDown(func(ggui.PointerEvent) {
-		if w := ggui.UseWindow(); w != nil {
+		if w := ggui.CurrentWindow(); w != nil {
 			w.StartDrag()
 		}
 	})
@@ -371,7 +371,7 @@ func engineShort(e Engine) string {
 }
 
 func topBar(m *Model) ggui.Widget {
-	search := ui.ButtonOf(widget.Row(
+	search := ui.ButtonWith(widget.Row(
 		glyph(lucide.Search, 14).Color(colorGray),
 		ui.Caption(tr("Search or run a command…")),
 		widget.Spacer(),
@@ -389,7 +389,7 @@ func topBar(m *Model) ggui.Widget {
 		case len(e.Info.AvailableBackends) == 0:
 			c, text = colorRed, tr("No backend")
 		}
-		pill := ui.ButtonOf(widget.Row(dot(c, 8), widget.Text(text).Size(12)).Gap(8), func() { m.Go(PageSettings) }).
+		pill := ui.ButtonWith(widget.Row(dot(c, 8), widget.Text(text).Size(12)).Gap(8), func() { m.Go(PageSettings) }).
 			Ghost().Size(ui.ButtonSmall).Name(text)
 		return tip(pill, engineTooltip(e))
 	})
@@ -510,7 +510,7 @@ func confirmDialog(m *Model) ggui.Widget {
 	).Gap(12).Stretch()).Width(440).Dismissible(false).Name(tr("Confirm")).Footer(
 		ui.Button(tr("Cancel"), func() { m.ConfirmOpen.Set(false) }).Outline(),
 		ggui.View(m.ConfirmSafe, func(safe bool) ggui.Widget {
-			b := ui.ButtonOf(widget.TextOf(m.ConfirmLabel), func() {
+			b := ui.ButtonWith(widget.TextOf(m.ConfirmLabel), func() {
 				m.ConfirmOpen.Set(false)
 				m.RunConfirmed()
 			}).BindName(m.ConfirmLabel)
@@ -638,7 +638,7 @@ func pullDialog(m *Model) ggui.Widget {
 		logs,
 	).Gap(14).Stretch()).Name(tr("Pull an image")).Width(600).Footer(
 		ui.Button(tr("Close"), func() { m.PullOpen.Set(false) }).Outline(),
-		ui.ButtonOf(ggui.If(m.Pulling, func() ggui.Widget {
+		ui.ButtonWith(ggui.If(m.Pulling, func() ggui.Widget {
 			return widget.Row(ui.Spinner().Size(14), widget.Text(tr("Pulling…"))).Gap(8)
 		}).Else(func() ggui.Widget { return widget.Text(tr("Pull")) }), m.Pull).
 			Name(tr("Pull")).BindDisabled(ggui.Or(m.Pulling, ggui.Map(m.PullRef, func(s string) bool { return strings.TrimSpace(s) == "" }))),

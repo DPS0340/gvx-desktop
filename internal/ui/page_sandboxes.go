@@ -147,7 +147,7 @@ func sandboxesPage(m *Model) ggui.Widget {
 	).BindSelected(selected).RowName(func(r Row) string { return r.Spec.Name }).RowHeight(48).MaxRows(5).
 		Toolbar(toolbar)
 
-	empty := ui.Empty(tr("No sandboxes"), tr("A sandbox runs one OCI image in its own unprivileged process. Create one, or open Docker or Kubernetes.")).
+	empty := ui.EmptyState(tr("No sandboxes"), tr("A sandbox runs one OCI image in its own unprivileged process. Create one, or open Docker or Kubernetes.")).
 		Media(glyph(lucide.Box, 32).Color(colorGray)).
 		Action(widget.Row(
 			ui.Button(tr("New sandbox"), func() { m.NewSandbox("") }).Icon(glyph(lucide.Plus, 16)),
@@ -244,7 +244,7 @@ func rowMenu(m *Model, r Row) ggui.Widget {
 			ui.MenuItem(tr("Debug"), func() { m.SetSandboxLogLevel(id, "debug") }),
 		))
 	}
-	entries = append(entries, ui.MenuDivider(), ui.MenuItem(tr("Delete…"), func() { m.AskDelete(id) }).Destructive())
+	entries = append(entries, ui.MenuSeparator(), ui.MenuItem(tr("Delete…"), func() { m.AskDelete(id) }).Destructive())
 	return moreMenu(tr("More actions for %s", r.Spec.Name), entries...)
 }
 
@@ -272,7 +272,7 @@ func detailPanel(m *Model) ggui.Widget {
 			).Line().Name(tr("Sandbox details"))
 			return ui.Card(widget.Column(header, tabs).Gap(12).Stretch())
 		}).Else(func() ggui.Widget {
-			return ui.Empty(tr("Select a sandbox"), tr("Its logs, ports and settings show here.")).Outline()
+			return ui.EmptyState(tr("Select a sandbox"), tr("Its logs, ports and settings show here.")).Outline()
 		})
 	})
 }
@@ -420,7 +420,7 @@ func logViewer(m *Model, lines ggui.Readable[[]sandbox.LogLine], empty string, a
 	}
 	list := ggui.View(wrap, func(wrapped bool) ggui.Widget {
 		each := widget.EachKeyed(shown, func(l sandbox.LogLine) int64 { return l.Seq }, func(row widget.EachItem[sandbox.LogLine]) ggui.Widget {
-			return makeRow(row.Item, wrapped)
+			return makeRow(row.Initial(), wrapped)
 		}).Else(func() ggui.Widget {
 			return ggui.View(ggui.Map(filter, func(s string) bool { return strings.TrimSpace(s) != "" }), func(filtered bool) ggui.Widget {
 				if filtered {
@@ -446,7 +446,7 @@ func logViewer(m *Model, lines ggui.Readable[[]sandbox.LogLine], empty string, a
 		return tr("%d of %d", len(s), len(all))
 	})).Size(12).NoWrap()
 	wrapBtn := ggui.View(wrap, func(on bool) ggui.Widget {
-		b := ui.ButtonOf(glyph(lucide.TextWrap, 15), func() { wrap.Set(!on) }).Name(tr("Wrap lines")).Size(ui.ButtonIconSmall)
+		b := ui.ButtonWith(glyph(lucide.TextWrap, 15), func() { wrap.Set(!on) }).Name(tr("Wrap lines")).Size(ui.ButtonIconSmall)
 		if on {
 			b = b.Secondary()
 		} else {
@@ -761,7 +761,7 @@ func snapshotList(m *Model, snaps ggui.Readable[[]sandbox.Snapshot], showSandbox
 func snapshotListWithSelection(m *Model, snaps ggui.Readable[[]sandbox.Snapshot], showSandbox bool, emptyText ggui.Readable[string], sel *ggui.StateValue[map[string]bool]) ggui.Widget {
 	render := func(specNames map[string]string) ggui.Widget {
 		return widget.EachKeyed(snaps, func(s sandbox.Snapshot) string { return s.Dir }, func(row widget.EachItem[sandbox.Snapshot]) ggui.Widget {
-			s := row.Item
+			s := row.Initial()
 			title := s.Time.Format(tr("Jan 2, 15:04:05"))
 			desc := formatBytes(s.Size)
 			if showSandbox {

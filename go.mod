@@ -8,9 +8,9 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/ironpark/ggfx v0.3.2
-	github.com/ironpark/ggui v0.9.3
-	github.com/ironpark/ggui/icons/lucide v0.0.0-20261128095947-4986e2618f43
-	github.com/ironpark/ggui/icons/tabler v0.0.0-20261128095947-4986e2618f43
+	github.com/ironpark/ggui v0.12.0
+	github.com/ironpark/ggui/icons/lucide v0.0.0-20261201155933-5bfc7ab01d57
+	github.com/ironpark/ggui/icons/tabler v0.0.0-20261201155933-5bfc7ab01d57
 	github.com/ironpark/ggwd v0.0.0-20261123092851-969c1988e18d
 	github.com/ironpark/gostty v0.0.0-20261108124048-de82fbcca291
 	github.com/ironpark/gvx-desktop-vm v0.2.0

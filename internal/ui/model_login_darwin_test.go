@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ironpark/ggui"
+	"github.com/ironpark/ggui/platform"
 
 	"github.com/ironpark/gvx-desktop/internal/store"
 )
@@ -39,13 +40,13 @@ func TestDarwinBundleRegisterLoginRoundTrip(t *testing.T) {
 	}
 
 	var setTrueCalls, setFalseCalls int
-	setOpenAtLoginFunc = func(enabled bool, args ...string) error {
+	setOpenAtLoginFunc = func(id string, enabled bool, args ...string) error {
 		if enabled {
 			setTrueCalls++
 		} else {
 			setFalseCalls++
 		}
-		return ggui.SetOpenAtLogin(enabled, args...)
+		return platform.SetOpenAtLogin(id, enabled, args...)
 	}
 
 	dir := t.TempDir()
@@ -90,7 +91,11 @@ func TestDarwinBundleRegisterLoginRoundTrip(t *testing.T) {
 		t.Fatalf("Settings.LoginCommand = %q, want %q", got, wantCmd1)
 	}
 	path, data := readSinglePlist()
-	wantFile := sanitizeLaunchAgentID(ggui.AppID()) + ".plist"
+	wantID, err := sanitizeLaunchAgentID(ggui.AppID())
+	if err != nil {
+		t.Fatalf("sanitizeLaunchAgentID(ggui.AppID()): %v", err)
+	}
+	wantFile := wantID + ".plist"
 	if filepath.Base(path) != wantFile {
 		t.Fatalf("plist filename = %q, want %q", filepath.Base(path), wantFile)
 	}

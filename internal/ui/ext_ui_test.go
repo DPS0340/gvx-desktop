@@ -22,7 +22,7 @@ import (
 
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/inspect"
-	gguiruntime "github.com/ironpark/ggui/runtime"
+	"github.com/ironpark/ggui/platform"
 	uitheme "github.com/ironpark/ggui/ui/theme"
 	"github.com/ironpark/ggui/widget"
 
@@ -2527,19 +2527,19 @@ func TestExtUI_PickFolderCancelReturnsNoError(t *testing.T) {
 	p.Frame()
 
 	uiHost := modelUIHost{m: m}
-	stub, ok := p.Dialogs().(*gguiruntime.StubFilePicker)
+	stub, ok := p.Dialogs().(*platform.StubFilePicker)
 	if !ok {
-		t.Fatalf("Probe.Dialogs() = %T, want *runtime.StubFilePicker", p.Dialogs())
+		t.Fatalf("Probe.Dialogs() = %T, want *platform.StubFilePicker", p.Dialogs())
 	}
 
-	// 1. Default StubFilePicker has no Paths -> returns runtime.ErrCanceled -> must report cancelled without error.
+	// 1. Default StubFilePicker has no Paths -> returns platform.ErrCanceled -> must report cancelled without error.
 	picked, chosen, err := uiHost.PickFolder(context.Background(), "github-actions")
 	if err != nil || chosen || picked != "" {
 		t.Fatalf("PickFolder(cancel) = (%q, %v, %v), want (\"\", false, nil)", picked, chosen, err)
 	}
 
 	// 2. Explicit ErrCanceled wrapped -> still treated as normal cancel.
-	stub.Err = fmt.Errorf("dialog: %w", gguiruntime.ErrCanceled)
+	stub.Err = fmt.Errorf("dialog: %w", platform.ErrCanceled)
 	picked, chosen, err = uiHost.PickFolder(context.Background(), "github-actions")
 	if err != nil || chosen || picked != "" {
 		t.Fatalf("PickFolder(wrapped ErrCanceled) = (%q, %v, %v), want (\"\", false, nil)", picked, chosen, err)

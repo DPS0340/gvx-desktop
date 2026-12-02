@@ -12,7 +12,7 @@ import (
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
 	"github.com/ironpark/ggui/icons/lucide/all"
-	gguiruntime "github.com/ironpark/ggui/runtime"
+	"github.com/ironpark/ggui/platform"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/chart"
 	"github.com/ironpark/ggui/ui/icons"
@@ -23,7 +23,7 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 )
 
-var extMarkdownOpenURL = gguiruntime.OpenURL
+var extMarkdownOpenURL = platform.OpenURL
 
 func handleExtMarkdownLink(dest string, change bool, onChange func(string)) {
 	if (len(dest) >= 8 && strings.EqualFold(dest[:8], "https://")) || (len(dest) >= 7 && strings.EqualFold(dest[:7], "http://")) {
@@ -481,7 +481,7 @@ func tappableWhen(w ggui.Widget, n *uiblock.Node, active bool, tap func()) ggui.
 	if !active {
 		return w
 	}
-	return ui.ButtonOf(w, tap).Ghost().Pad(2, 4).Radius(6).Name(cmpTone(n.Text, n.Placeholder))
+	return ui.ButtonWith(w, tap).Ghost().Pad(2, 4).Radius(6).Name(cmpTone(n.Text, n.Placeholder))
 }
 
 func cmpTone(a, b string) string {
@@ -522,7 +522,7 @@ func extChip(text string) ggui.Widget {
 }
 
 func extListRow(content ggui.Widget, name string, onTap func()) ggui.Widget {
-	return widget.Box(ui.ButtonOf(content, onTap).Ghost().Pad(6, 8).Radius(8).Name(name)).Pad(1, 6)
+	return widget.Box(ui.ButtonWith(content, onTap).Ghost().Pad(6, 8).Radius(8).Name(name)).Pad(1, 6)
 }
 
 func extBorderlessMenu(m *ui.MenuWidget) ggui.Widget {
@@ -761,7 +761,7 @@ func (v *extTreeView) buttonNode(n *uiblock.Node, tap func(), bare bool) ggui.Wi
 			parts = append(parts, widget.Text(text).Size(textSize(btnSize)).NoWrap().Ellipsis())
 		}
 		parts = append(parts, renderExtBadges(badges)...)
-		b = ui.ButtonOf(widget.Row(parts...).Gap(4).Align(widget.AlignCenter), tap)
+		b = ui.ButtonWith(widget.Row(parts...).Gap(4).Align(widget.AlignCenter), tap)
 		switch btnSize {
 		case "small":
 			b = b.Size(ui.ButtonSmall)
@@ -769,7 +769,7 @@ func (v *extTreeView) buttonNode(n *uiblock.Node, tap func(), bare bool) ggui.Wi
 			b = b.Size(ui.ButtonLarge)
 		}
 	case iconOnly:
-		b = ui.ButtonOf(widget.Box(), tap).Icon(extIcon(iconName))
+		b = ui.ButtonWith(widget.Box(), tap).Icon(extIcon(iconName))
 		switch btnSize {
 		case "small":
 			b = b.Size(ui.ButtonIconSmall)
@@ -850,7 +850,7 @@ func (v *extTreeView) menuNode(n *uiblock.Node, bare bool) ggui.Widget {
 
 	ph := n.Placeholder
 	name := cmpTone(text, cmpTone(ph, cmpTone(iconName, tr("Menu"))))
-	menu := ui.MenuOf(face, items...).Disabled(n.Disabled || bare).Name(name)
+	menu := ui.MenuWith(face, items...).Disabled(n.Disabled || bare).Name(name)
 	var out ggui.Widget
 	switch {
 	case n.Variant == "outline":
@@ -874,7 +874,7 @@ func (v *extTreeView) buildMenuItems(children []*uiblock.Node, contextArg string
 		}
 		switch c.Kind {
 		case uiblock.KindDivider:
-			out = append(out, ui.MenuDivider())
+			out = append(out, ui.MenuSeparator())
 		case uiblock.KindMenu:
 			if depth >= 2 {
 				continue
@@ -1093,7 +1093,7 @@ func (v *extTreeView) collapsibleNode(n *uiblock.Node, bare bool) ggui.Widget {
 	if len(dialogs) > 0 {
 		body = widget.Stack(append([]ggui.Widget{body}, dialogs...)...)
 	}
-	cw := ui.CollapsibleOf(open, trigger, body).Disabled(n.Disabled)
+	cw := ui.CollapsibleWith(open, trigger, body).Disabled(n.Disabled)
 	cw.SetName(n.Text)
 	return v.maybeDragDrop(cw, n, bare)
 }
@@ -1170,7 +1170,7 @@ func (v *extTreeView) treeItemNode(n *uiblock.Node, depth int, bare bool) ggui.W
 				chev = "chevron-down"
 				chevName = tr("Collapse %s", n.Text)
 			}
-			cells = append(cells, ui.ButtonOf(extIcon(chev).Size(12).Color(colorGray), toggle).
+			cells = append(cells, ui.ButtonWith(extIcon(chev).Size(12).Color(colorGray), toggle).
 				Ghost().Pad(2).Radius(4).Disabled(n.Disabled).Name(chevName))
 		} else {
 			cells = append(cells, widget.Box().Width(16))
@@ -1238,10 +1238,10 @@ func (v *extTreeView) treeItemNode(n *uiblock.Node, depth int, bare bool) ggui.W
 		var rowContent ggui.Widget = widget.Expanded(widget.Padding(body, 4, 6))
 		switch {
 		case !bare && n.Tap && !n.Disabled:
-			rowContent = widget.Expanded(ui.ButtonOf(body, func() { v.send(id, uiblock.EventTap, "") }).
+			rowContent = widget.Expanded(ui.ButtonWith(body, func() { v.send(id, uiblock.EventTap, "") }).
 				Ghost().Pad(4, 6).Radius(6).Name(n.Text))
 		case expandable && !n.Disabled:
-			rowContent = widget.Expanded(ui.ButtonOf(body, toggle).
+			rowContent = widget.Expanded(ui.ButtonWith(body, toggle).
 				Ghost().Pad(4, 6).Radius(6).Name(n.Text))
 		}
 		cells = append(cells, rowContent)
@@ -1532,7 +1532,7 @@ func (v *extTreeView) container(n *uiblock.Node, bare bool) ggui.Widget {
 		}
 		if !bare && n.Tap {
 			id := n.ID
-			out = ui.ButtonOf(out, func() { v.send(id, uiblock.EventTap, "") }).
+			out = ui.ButtonWith(out, func() { v.send(id, uiblock.EventTap, "") }).
 				Ghost().Pad(0).Radius(radius).Name(strings.Join(extNodeTexts(n), " "))
 		}
 		return wrapDialogs(out)
@@ -1618,7 +1618,7 @@ func (v *extTreeView) tableNode(n *uiblock.Node, bare bool) ggui.Widget {
 			var wrapped ggui.Widget
 			if c.Tap {
 				id := c.ID
-				wrapped = ui.ButtonOf(rowW, func() { v.send(id, uiblock.EventTap, "") }).Ghost().Pad(6, 10).Radius(0).Name(strings.Join(extNodeTexts(c), " "))
+				wrapped = ui.ButtonWith(rowW, func() { v.send(id, uiblock.EventTap, "") }).Ghost().Pad(6, 10).Radius(0).Name(strings.Join(extNodeTexts(c), " "))
 			} else {
 				wrapped = widget.Box(rowW).Pad(6, 10)
 			}
@@ -1910,21 +1910,21 @@ func (v *extTreeView) graphNode(n *uiblock.Node) ggui.Widget {
 		widget.Padding(
 			widget.Box(widget.Row(
 				ui.Tooltip(
-					ui.ButtonOf(widget.Text("+").Size(13).Weight(ggui.WeightMedium).Color(uitheme.Fg).NoWrap(), func() {
+					ui.ButtonWith(widget.Text("+").Size(13).Weight(ggui.WeightMedium).Color(uitheme.Fg).NoWrap(), func() {
 						st.zoom = clampFloat(st.zoom*1.25, 0.35, 3.0)
 						bump()
 					}).Ghost().Pad(2, 6).Radius(5).Name(tr("Zoom in")),
 					tr("Zoom in"),
 				),
 				ui.Tooltip(
-					ui.ButtonOf(widget.Text("−").Size(13).Weight(ggui.WeightMedium).Color(uitheme.Fg).NoWrap(), func() {
+					ui.ButtonWith(widget.Text("−").Size(13).Weight(ggui.WeightMedium).Color(uitheme.Fg).NoWrap(), func() {
 						st.zoom = clampFloat(st.zoom/1.25, 0.35, 3.0)
 						bump()
 					}).Ghost().Pad(2, 6).Radius(5).Name(tr("Zoom out")),
 					tr("Zoom out"),
 				),
 				ui.Tooltip(
-					ui.ButtonOf(extIcon("refresh-cw").Size(12).Color(colorGray), func() {
+					ui.ButtonWith(extIcon("refresh-cw").Size(12).Color(colorGray), func() {
 						st.reset()
 						bump()
 					}).Ghost().Pad(4).Radius(5).Name(tr("Reset")),
@@ -2002,8 +2002,8 @@ func (g *extGraphCanvas) Layout(c ggui.Constraints, env ggui.Env) ggui.Size {
 	return c.Constrain(ggui.Sz(w, h))
 }
 
-func (g *extGraphCanvas) Describe() ggui.Node {
-	return ggui.Node{
+func (g *extGraphCanvas) Describe() ggui.SemanticsNode {
+	return ggui.SemanticsNode{
 		Role:     ggui.RoleGroup,
 		Name:     g.name,
 		Disabled: g.IsInert(),
@@ -2281,7 +2281,7 @@ func (g *extGraphCanvas) paintNodes(dst *ggui.Canvas, r ggui.Rect) {
 		}
 
 		hitR := ggui.Rct(ggui.Pt(sp.X-rad, sp.Y-rad), ggui.Sz(rad*2, rad*2))
-		dst.Leaf(hitR, ggui.Node{
+		dst.Leaf(hitR, ggui.SemanticsNode{
 			Role:     ggui.RoleButton,
 			Name:     nd.Label,
 			Selected: isSelected,
@@ -2427,7 +2427,7 @@ func (v *extTreeView) dagNode(n *uiblock.Node, bare bool) ggui.Widget {
 	sel := v.form.local(id+"\x00sel", n.Value)
 
 	list := widget.Each(ds.entries, func(item widget.EachItem[dagRowEntry]) ggui.Widget {
-		e := item.Item
+		e := item.Initial()
 		if e.row == nil {
 			return widget.Box()
 		}
@@ -2483,7 +2483,7 @@ func (v *extTreeView) dagRowWidget(n *uiblock.Node, r *uiblock.Row, g dagGraphRo
 
 	nodeID := n.ID
 	rowName := cmpTone(r.Text, rowID)
-	tap := ui.ButtonOf(rowBox, func() {
+	tap := ui.ButtonWith(rowBox, func() {
 		if bare || n.Disabled {
 			return
 		}

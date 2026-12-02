@@ -64,7 +64,7 @@ func kubeViewPage(m *Model, v int, view func(*Model) ggui.Widget) ggui.Widget {
 			stage := ggui.Map(m.PodsAccess, func(a PodsAccess) int { return int(a) })
 			return ggui.View(gateOf(m, recipes.Kubernetes, stage), func(g engineGate) ggui.Widget { return engineNotRunning(m, g, kubeGateFor(v)) })
 		case podsWaiting:
-			return ui.Empty(tr("The cluster is starting…"), kubeWaitingText(v)).
+			return ui.EmptyState(tr("The cluster is starting…"), kubeWaitingText(v)).
 				Media(ui.Spinner().Size(28).Color(colorAmber)).
 				Action(ui.Button(tr("Open Kubernetes"), func() { m.Go(PageKubernetes) }).Outline()).Outline()
 		case podsFailed:
@@ -342,9 +342,9 @@ func podMenu(m *Model, p kubeapi.Pod) ggui.Widget {
 		ui.MenuItem(tr("Copy kubectl logs command"), func() { m.Copy(kubectlLogs(link, p, ctr), "kubectl logs") }),
 		ui.MenuItem(tr("Copy kubectl exec command"), func() { m.Copy(kubectlExec(link, p, ctr), "kubectl exec") }),
 		ui.MenuItem(tr("Copy kubectl describe command"), func() { m.Copy(kubectlDescribe(link, p), "kubectl describe") }),
-		ui.MenuDivider(),
+		ui.MenuSeparator(),
 		ui.MenuItem(tr("Forward a port…"), func() { m.AskForwardPod(p) }).Disabled(!podForwardable(p)),
-		ui.MenuDivider(),
+		ui.MenuSeparator(),
 		ui.MenuItem(tr("Delete…"), func() { m.AskDeletePod(p) }).Destructive().Disabled(p.Metadata.Deleted != nil),
 	)
 }

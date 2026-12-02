@@ -1,5 +1,5 @@
 // Command installer builds the self-contained Windows setup and uninstaller
-// wizard (GVX Desktop-Setup.exe) using github.com/ironpark/ggui/installer.
+// wizard (GVX Desktop-Setup.exe) using github.com/ironpark/ggui/ship/installer.
 //
 // `ggui build --target windows --installer` discovers ./cmd/installer
 // automatically, reads its build-time specification via GGUI_INSTALLER_DESCRIBE,
@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"github.com/ironpark/ggui"
-	"github.com/ironpark/ggui/installer"
+	"github.com/ironpark/ggui/ship/installer"
 	"github.com/ironpark/ggui/ui"
 	uitheme "github.com/ironpark/ggui/ui/theme"
 	"github.com/ironpark/ggui/widget"

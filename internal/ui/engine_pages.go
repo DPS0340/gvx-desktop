@@ -89,17 +89,17 @@ func engineNotRunning(m *Model, g engineGate, w gateWords) ggui.Widget {
 	open := ui.Button(w.openPage, func() { m.Go(w.page) }).Outline()
 	switch g.stage {
 	case engineNotSetUp:
-		return ui.Empty(w.notSetUp[0], w.notSetUp[1]).
+		return ui.EmptyState(w.notSetUp[0], w.notSetUp[1]).
 			Media(media).Action(widget.Row(start(tr("Set up and start")), open).Gap(8)).Outline()
 	case engineStarting:
-		return ui.Empty(w.starting[0], w.starting[1]).
+		return ui.EmptyState(w.starting[0], w.starting[1]).
 			Media(ui.Spinner().Size(28).Color(colorAmber)).Action(open).Outline()
 	case enginePaused:
 		resume := ui.Button(w.resume, func() { m.ResumeSandbox(g.id) }).Icon(glyph(lucide.Play, 16))
-		return ui.Empty(w.paused[0], w.paused[1]).
+		return ui.EmptyState(w.paused[0], w.paused[1]).
 			Media(media).Action(widget.Row(resume, open).Gap(8)).Outline()
 	}
-	return ui.Empty(w.stopped[0], w.stopped[1]).
+	return ui.EmptyState(w.stopped[0], w.stopped[1]).
 		Media(media).Action(widget.Row(start(w.start).Disabled(g.stopping), open).Gap(8)).Outline()
 }
 

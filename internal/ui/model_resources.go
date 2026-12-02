@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/ironpark/ggui"
-	"github.com/ironpark/ggui/runtime"
+	"github.com/ironpark/ggui/platform"
 	"github.com/ironpark/ggui/ui"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
@@ -1084,9 +1084,9 @@ func (m *Model) Copy(text, what string) {
 func (m *Model) Open(target string) {
 	var err error
 	if strings.Contains(target, "://") {
-		err = runtime.OpenURL(target)
+		err = platform.OpenURL(target)
 	} else {
-		err = runtime.Reveal(target)
+		err = platform.Reveal(target)
 	}
 	if err != nil {
 		m.toastError(tr("Could not open %s", target), err)

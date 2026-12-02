@@ -124,6 +124,11 @@ func TestAppBundleLaunchAgentUsesOpen(t *testing.T) {
 	if got := appBundleForExecutable(exe); got != bundle {
 		t.Fatalf("appBundleForExecutable = %q, want %q", got, bundle)
 	}
+	upperBundle := filepath.Join(home, "Applications", "GVX Desktop.APP")
+	upperExe := filepath.Join(upperBundle, "Contents", "MacOS", "gvx-desktop")
+	if got := appBundleForExecutable(upperExe); got != upperBundle {
+		t.Fatalf("appBundleForExecutable(.APP) = %q, want %q", got, upperBundle)
+	}
 	if got := appBundleForExecutable("/usr/local/bin/gvx-desktop"); got != "" {
 		t.Fatalf("appBundleForExecutable(non-bundle) = %q, want empty", got)
 	}

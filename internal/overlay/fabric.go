@@ -183,7 +183,7 @@ func New(logf func(string, ...any)) *Fabric {
 	}
 	f := &Fabric{
 		logf:    logf,
-		up:      &upstreams{discover: hostDNSConfig},
+		up:      &upstreams{discoverCtx: hostDNSConfigContext},
 		peers:   map[string]*peer{},
 		members: map[string]Member{},
 	}

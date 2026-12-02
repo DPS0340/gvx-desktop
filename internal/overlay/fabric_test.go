@@ -639,11 +639,26 @@ func TestUpstreamsFailoverOnMalformedResponse(t *testing.T) {
 		out[5] = 0x01 // QDCOUNT=1, missing question section
 		return out
 	})
+	// Valid header and question, but A answer has invalid 3-byte RDATA.
+	badARDataSrv := fakeRawUpstream(t, func(req []byte) []byte {
+		var m dnsmessage.Message
+		if m.Unpack(req) != nil || len(m.Questions) == 0 {
+			return nil
+		}
+		m.Response = true
+		m.RCode = dnsmessage.RCodeSuccess
+		m.Answers = []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 1},
+			Body:   &dnsmessage.UnknownResource{Type: dnsmessage.TypeA, Data: []byte{198, 51, 100}},
+		}}
+		out, _ := m.Pack()
+		return out
+	})
 	goodSrv := fakeUpstreamWithRCode(t, dnsmessage.RCodeSuccess, [4]byte{198, 51, 100, 9})
 
 	f := New(t.Logf)
 	f.up.discover = func() upstreamConfig {
-		return upstreamConfig{global: []string{queryEchoSrv, truncatedSrv, goodSrv}}
+		return upstreamConfig{global: []string{queryEchoSrv, truncatedSrv, badARDataSrv, goodSrv}}
 	}
 	t.Cleanup(f.Close)
 
@@ -654,6 +669,22 @@ func TestUpstreamsFailoverOnMalformedResponse(t *testing.T) {
 	got := aRecords(query(t, dnsAddr, "udp", "example.com", dnsmessage.TypeA))
 	if !slices.Equal(got, []string{"198.51.100.9"}) {
 		t.Fatalf("malformed failover A records = %v, want [198.51.100.9]", got)
+	}
+
+	// Mismatched response ID must be rejected (covers TCP exchangeWith as well).
+	qRaw, _ := buildDNSQuery("example.com.", dnsmessage.TypeA, dnsmessage.ClassINET)
+	var resp dnsmessage.Message
+	if err := resp.Unpack(qRaw); err != nil {
+		t.Fatal(err)
+	}
+	resp.ID++
+	resp.Response = true
+	badIDWire, err := resp.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := dnsResponseRCode(badIDWire, 77); ok {
+		t.Fatal("dnsResponseRCode accepted response with mismatched ID")
 	}
 }
 
@@ -838,6 +869,55 @@ func TestUpstreamsSplitDNSRouting(t *testing.T) {
 	if got := aRecords(query(t, dnsAddr, "udp", "example.com", dnsmessage.TypeA)); !slices.Equal(got, []string{"192.0.2.1"}) {
 		t.Fatalf("global example.com = %v, want [192.0.2.1]", got)
 	}
+
+	// When a domain-scoped resolver fails (SERVFAIL), the private QNAME must
+	// never leak to global resolvers or pick up their NXDOMAIN.
+	var globalHits int
+	var globalMu sync.Mutex
+	leakedGlobalSrv := fakeRawUpstream(t, func(req []byte) []byte {
+		globalMu.Lock()
+		globalHits++
+		globalMu.Unlock()
+		var m dnsmessage.Message
+		if m.Unpack(req) != nil {
+			return nil
+		}
+		m.Response = true
+		m.RCode = dnsmessage.RCodeNameError
+		out, _ := m.Pack()
+		return out
+	})
+	failingCorpSrv := fakeUpstreamWithRCode(t, dnsmessage.RCodeServerFailure, [4]byte{})
+	upScopedFail := &upstreams{
+		discover: func() upstreamConfig {
+			return upstreamConfig{
+				global:  []string{leakedGlobalSrv},
+				domains: []domainServers{{domain: "corp.test", servers: []string{failingCorpSrv}}},
+			}
+		},
+		system: func(context.Context, []byte, dnsmessage.Question) ([]byte, error) {
+			return nil, errors.New("system resolver unavailable")
+		},
+	}
+	t.Cleanup(upScopedFail.close)
+	qRaw, q := buildDNSQuery("payroll.corp.test.", dnsmessage.TypeA, dnsmessage.ClassINET)
+	out, err := upScopedFail.exchange(context.Background(), qRaw, "udp", q)
+	if err != nil {
+		t.Fatalf("scoped SERVFAIL exchange: %v", err)
+	}
+	var m dnsmessage.Message
+	if err := m.Unpack(out); err != nil {
+		t.Fatalf("unpack scoped SERVFAIL: %v", err)
+	}
+	if m.RCode != dnsmessage.RCodeServerFailure {
+		t.Fatalf("scoped SERVFAIL RCode = %v, want SERVFAIL (not global NXDOMAIN)", m.RCode)
+	}
+	globalMu.Lock()
+	hits := globalHits
+	globalMu.Unlock()
+	if hits != 0 {
+		t.Fatalf("private QNAME leaked to global resolver %d times, want 0", hits)
+	}
 }
 
 func TestUpstreamsTimeoutBudgetReachesLaterServerAndFallback(t *testing.T) {
@@ -942,6 +1022,9 @@ func TestUpstreamsStaleWhileRevalidateAndEmptyRecovery(t *testing.T) {
 		},
 	}
 	t.Cleanup(up.close)
+	var releaseOnce sync.Once
+	releaseRefresh := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRefresh)
 
 	if got := up.current().global; !slices.Equal(got, []string{"1.1.1.1:53"}) {
 		t.Fatalf("initial current = %v", got)
@@ -956,7 +1039,7 @@ func TestUpstreamsStaleWhileRevalidateAndEmptyRecovery(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("async refresh did not start")
 	}
-	close(release)
+	releaseRefresh()
 
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
@@ -969,7 +1052,8 @@ func TestUpstreamsStaleWhileRevalidateAndEmptyRecovery(t *testing.T) {
 		t.Fatalf("refreshed current = %v, want [8.8.8.8:53]", got)
 	}
 
-	// 2. Transiently empty discovery must not be cached for the full 30s TTL.
+	// 2. Transiently empty discovery is cached for the short retry TTL (avoiding
+	// repeated scutil calls while offline) and recovers promptly once TTL elapses.
 	var emptyCalls int
 	upEmpty := &upstreams{
 		now: getNow,
@@ -986,8 +1070,105 @@ func TestUpstreamsStaleWhileRevalidateAndEmptyRecovery(t *testing.T) {
 	if !upEmpty.current().empty() {
 		t.Fatal("expected initial empty config")
 	}
+	if !upEmpty.current().empty() || emptyCalls != 1 {
+		t.Fatalf("empty discovery should stay cached within short TTL: calls=%d", emptyCalls)
+	}
 	advance(upstreamsEmptyTTL + 100*time.Millisecond)
 	if got := upEmpty.current().global; !slices.Equal(got, []string{"9.9.9.9:53"}) {
 		t.Fatalf("empty config stayed cached past short retry TTL: %v", got)
+	}
+
+	// 3. A partial refresh (e.g. macOS scutil --dns timeout) must preserve the
+	// existing split-DNS config and schedule a short retry instead of wiping
+	// domains for 30s.
+	var partialCalls int
+	var partialMu sync.Mutex
+	upPartial := &upstreams{
+		now: getNow,
+		discover: func() upstreamConfig {
+			partialMu.Lock()
+			partialCalls++
+			c := partialCalls
+			partialMu.Unlock()
+			switch c {
+			case 1:
+				return upstreamConfig{
+					global:  []string{"1.1.1.1:53"},
+					domains: []domainServers{{domain: "corp.test", servers: []string{"10.10.10.10:53"}}},
+				}
+			case 2:
+				return upstreamConfig{global: []string{"1.1.1.1:53"}, partial: true}
+			default:
+				return upstreamConfig{
+					global:  []string{"1.1.1.1:53"},
+					domains: []domainServers{{domain: "corp.test", servers: []string{"10.20.20.20:53"}}},
+				}
+			}
+		},
+	}
+	t.Cleanup(upPartial.close)
+
+	if got := upPartial.current().serversFor("db.corp.test."); !slices.Equal(got, []string{"10.10.10.10:53"}) {
+		t.Fatalf("initial split-DNS = %v", got)
+	}
+	advance(upstreamsTTL + time.Second)
+	_ = upPartial.current()
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		partialMu.Lock()
+		c := partialCalls
+		partialMu.Unlock()
+		if c >= 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := upPartial.current().serversFor("db.corp.test."); !slices.Equal(got, []string{"10.10.10.10:53"}) {
+		t.Fatalf("partial refresh wiped split-DNS config: %v", got)
+	}
+	advance(upstreamsEmptyTTL + 100*time.Millisecond)
+	_ = upPartial.current()
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if slices.Equal(upPartial.current().serversFor("db.corp.test."), []string{"10.20.20.20:53"}) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := upPartial.current().serversFor("db.corp.test."); !slices.Equal(got, []string{"10.20.20.20:53"}) {
+		t.Fatalf("split-DNS did not recover after short retry: %v", got)
+	}
+
+	// 4. close() cancels and waits for an in-flight synchronous cold discovery.
+	syncStarted := make(chan struct{})
+	syncCanceled := make(chan struct{})
+	upSync := &upstreams{
+		discoverCtx: func(ctx context.Context) upstreamConfig {
+			close(syncStarted)
+			<-ctx.Done()
+			close(syncCanceled)
+			return upstreamConfig{global: []string{"1.1.1.1:53"}}
+		},
+	}
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		_ = upSync.current()
+	}()
+	select {
+	case <-syncStarted:
+	case <-time.After(time.Second):
+		t.Fatal("sync discovery did not start")
+	}
+	upSync.close()
+	select {
+	case <-syncCanceled:
+	default:
+		t.Fatal("close() returned before cancelling in-flight sync discovery")
+	}
+	select {
+	case <-syncDone:
+	case <-time.After(time.Second):
+		t.Fatal("sync discovery goroutine did not exit after close()")
 	}
 }

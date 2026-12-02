@@ -74,7 +74,7 @@ func appBundleForExecutable(exe string) string {
 		return ""
 	}
 	bundle := filepath.Dir(contentsDir)
-	if !strings.HasSuffix(bundle, ".app") {
+	if !strings.EqualFold(filepath.Ext(bundle), ".app") {
 		return ""
 	}
 	return bundle

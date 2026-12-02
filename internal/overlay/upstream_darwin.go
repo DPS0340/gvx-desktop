@@ -16,11 +16,17 @@ const scutilDNSTimeout = 2 * time.Second
 // split-DNS domain blocks when a supplemental VPN resolver (such as Tailscale
 // MagicDNS) is installed.
 func hostDNSConfig() upstreamConfig {
-	ctx, cancel := context.WithTimeout(context.Background(), scutilDNSTimeout)
+	return hostDNSConfigContext(context.Background())
+}
+
+func hostDNSConfigContext(ctx context.Context) upstreamConfig {
+	ctx, cancel := context.WithTimeout(ctx, scutilDNSTimeout)
 	defer cancel()
 	var cfg upstreamConfig
 	if out, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--dns").Output(); err == nil {
 		cfg = parseScutilDNS(string(out))
+	} else {
+		cfg.partial = true
 	}
 	cfg.global = mergeDNSServers(cfg.global, resolvConfServers())
 	return cfg

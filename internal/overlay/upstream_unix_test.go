@@ -92,12 +92,13 @@ resolver #1
 		t.Fatalf("domains[1] = %+v", cfg.domains[1])
 	}
 
-	// Longest domain suffix wins before shorter suffixes and global resolvers.
-	wantSub := append([]string{"10.20.20.20:53", "10.10.10.10:5354"}, wantGlobal...)
+	// Longest domain suffix wins exclusively without falling through to shorter
+	// suffixes or global resolvers.
+	wantSub := []string{"10.20.20.20:53"}
 	if got := cfg.serversFor("db.us.corp.internal."); !slices.Equal(got, wantSub) {
 		t.Fatalf("serversFor(db.us.corp.internal.) = %v, want %v", got, wantSub)
 	}
-	wantCorp := append([]string{"10.10.10.10:5354"}, wantGlobal...)
+	wantCorp := []string{"10.10.10.10:5354"}
 	if got := cfg.serversFor("db.corp.internal."); !slices.Equal(got, wantCorp) {
 		t.Fatalf("serversFor(db.corp.internal.) = %v, want %v", got, wantCorp)
 	}

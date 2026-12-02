@@ -225,15 +225,21 @@ type domainServers struct {
 type upstreamConfig struct {
 	global  []string
 	domains []domainServers
+	// partial is true when primary discovery (e.g. macOS `scutil --dns`) failed
+	// and only fallback sources such as /etc/resolv.conf were read.
+	partial bool
 }
 
 func (c upstreamConfig) empty() bool {
 	return len(c.global) == 0 && len(c.domains) == 0
 }
 
-// serversFor returns the ordered, deduplicated upstream servers for qname:
-// matching domain-scoped resolvers ordered from longest domain suffix to
-// shortest, followed by global resolvers.
+// serversFor returns the ordered, deduplicated upstream servers for qname.
+// When one or more domain-scoped resolvers match qname, only the servers for
+// the longest matching domain suffix are returned — matching macOS resolver(5)
+// so private names never leak to global resolvers or pick up false NXDOMAIN
+// responses when a VPN resolver is degraded. Otherwise, global resolvers are
+// returned.
 func (c upstreamConfig) serversFor(qname string) []string {
 	if len(c.domains) == 0 {
 		return c.global
@@ -254,11 +260,14 @@ func (c upstreamConfig) serversFor(qname string) []string {
 	slices.SortStableFunc(matched, func(a, b domainServers) int {
 		return len(b.domain) - len(a.domain)
 	})
-	lists := make([][]string, 0, len(matched)+1)
+	longest := len(matched[0].domain)
+	lists := make([][]string, 0, len(matched))
 	for _, d := range matched {
+		if len(d.domain) != longest {
+			break
+		}
 		lists = append(lists, d.servers)
 	}
-	lists = append(lists, c.global)
 	return mergeDNSServers(lists...)
 }
 
@@ -294,10 +303,16 @@ type upstreams struct {
 	wg         sync.WaitGroup
 	cfg        upstreamConfig
 	read       time.Time
+	retryShort bool
 	refreshing bool
 	closed     bool
+	ctx        context.Context
+	cancel     context.CancelFunc
 	// discover returns the host's DNS config; tests replace it.
 	discover func() upstreamConfig
+	// discoverCtx is the context-aware discovery function used in production
+	// when discover is nil so close() can cancel in-flight scutil calls.
+	discoverCtx func(context.Context) upstreamConfig
 	// system resolves A/AAAA queries via the host OS when no upstream succeeds;
 	// nil uses systemAnswer.
 	system func(ctx context.Context, q []byte, question dnsmessage.Question) ([]byte, error)
@@ -321,14 +336,60 @@ func (u *upstreams) nowTime() time.Time {
 	return time.Now()
 }
 
+func (u *upstreams) closeCtxLocked() context.Context {
+	if u.ctx == nil {
+		u.ctx, u.cancel = context.WithCancel(context.Background())
+		if u.closed {
+			u.cancel()
+		}
+	}
+	return u.ctx
+}
+
+func (u *upstreams) ttlLocked() time.Duration {
+	if u.cfg.empty() || u.cfg.partial || u.retryShort {
+		return upstreamsEmptyTTL
+	}
+	return upstreamsTTL
+}
+
+func (u *upstreams) discoverFnLocked() func(context.Context) upstreamConfig {
+	if u.discover != nil {
+		fn := u.discover
+		return func(context.Context) upstreamConfig { return fn() }
+	}
+	return u.discoverCtx
+}
+
+func (u *upstreams) storeLocked(cfg upstreamConfig, now time.Time) upstreamConfig {
+	if u.closed {
+		return u.cfg
+	}
+	// Preserve an existing healthy config if a refresh transiently returned
+	// empty or partial (e.g. macOS scutil --dns timed out), and retry quickly.
+	if !u.cfg.empty() && (cfg.empty() || cfg.partial) {
+		u.read = now
+		u.retryShort = true
+		return u.cfg
+	}
+	u.cfg = cfg
+	u.read = now
+	u.retryShort = cfg.empty() || cfg.partial
+	return u.cfg
+}
+
 func (u *upstreams) close() {
 	u.mu.Lock()
 	u.closed = true
+	cancel := u.cancel
 	u.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	u.wg.Wait()
 }
 
-func (u *upstreams) refreshAsync(discover func() upstreamConfig) {
+func (u *upstreams) refreshAsync(ctx context.Context, discover func(context.Context) upstreamConfig) {
 	defer u.wg.Done()
 	defer func() {
 		u.mu.Lock()
@@ -337,26 +398,26 @@ func (u *upstreams) refreshAsync(discover func() upstreamConfig) {
 	}()
 	u.discoverMu.Lock()
 	defer u.discoverMu.Unlock()
-	if discover == nil {
+	if discover == nil || ctx.Err() != nil {
 		return
 	}
-	cfg := discover()
+	cfg := discover(ctx)
 	now := u.nowTime()
 	u.mu.Lock()
-	u.cfg = cfg
-	u.read = now
+	u.storeLocked(cfg, now)
 	u.mu.Unlock()
 }
 
 func (u *upstreams) current() upstreamConfig {
 	now := u.nowTime()
 	u.mu.Lock()
+	if u.closed {
+		cfg := u.cfg
+		u.mu.Unlock()
+		return cfg
+	}
 	if !u.read.IsZero() {
-		ttl := upstreamsTTL
-		if u.cfg.empty() {
-			ttl = upstreamsEmptyTTL
-		}
-		if now.Sub(u.read) <= ttl {
+		if now.Sub(u.read) <= u.ttlLocked() {
 			cfg := u.cfg
 			u.mu.Unlock()
 			return cfg
@@ -366,48 +427,53 @@ func (u *upstreams) current() upstreamConfig {
 		// concurrent queries do not stall behind `scutil --dns`.
 		if !u.cfg.empty() {
 			cfg := u.cfg
-			if !u.refreshing && !u.closed && u.discover != nil {
-				u.refreshing = true
-				discover := u.discover
-				u.wg.Add(1)
-				go u.refreshAsync(discover)
+			if !u.refreshing {
+				if discover := u.discoverFnLocked(); discover != nil {
+					u.refreshing = true
+					ctx := u.closeCtxLocked()
+					u.wg.Add(1)
+					go u.refreshAsync(ctx, discover)
+				}
 			}
 			u.mu.Unlock()
 			return cfg
 		}
 	}
+	// Track synchronous discovery with wg while holding u.mu and !u.closed so
+	// close() cancels and waits for in-flight cold discoveries too.
+	u.wg.Add(1)
+	ctx := u.closeCtxLocked()
 	u.mu.Unlock()
+	defer u.wg.Done()
 
 	u.discoverMu.Lock()
 	defer u.discoverMu.Unlock()
 
 	now = u.nowTime()
 	u.mu.Lock()
-	if !u.read.IsZero() {
-		ttl := upstreamsTTL
-		if u.cfg.empty() {
-			ttl = upstreamsEmptyTTL
-		}
-		if now.Sub(u.read) <= ttl {
-			cfg := u.cfg
-			u.mu.Unlock()
-			return cfg
-		}
+	if u.closed {
+		cfg := u.cfg
+		u.mu.Unlock()
+		return cfg
 	}
-	discover := u.discover
+	if !u.read.IsZero() && now.Sub(u.read) <= u.ttlLocked() {
+		cfg := u.cfg
+		u.mu.Unlock()
+		return cfg
+	}
+	discover := u.discoverFnLocked()
 	u.mu.Unlock()
 
 	var cfg upstreamConfig
-	if discover != nil {
-		cfg = discover()
+	if discover != nil && ctx.Err() == nil {
+		cfg = discover(ctx)
 	}
 	now = u.nowTime()
 
 	u.mu.Lock()
-	u.cfg = cfg
-	u.read = now
+	res := u.storeLocked(cfg, now)
 	u.mu.Unlock()
-	return cfg
+	return res
 }
 
 // exchange sends q to the matching upstream servers in turn, failing over when
@@ -418,6 +484,11 @@ func (u *upstreams) exchange(ctx context.Context, q []byte, network string, ques
 	servers := u.current().serversFor(question.Name.String())
 	canFallback := question.Class == dnsmessage.ClassINET &&
 		(question.Type == dnsmessage.TypeA || question.Type == dnsmessage.TypeAAAA)
+
+	var qID uint16
+	if len(q) >= 2 {
+		qID = binary.BigEndian.Uint16(q[:2])
+	}
 
 	var (
 		lastErr          error = errors.New("no DNS servers")
@@ -431,7 +502,9 @@ func (u *upstreams) exchange(ctx context.Context, q []byte, network string, ques
 		if canFallback && len(servers) > 0 {
 			totalLeft := time.Until(dl)
 			reserve := dnsFallbackReserve
-			if totalLeft < 2*reserve {
+			if totalLeft <= 0 {
+				reserve = 0
+			} else if totalLeft < 2*reserve {
 				reserve = totalLeft / 3
 			}
 			upstreamDeadline = dl.Add(-reserve)
@@ -458,7 +531,7 @@ func (u *upstreams) exchange(ctx context.Context, q []byte, network string, ques
 			lastErr = err
 			continue
 		}
-		rcode, ok := dnsResponseRCode(out)
+		rcode, ok := dnsResponseRCode(out, qID)
 		if !ok {
 			lastErr = errors.New("malformed DNS response")
 			continue
@@ -490,17 +563,17 @@ func (u *upstreams) exchange(ctx context.Context, q []byte, network string, ques
 	return nil, lastErr
 }
 
-func dnsResponseRCode(msg []byte) (dnsmessage.RCode, bool) {
+func dnsResponseRCode(msg []byte, qID uint16) (dnsmessage.RCode, bool) {
 	var p dnsmessage.Parser
 	h, err := p.Start(msg)
-	if err != nil || !h.Response {
+	if err != nil || !h.Response || h.ID != qID {
 		return 0, false
 	}
 	if !h.Truncated {
 		if err := p.SkipAllQuestions(); err != nil {
 			return 0, false
 		}
-		if err := p.SkipAllAnswers(); err != nil {
+		if !validateAnswerSection(&p) {
 			return 0, false
 		}
 		if err := p.SkipAllAuthorities(); err != nil {
@@ -511,6 +584,32 @@ func dnsResponseRCode(msg []byte) (dnsmessage.RCode, bool) {
 		}
 	}
 	return h.RCode, true
+}
+
+func validateAnswerSection(p *dnsmessage.Parser) bool {
+	for {
+		rh, err := p.AnswerHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		switch {
+		case rh.Class == dnsmessage.ClassINET && rh.Type == dnsmessage.TypeA:
+			if _, err := p.AResource(); err != nil {
+				return false
+			}
+		case rh.Class == dnsmessage.ClassINET && rh.Type == dnsmessage.TypeAAAA:
+			if _, err := p.AAAAResource(); err != nil {
+				return false
+			}
+		default:
+			if err := p.SkipAnswer(); err != nil {
+				return false
+			}
+		}
+	}
 }
 
 func exchangeWith(ctx context.Context, server string, q []byte, network string) ([]byte, error) {
@@ -587,7 +686,9 @@ func systemAnswerWith(
 	if name != "." {
 		// Query "ip" rather than "ip4"/"ip6" so IPv4-only hosts produce empty
 		// NOERROR (NODATA) for AAAA queries instead of NXDOMAIN, and v4-mapped
-		// addresses do not trigger *net.AddrError (SERVFAIL).
+		// addresses do not trigger *net.AddrError (SERVFAIL). Note that Go's
+		// net.DNSError.IsNotFound cannot distinguish NXDOMAIN from a name that
+		// only has non-address records (e.g. TXT-only) in this fallback path.
 		addrs, err = lookup(ctx, "ip", name)
 		if err != nil {
 			var dnsErr *net.DNSError

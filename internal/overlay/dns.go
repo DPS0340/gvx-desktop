@@ -78,9 +78,12 @@ func (s *dnsServer) isTransient(err error) bool {
 	return isPlatformTransientUDPErr(err)
 }
 
+const maxConcurrentUDPQueries = 64
+
 func (s *dnsServer) serveUDP() {
 	defer s.wg.Done()
 	buf := make([]byte, 65535)
+	sem := make(chan struct{}, maxConcurrentUDPQueries)
 	for {
 		n, addr, err := s.udp.ReadFrom(buf)
 		if err != nil {
@@ -89,12 +92,18 @@ func (s *dnsServer) serveUDP() {
 			}
 			return
 		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			continue
+		}
 		q := append([]byte(nil), buf[:n]...)
-		go func() {
+		s.wg.Go(func() {
+			defer func() { <-sem }()
 			if out := s.answer(q, "udp"); out != nil {
 				s.udp.WriteTo(out, addr)
 			}
-		}()
+		})
 	}
 }
 
@@ -105,7 +114,7 @@ func (s *dnsServer) serveTCP() {
 		if err != nil {
 			return
 		}
-		go func() {
+		s.wg.Go(func() {
 			defer c.Close()
 			for {
 				c.SetDeadline(time.Now().Add(10 * time.Second))
@@ -126,7 +135,7 @@ func (s *dnsServer) serveTCP() {
 					return
 				}
 			}
-		}()
+		})
 	}
 }
 

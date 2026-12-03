@@ -30,7 +30,7 @@ func explorerDialog(m *Model) ggui.Widget {
 		widget.Flexible(ui.HeadingOf(m.ExploreTitle).Size(17).NoWrap().Ellipsis()),
 		ggui.View(m.ExploreSource, func(src string) ggui.Widget {
 			if src == "" {
-				return widget.Box()
+				return ggui.Empty()
 			}
 			return ui.Badge(src).Outline()
 		}),
@@ -87,7 +87,7 @@ func explorerFilesView(m *Model) ggui.Widget {
 		}
 		dirErr := ggui.View(m.ExploreDirErr, func(err string) ggui.Widget {
 			if err == "" {
-				return widget.Box()
+				return ggui.Empty()
 			}
 			return ui.Alert(tr("Could not open folder"), err).Destructive().Icon(icons.Alert).
 				Action(ui.Button(tr("Retry"), func() { m.ExploreOpenDir(ggui.Peek(m.ExplorePath)) }).Outline().Size(ui.ButtonExtraSmall))
@@ -134,7 +134,7 @@ func explorerNavBar(m *Model) ggui.Widget {
 			}
 		}
 		if len(opts) <= 1 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		allOpts := append([]int{0}, opts...)
 		pick := ggui.Bind(m.ExploreLayer.Get, m.ExploreSetLayer)

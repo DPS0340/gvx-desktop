@@ -658,7 +658,7 @@ exit 0
 	})
 
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		lr := i%2 == 0
 		wg.Add(1)
 		go func(leaveRunning bool) {

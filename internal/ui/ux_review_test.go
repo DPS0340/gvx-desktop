@@ -23,7 +23,7 @@ func TestContainerStatusHealthcheck(t *testing.T) {
 	cases := []struct {
 		name  string
 		c     dockerapi.Container
-		color interface{}
+		color any
 		want  string
 		pulse bool
 	}{

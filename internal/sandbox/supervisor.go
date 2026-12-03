@@ -622,6 +622,9 @@ func (s *Supervisor) launch(spec Spec, restoreDir string) error {
 		// and quit. Spec.Interactive exposes stdinW through Supervisor.Stdin.
 		stdinR, w, err := os.Pipe()
 		if err != nil {
+			if c, ok := stdout.(io.Closer); ok {
+				_ = c.Close()
+			}
 			return err
 		}
 		stdinW = w

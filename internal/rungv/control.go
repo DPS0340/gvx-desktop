@@ -486,6 +486,9 @@ func (c *Client) Export(ctx context.Context, t Target, guestPath string, upperOn
 		args = append(args, "--upper-only")
 	}
 	if guestPath != "" {
+		if strings.HasPrefix(guestPath, "-") {
+			return nil, fmt.Errorf("rungv export: guest path %q must not start with '-'", guestPath)
+		}
 		args = append(args, guestPath)
 	}
 	return c.startTarStream(ctx, args)

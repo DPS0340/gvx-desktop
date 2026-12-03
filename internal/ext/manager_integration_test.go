@@ -246,8 +246,7 @@ title = "Web UI"
 		t.Fatalf("NewManager: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -469,8 +468,7 @@ title = "Wake"
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	_ = mgr.Start(ctx)
 	defer func() { _ = mgr.Close(5 * time.Second) }()
 
@@ -959,8 +957,7 @@ title = "Main"
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1079,10 +1076,8 @@ path = "/ui"
 
 	stopPoll := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 4 {
+		wg.Go(func() {
 			for {
 				select {
 				case <-stopPoll:
@@ -1093,7 +1088,7 @@ path = "/ui"
 					_ = mgr2.List()
 				}
 			}
-		}()
+		})
 	}
 
 	if err := mgr2.Start(context.Background()); err != nil {
@@ -1187,8 +1182,7 @@ title = "Crash"
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1435,7 +1429,7 @@ title = "Main"
 	}
 	_ = seedMgr.Close(time.Second)
 
-	for iter := 0; iter < 40; iter++ {
+	for iter := range 40 {
 		mgr, err := NewManager(Config{
 			DataDir:       seedDir,
 			Keychain:      &keychain.Fake{},
@@ -1489,7 +1483,7 @@ title = "Main"
 		t.Fatal(err)
 	}
 
-	for iter := 0; iter < 60; iter++ {
+	for iter := range 60 {
 		dataDir := t.TempDir()
 		mgr, err := NewManager(Config{
 			DataDir:       dataDir,
@@ -1627,8 +1621,7 @@ label = "API Token"
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1648,10 +1641,8 @@ label = "API Token"
 	var wg sync.WaitGroup
 
 	// Goroutine 1: repeated re-install via InstallLocal (mutates rec.manifest/rec.source under opMu+mu).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
+	wg.Go(func() {
+		for i := range iters {
 			if _, err := mgr.InstallLocal(extDir); err != nil {
 				t.Errorf("InstallLocal(%d): %v", i, err)
 				return
@@ -1660,13 +1651,11 @@ label = "API Token"
 				_ = mgr.AllowAndBuild("reinstall-race-ext")
 			}
 		}
-	}()
+	})
 
 	// Goroutine 2: concurrent SetSetting (non-secret and secret).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters*2; i++ {
+	wg.Go(func() {
+		for i := range iters * 2 {
 			if err := mgr.SetSetting("reinstall-race-ext", "label", fmt.Sprintf("v-%d", i)); err != nil {
 				t.Errorf("SetSetting(label, %d): %v", i, err)
 				return
@@ -1676,13 +1665,11 @@ label = "API Token"
 				return
 			}
 		}
-	}()
+	})
 
 	// Goroutine 3: concurrent SubscribeView.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
+	wg.Go(func() {
+		for range iters {
 			subCtx, subCancel := context.WithTimeout(ctx, 100*time.Millisecond)
 			ch, err := mgr.SubscribeView(subCtx, "reinstall-race-ext", "main", "en")
 			if err == nil {
@@ -1691,29 +1678,25 @@ label = "API Token"
 			}
 			subCancel()
 		}
-	}()
+	})
 
 	// Goroutine 4: concurrent SendViewEvent, RunCommand, InvokeTool.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters*2; i++ {
+	wg.Go(func() {
+		for range iters * 2 {
 			_ = mgr.SendViewEvent("reinstall-race-ext", "main", uiblock.Event{Node: "/", Kind: uiblock.EventTap})
 			_ = mgr.RunCommand("reinstall-race-ext", "cmd", "en")
 			_, _ = mgr.InvokeTool(ctx, "reinstall-race-ext", "tool", json.RawMessage(`{}`))
 		}
-	}()
+	})
 
 	// Goroutine 5: concurrent Logs, BuildLogs, List.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters*3; i++ {
+	wg.Go(func() {
+		for range iters * 3 {
 			_ = mgr.Logs("reinstall-race-ext")
 			_ = mgr.BuildLogs("reinstall-race-ext")
 			_ = mgr.List()
 		}
-	}()
+	})
 
 	wg.Wait()
 }
@@ -1772,7 +1755,7 @@ title = "Main"
 	}
 
 	seenPIDs := map[int]bool{}
-	for iter := 0; iter < 15; iter++ {
+	for iter := range 15 {
 		dataDir := t.TempDir()
 		mgr, err := NewManager(Config{
 			DataDir:       dataDir,
@@ -1840,7 +1823,7 @@ title = "Main"
 		}
 
 		if b, err := os.ReadFile(pidLogPath); err == nil {
-			for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
 				line = strings.TrimSpace(line)
 				if line == "" {
 					continue
@@ -1915,7 +1898,7 @@ label = "API Token"
 		t.Fatal(err)
 	}
 
-	for iter := 0; iter < 25; iter++ {
+	for iter := range 25 {
 		dataDir := t.TempDir()
 		kc := &keychain.Fake{}
 		mgr, err := NewManager(Config{
@@ -2010,7 +1993,7 @@ title = "Main"
 		t.Fatal(err)
 	}
 
-	for iter := 0; iter < 30; iter++ {
+	for iter := range 30 {
 		dataDir := t.TempDir()
 		mgr, err := NewManager(Config{
 			DataDir:  dataDir,
@@ -2151,7 +2134,7 @@ image = "alpine:3.20"
 		t.Fatal(err)
 	}
 
-	for iter := 0; iter < 30; iter++ {
+	for iter := range 30 {
 		dataDir := t.TempDir()
 		mgr, err := NewManager(Config{
 			DataDir:  dataDir,
@@ -2374,8 +2357,7 @@ dockerfile = "Dockerfile"
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		ctx := t.Context()
 		if err := mgr.Start(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -2795,8 +2777,7 @@ title = "Main"
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatalf("mgr.Start: %v", err)
 	}
@@ -3293,7 +3274,7 @@ title = "Main"
 	}
 
 	const iterations = 64
-	for iter := 0; iter < iterations; iter++ {
+	for iter := range iterations {
 		// Force idle eligibility so reapIdleExtensions races tightly with SubscribeView.
 		mgr.mu.Lock()
 		rec.lastActivity = time.Now().Add(-10 * time.Second)

@@ -512,7 +512,12 @@ func (f *Fabric) rebuildLocked() {
 func (f *Fabric) Close() {
 	f.mu.Lock()
 	f.closed = true
-	for id := range f.peers {
+	var dnsToClose []*dnsServer
+	for id, p := range f.peers {
+		if p.dns != nil {
+			dnsToClose = append(dnsToClose, p.dns)
+			p.dns = nil
+		}
 		f.leaveLocked(id)
 	}
 	if f.hub != nil {
@@ -522,6 +527,9 @@ func (f *Fabric) Close() {
 	}
 	f.rebuildLocked()
 	f.mu.Unlock()
+	for _, d := range dnsToClose {
+		d.close()
+	}
 	if f.up != nil {
 		f.up.close()
 	}

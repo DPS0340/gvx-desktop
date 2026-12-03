@@ -1112,4 +1112,55 @@ func TestConfigHelpersAndDefaultPort(t *testing.T) {
 	if got := ClaudeAddCommand(""); got != "claude mcp add --transport http gvx-desktop "+wantEndpoint {
 		t.Fatalf("ClaudeAddCommand default = %q", got)
 	}
+
+	// Token persistence and Bearer auth enforcement.
+	tokDir := t.TempDir()
+	tok1, err := LoadOrCreateToken(tokDir)
+	if err != nil || len(tok1) < 32 {
+		t.Fatalf("LoadOrCreateToken #1 = (%q, %v)", tok1, err)
+	}
+	tok2, err := LoadOrCreateToken(tokDir)
+	if err != nil || tok2 != tok1 {
+		t.Fatalf("LoadOrCreateToken #2 = (%q, %v), want %q", tok2, err, tok1)
+	}
+	authSrv := New(Config{Port: -1, Token: tok1, Backend: newMockBackend()})
+	if err := authSrv.Start(); err != nil {
+		t.Fatalf("authSrv.Start: %v", err)
+	}
+	defer func() { _ = authSrv.Stop(context.Background()) }()
+
+	// Missing token -> 401.
+	noAuthReq, _ := http.NewRequest(http.MethodPost, authSrv.EndpointURL(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	noAuthReq.Header.Set("Content-Type", "application/json")
+	noAuthReq.Header.Set("Accept", "application/json, text/event-stream")
+	noAuthResp, err := http.DefaultClient.Do(noAuthReq)
+	if err != nil {
+		t.Fatalf("noAuthReq: %v", err)
+	}
+	_ = noAuthResp.Body.Close()
+	if noAuthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing Bearer status = %d, want 401", noAuthResp.StatusCode)
+	}
+
+	// Wrong token -> 401.
+	badAuthReq, _ := http.NewRequest(http.MethodPost, authSrv.EndpointURL(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	badAuthReq.Header.Set("Content-Type", "application/json")
+	badAuthReq.Header.Set("Accept", "application/json, text/event-stream")
+	badAuthReq.Header.Set("Authorization", "Bearer wrong-token")
+	badAuthResp, err := http.DefaultClient.Do(badAuthReq)
+	if err != nil {
+		t.Fatalf("badAuthReq: %v", err)
+	}
+	_ = badAuthResp.Body.Close()
+	if badAuthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong Bearer status = %d, want 401", badAuthResp.StatusCode)
+	}
+
+	// Token snippets include Authorization header.
+	if cmd := ClaudeAddCommandWithToken(custom, tok1); !strings.Contains(cmd, "Authorization: Bearer "+tok1) {
+		t.Fatalf("ClaudeAddCommandWithToken missing header: %q", cmd)
+	}
+	if cfg := ClientConfigJSONWithToken(custom, tok1); !strings.Contains(cfg, "Bearer "+tok1) {
+		t.Fatalf("ClientConfigJSONWithToken missing header: %s", cfg)
+	}
 }

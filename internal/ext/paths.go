@@ -273,7 +273,7 @@ func EnsureDirWithin(root, dir string) error {
 	}
 
 	cur := absRoot
-	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+	for seg := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		if seg == "" || seg == "." {
 			continue
 		}
@@ -487,7 +487,7 @@ func ResolveWithinRoot(root, rel string, allowDot bool) (string, error) {
 	}
 
 	cur := realRoot
-	for _, seg := range strings.Split(cleaned, "/") {
+	for seg := range strings.SplitSeq(cleaned, "/") {
 		if seg == "" || seg == "." {
 			continue
 		}

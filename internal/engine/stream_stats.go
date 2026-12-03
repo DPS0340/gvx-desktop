@@ -77,10 +77,7 @@ func statsPayloadFromGuest(c Container, gs rungv.Stats, prev streamCPUStats, pre
 		now = time.Now().UTC()
 	}
 	cpus := max(runtime.NumCPU(), 1)
-	elapsed := now.Sub(streamStatsEpoch).Nanoseconds()
-	if elapsed < 1 {
-		elapsed = 1
-	}
+	elapsed := max(now.Sub(streamStatsEpoch).Nanoseconds(), 1)
 	sysCPU := uint64(elapsed) * uint64(cpus)
 
 	var cpuTotal uint64
@@ -179,10 +176,7 @@ func (e *Engine) streamSampleStats(ctx context.Context, c Container, prev stream
 func (e *Engine) streamSampleStatsProcstat(c Container, prev streamCPUStats, prevRead time.Time) streamStatsPayload {
 	now := time.Now().UTC()
 	cpus := max(runtime.NumCPU(), 1)
-	elapsed := now.Sub(streamStatsEpoch).Nanoseconds()
-	if elapsed < 1 {
-		elapsed = 1
-	}
+	elapsed := max(now.Sub(streamStatsEpoch).Nanoseconds(), 1)
 	sysCPU := uint64(elapsed) * uint64(cpus)
 
 	var (

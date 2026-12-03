@@ -142,7 +142,7 @@ func TestControlIntegration(t *testing.T) {
 
 		// 1. Non-TTY exec: streams apart, exit 42, PID > 0.
 		ep, err := ctl.Exec(context.Background(), ExecOptions{
-			ExecOptions: rungv.ExecOptions{Argv: []string{"sh", "-c", "echo out; echo err >&2; exit 42"}},
+			Argv: []string{"sh", "-c", "echo out; echo err >&2; exit 42"},
 		})
 		if err != nil {
 			t.Fatalf("Exec non-TTY: %v", err)
@@ -160,7 +160,7 @@ func TestControlIntegration(t *testing.T) {
 
 		// 2. Interactive cat with Stdin().Close() -> EOF.
 		epCat, err := ctl.Exec(context.Background(), ExecOptions{
-			ExecOptions: rungv.ExecOptions{Argv: []string{"cat"}, Interactive: true},
+			Argv: []string{"cat"}, Interactive: true,
 		})
 		if err != nil {
 			t.Fatalf("Exec cat: %v", err)
@@ -180,9 +180,9 @@ func TestControlIntegration(t *testing.T) {
 
 		// 3. TTY exec: stty size after Resize(30, 100) -> 30 100, raw input not double-echoed.
 		epTTY, err := ctl.Exec(context.Background(), ExecOptions{
-			ExecOptions: rungv.ExecOptions{Argv: []string{"/bin/sh"}, Interactive: true, TTY: true},
-			Rows:        25,
-			Cols:        90,
+			Argv: []string{"/bin/sh"}, Interactive: true, TTY: true,
+			Rows: 25,
+			Cols: 90,
 		})
 		if err != nil {
 			t.Fatalf("Exec TTY: %v", err)
@@ -245,7 +245,7 @@ func TestControlIntegration(t *testing.T) {
 
 		// 4. Exec of a missing binary -> error before start (PID == 0).
 		epMiss, err := ctl.Exec(context.Background(), ExecOptions{
-			ExecOptions: rungv.ExecOptions{Argv: []string{"/no/such/binary"}},
+			Argv: []string{"/no/such/binary"},
 		})
 		if err != nil {
 			t.Fatalf("Exec missing: %v", err)
@@ -260,7 +260,7 @@ func TestControlIntegration(t *testing.T) {
 		// 4b. Close() drops the rungv exec client with SIGKILL without signaling
 		// the guest: an exec `sleep 30` keeps running detached and shows in top.
 		epDetach, err := ctl.Exec(context.Background(), ExecOptions{
-			ExecOptions: rungv.ExecOptions{Argv: []string{"sleep", "30"}},
+			Argv: []string{"sleep", "30"},
 		})
 		if err != nil {
 			t.Fatalf("Exec sleep 30: %v", err)
@@ -388,7 +388,7 @@ func TestControlIntegration(t *testing.T) {
 		if active, ok := s.ActiveSpec(spec.ID); !ok || active.Memory != "256m" {
 			t.Fatalf("ActiveSpec after update: %+v (ok=%v)", active, ok)
 		}
-		epMem, err := ctl.Exec(ctx, ExecOptions{ExecOptions: rungv.ExecOptions{Argv: []string{"head", "-n", "1", "/proc/meminfo"}}})
+		epMem, err := ctl.Exec(ctx, ExecOptions{Argv: []string{"head", "-n", "1", "/proc/meminfo"}})
 		if err != nil {
 			t.Fatalf("exec meminfo: %v", err)
 		}
@@ -419,7 +419,7 @@ func TestControlIntegration(t *testing.T) {
 		if !sawPausedEv {
 			t.Error("expected EventChanged with Paused=true")
 		}
-		if _, err := ctl.Exec(ctx, ExecOptions{ExecOptions: rungv.ExecOptions{Argv: []string{"true"}}}); !errors.Is(err, ErrPaused) {
+		if _, err := ctl.Exec(ctx, ExecOptions{Argv: []string{"true"}}); !errors.Is(err, ErrPaused) {
 			t.Fatalf("Control.Exec while paused = %v, want ErrPaused", err)
 		}
 
@@ -668,10 +668,8 @@ func TestControlIntegration(t *testing.T) {
 			{"privileged=false", &fa},
 		} {
 			ep, err := ctl.Exec(context.Background(), ExecOptions{
-				ExecOptions: rungv.ExecOptions{
-					Argv:       []string{"sh", "-c", "grep CapEff /proc/self/status"},
-					Privileged: tc.priv,
-				},
+				Argv:       []string{"sh", "-c", "grep CapEff /proc/self/status"},
+				Privileged: tc.priv,
 			})
 			if err != nil {
 				t.Fatalf("%s Exec: %v", tc.label, err)
@@ -726,7 +724,7 @@ func TestControlIntegration(t *testing.T) {
 			t.Fatalf("ping over space socket: %+v", p)
 		}
 		ep, err := ctl.Exec(context.Background(), ExecOptions{
-			ExecOptions: rungv.ExecOptions{Argv: []string{"echo", "space-ok"}},
+			Argv: []string{"echo", "space-ok"},
 		})
 		if err != nil {
 			t.Fatalf("exec over space socket: %v", err)

@@ -211,7 +211,7 @@ func rungvSettings(m *Model, path, cache, volume *ggui.StateValue[string]) ggui.
 func rungvPathSettings(m *Model) ggui.Widget {
 	return ggui.View(m.RungvPath, func(s RungvPathState) ggui.Widget {
 		if s.EnginePath == "" && !s.BinInPATH {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		bin := tildePath(s.BinDir)
 		prof := tildePath(s.Profile)
@@ -309,7 +309,7 @@ func engineFacts(m *Model) ggui.Widget {
 				extra = append(extra, note)
 			}
 			if len(extra) == 0 {
-				return widget.Box()
+				return ggui.Empty()
 			}
 			return widget.Column(extra...).Gap(8).Stretch()
 		}))
@@ -484,7 +484,7 @@ func releaseVersionField(m *Model) ggui.Widget {
 // status for releases that omit -ext or gvx-gpu-renderer.
 func gpuExtensionField(m *Model) ggui.Widget {
 	if !gpuExtensionSupported() {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	isRelease := ggui.Map(m.Settings, func(s storeSettings) bool { return s.UpdateChannel != ChannelSource })
 	return ggui.If(isRelease, func() ggui.Widget {
@@ -563,7 +563,7 @@ func gpuExtensionField(m *Model) ggui.Widget {
 				}
 			}
 			if len(lines) == 0 {
-				return widget.Box()
+				return ggui.Empty()
 			}
 			return widget.Column(lines...).Gap(6).Stretch()
 		})
@@ -741,7 +741,7 @@ func dockerSettings(m *Model) ggui.Widget {
 	host := ui.CaptionOf(ggui.Map(m.DockerEndpoint, func(h string) string { return tr("DOCKER_HOST is %s.", h) }))
 	proxyErr := ggui.View(ggui.Combine(m.DockerEndpoint, m.DockerProxyErr, func(h, err string) [2]string { return [2]string{h, err} }), func(v [2]string) ggui.Widget {
 		if v[1] == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return widget.Row(
 			glyph(lucide.TriangleExclamationPoint, 14).Color(colorAmber),
@@ -821,7 +821,7 @@ func dockerSettings(m *Model) ggui.Widget {
 func bundledDockerSettings(m *Model) ggui.Widget {
 	return ggui.View(m.BundledDocker, func(s BundledDockerState) ggui.Widget {
 		if !s.Available {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		bin := tildePath(s.BinDir)
 		prof := tildePath(s.Profile)

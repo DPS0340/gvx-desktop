@@ -27,9 +27,11 @@ import (
 // exec.Cmd cannot start a process on a pseudoconsole, so startCmd starts
 // cmd itself and sets cmd.Process; waitCmd then waits through it.
 type term struct {
-	console windows.Handle
-	in      *os.File // the console's input, written
-	out     *os.File // the console's output, read
+	mu            sync.Mutex
+	console       windows.Handle
+	consoleClosed bool
+	in            *os.File // the console's input, written
+	out           *os.File // the console's output, read
 	// The console's own ends of the pipes, closed once rungv started.
 	inRead, outWrite windows.Handle
 
@@ -59,7 +61,12 @@ func newTerm(rows, cols uint16) (t *term, err error) {
 		return nil, err
 	}
 	console := t.console
-	t.closeConsole = sync.OnceFunc(func() { windows.ClosePseudoConsole(console) })
+	t.closeConsole = sync.OnceFunc(func() {
+		t.mu.Lock()
+		t.consoleClosed = true
+		windows.ClosePseudoConsole(console)
+		t.mu.Unlock()
+	})
 	return t, nil
 }
 
@@ -286,6 +293,11 @@ func (t *term) closeStdin() error {
 }
 
 func (t *term) resize(rows, cols uint16) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.consoleClosed {
+		return os.ErrClosed
+	}
 	return windows.ResizePseudoConsole(t.console, coord(rows, cols))
 }
 

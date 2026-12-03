@@ -15,7 +15,7 @@ import (
 func forwardsCard(m *Model) ggui.Widget {
 	return ggui.View(m.Forwards, func(list []PortForward) ggui.Widget {
 		if len(list) == 0 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		rows := []ggui.Widget{sectionTitle(tr("Port forwards"),
 			tr("Ports of this computer the app carries into the cluster. They stop when you stop them, when their pod or service goes, when the cluster stops, and when the app quits."))}
@@ -87,7 +87,7 @@ func forwardDialog(m *Model) ggui.Widget {
 			return !ok
 		}), func(bad bool) ggui.Widget {
 			if !bad {
-				return widget.Box()
+				return ggui.Empty()
 			}
 			return ui.Caption(tr("Port must be between 1 and 65535.")).Color(colorRed).Size(11)
 		})
@@ -133,7 +133,7 @@ func forwardDialog(m *Model) ggui.Widget {
 	).Gap(4).Stretch()
 	failed := ggui.View(m.ForwardErr, func(err string) ggui.Widget {
 		if err == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return ui.Alert(tr("Could not forward the port"), err).Destructive().Icon(icons.Alert)
 	})

@@ -130,7 +130,7 @@ func sandboxDockerBody(m *Model, dindRow ggui.Readable[Row]) ggui.Widget {
 	})
 	dindNotice := ggui.View(dindActive, func(id string) ggui.Widget {
 		if id == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return noticeBanner(lucide.Info, 0xf59e0b, false,
 			tr("Compatibility docker:dind sandbox is still running"),
@@ -389,7 +389,7 @@ func dockerCLICard(m *Model) ggui.Widget {
 func bundledDockerBanner(m *Model) ggui.Widget {
 	return ggui.View(m.BundledDocker, func(s BundledDockerState) ggui.Widget {
 		if !s.Available || !s.Using {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		bin := tildePath(s.BinDir)
 		prof := tildePath(s.Profile)

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -281,12 +282,7 @@ build/
 		names = append(names, hdr.Name)
 	}
 	has := func(name string) bool {
-		for _, n := range names {
-			if n == name {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(names, name)
 	}
 	if !has("Dockerfile") || !has("app.go") || !has("important.log") || !has("sub/keep.txt") {
 		t.Fatalf("expected files missing in packed tar: %v", names)

@@ -404,6 +404,17 @@ func decodeToolJSON[T any](t *testing.T, res *mcp.CallToolResult) T {
 	return out
 }
 
+type bearerRoundTripper struct {
+	token string
+	base  http.RoundTripper
+}
+
+func (b bearerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	clone.Header.Set("Authorization", "Bearer "+b.token)
+	return b.base.RoundTrip(clone)
+}
+
 func TestMCPServerLifecycleRealClientAndLabsUI(t *testing.T) {
 	initial := sandbox.Spec{ID: "sb-init", Name: "devbox", Image: "python:3.12-slim", Checkpoint: true}
 	m, p, stStore := labsTestModel(t, func(s *store.Settings) {
@@ -442,13 +453,29 @@ func TestMCPServerLifecycleRealClientAndLabsUI(t *testing.T) {
 	if saved, _ := stStore.Settings(); !saved.MCPServer {
 		t.Fatal("expected Settings.MCPServer=true persisted")
 	}
+	if st.Token == "" {
+		t.Fatal("expected non-empty MCP Bearer token")
+	}
 
-	// Connect real MCP SDK client over Streamable HTTP.
+	// Unauthenticated client must be rejected (blocks guest 10.0.2.2 access).
+	unauthClient := mcp.NewClient(&mcp.Implementation{Name: "unauth-test", Version: "1.0.0"}, nil)
+	unauthCtx, unauthCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if _, err := unauthClient.Connect(unauthCtx, &mcp.StreamableClientTransport{
+		Endpoint: st.EndpointURL,
+	}, nil); err == nil {
+		t.Fatal("expected unauthenticated MCP client to be rejected")
+	}
+	unauthCancel()
+
+	// Connect real MCP SDK client over Streamable HTTP with the Bearer token.
 	client := mcp.NewClient(&mcp.Implementation{Name: "ui-integration-test", Version: "1.0.0"}, nil)
 	connCtx, connCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer connCancel()
 	sess, err := client.Connect(connCtx, &mcp.StreamableClientTransport{
 		Endpoint: st.EndpointURL,
+		HTTPClient: &http.Client{
+			Transport: bearerRoundTripper{token: st.Token, base: http.DefaultTransport},
+		},
 	}, nil)
 	if err != nil {
 		t.Fatalf("MCP client.Connect(%s) failed: %v", st.EndpointURL, err)

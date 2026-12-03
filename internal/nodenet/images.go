@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
@@ -22,7 +21,7 @@ var importArgv = []string{"ctr", "-n", "k8s.io", "images", "import", "-"}
 // without pulling it, while their pull policy lets them (IfNotPresent, the
 // default for a tag other than latest).
 func ImportImage(ctx context.Context, ctl sandbox.Control, r io.Reader) error {
-	p, err := ctl.Exec(ctx, sandbox.ExecOptions{ExecOptions: rungv.ExecOptions{Argv: importArgv, Interactive: true}})
+	p, err := ctl.Exec(ctx, sandbox.ExecOptions{Argv: importArgv, Interactive: true})
 	if err != nil {
 		return err
 	}

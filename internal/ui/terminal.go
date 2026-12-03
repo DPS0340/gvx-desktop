@@ -69,11 +69,9 @@ func terminalTab(m *Model, target ggui.Readable[shellTarget], caption string, to
 		t := r.target
 		switch {
 		case t.Why != "":
-			activeSess.Set(nil)
 			return terminalEmpty(t.Why, t.WhyText, nil)
 		case t.Key == "" || t.Start == nil:
-			activeSess.Set(nil)
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return shellView(m, t, restart, activeSess)
 	})
@@ -194,7 +192,7 @@ func shellView(m *Model, t shellTarget, restart func(), activeSess *ggui.StateVa
 	})
 	ended := ggui.View(ggui.Map(st, func(s shellState) shellState { return shellState{exited: s.exited, code: s.code} }).WithEqual(shellState.Equal), func(s shellState) ggui.Widget {
 		if !s.exited {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		text := tr("The shell ended.")
 		if s.code >= 0 {

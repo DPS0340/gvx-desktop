@@ -469,6 +469,9 @@ type tcpUnixBridge struct {
 	unixSock string
 	closed   chan struct{}
 	once     sync.Once
+
+	mu    sync.Mutex
+	conns map[net.Conn]struct{}
 }
 
 func newTCPUnixBridge(unixSock string) (*tcpUnixBridge, error) {
@@ -480,6 +483,7 @@ func newTCPUnixBridge(unixSock string) (*tcpUnixBridge, error) {
 		ln:       ln,
 		unixSock: unixSock,
 		closed:   make(chan struct{}),
+		conns:    make(map[net.Conn]struct{}),
 	}
 	go b.serve()
 	return b, nil
@@ -492,13 +496,40 @@ func (b *tcpUnixBridge) Addr() string {
 	return b.ln.Addr().String()
 }
 
+func (b *tcpUnixBridge) trackConn(c net.Conn) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	select {
+	case <-b.closed:
+		return false
+	default:
+	}
+	b.conns[c] = struct{}{}
+	return true
+}
+
+func (b *tcpUnixBridge) untrackConn(c net.Conn) {
+	b.mu.Lock()
+	delete(b.conns, c)
+	b.mu.Unlock()
+}
+
 func (b *tcpUnixBridge) Close() {
 	if b == nil {
 		return
 	}
 	b.once.Do(func() {
+		b.mu.Lock()
 		close(b.closed)
+		active := make([]net.Conn, 0, len(b.conns))
+		for c := range b.conns {
+			active = append(active, c)
+		}
+		b.mu.Unlock()
 		_ = b.ln.Close()
+		for _, c := range active {
+			_ = c.Close()
+		}
 	})
 }
 
@@ -514,11 +545,20 @@ func (b *tcpUnixBridge) serve() {
 
 func (b *tcpUnixBridge) handle(client net.Conn) {
 	defer client.Close()
+	if !b.trackConn(client) {
+		return
+	}
+	defer b.untrackConn(client)
+
 	up, err := net.DialTimeout("unix", b.unixSock, 5*time.Second)
 	if err != nil {
 		return
 	}
 	defer up.Close()
+	if !b.trackConn(up) {
+		return
+	}
+	defer b.untrackConn(up)
 
 	var wg sync.WaitGroup
 	wg.Add(2)

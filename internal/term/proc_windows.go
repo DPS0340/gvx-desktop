@@ -23,10 +23,13 @@ import (
 // watcher closes the console once the process exits, which ends the
 // output after the last of it.
 type proc struct {
-	console windows.Handle
-	process windows.Handle
-	in      *os.File // the console's input, written
-	out     *os.File // the console's output, read
+	mu            sync.Mutex
+	console       windows.Handle
+	consoleClosed bool
+	process       windows.Handle
+	processClosed bool
+	in            *os.File // the console's input, written
+	out           *os.File // the console's output, read
 
 	closeConsole func()
 	exited       chan struct{}
@@ -99,8 +102,14 @@ func startProc(argv []string, env []string, cols, rows uint16) (p *proc, err err
 
 	p = &proc{
 		console: console, process: pi.Process,
-		in: in, out: out, closeConsole: closeConsole, exited: make(chan struct{}),
+		in: in, out: out, exited: make(chan struct{}),
 	}
+	p.closeConsole = sync.OnceFunc(func() {
+		p.mu.Lock()
+		p.consoleClosed = true
+		closeConsole()
+		p.mu.Unlock()
+	})
 	go p.watch()
 	return p, nil
 }
@@ -146,12 +155,22 @@ func (p *proc) EndOutput(time.Duration) {}
 
 // Resize sizes the console cols by rows; a console has no pixel size.
 func (p *proc) Resize(cols, rows, _, _ uint16) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.consoleClosed {
+		return os.ErrClosed
+	}
 	return windows.ResizePseudoConsole(p.console, coord(cols, rows))
 }
 
 // Kill ends the process. What it started is left to the console, which
 // closing ends.
 func (p *proc) Kill() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.processClosed {
+		return
+	}
 	select {
 	case <-p.exited:
 	default:
@@ -162,7 +181,12 @@ func (p *proc) Kill() {
 // Wait is the process's exit code once it exits, -1 when it says none.
 func (p *proc) Wait() int {
 	<-p.exited
-	windows.CloseHandle(p.process)
+	p.mu.Lock()
+	if !p.processClosed {
+		p.processClosed = true
+		windows.CloseHandle(p.process)
+	}
+	p.mu.Unlock()
 	return int(p.exitCode)
 }
 

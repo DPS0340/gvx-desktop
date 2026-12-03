@@ -344,7 +344,7 @@ func usageCell(v ggui.Readable[usageView]) ggui.Widget {
 func usageLine(v ggui.Readable[usageView]) ggui.Widget {
 	return ggui.View(ggui.Map(v, func(u usageView) string { return u.Line }), func(line string) ggui.Widget {
 		if line == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return ui.Caption(line).Size(12).NoWrap()
 	})

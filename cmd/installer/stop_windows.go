@@ -15,7 +15,7 @@ func stopRunningAppPlatform() {
 	}
 	time.Sleep(1500 * time.Millisecond)
 	for _, name := range names {
-		_ = runHiddenTaskkill("/F", "/IM", name)
+		_ = runHiddenTaskkill("/F", "/T", "/IM", name)
 	}
 	time.Sleep(400 * time.Millisecond)
 }

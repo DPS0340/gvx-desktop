@@ -119,9 +119,9 @@ func parseV2Path(rawPath, urlPath string) (v2Route, int, string, string) {
 	}
 
 	// Handle trailing slash (only valid for /v2/<repo>/blobs/uploads/).
-	if strings.HasSuffix(rest, "/") {
-		trimmed := strings.TrimSuffix(rest, "/")
-		for _, seg := range strings.Split(trimmed, "/") {
+	if before, ok := strings.CutSuffix(rest, "/"); ok {
+		trimmed := before
+		for seg := range strings.SplitSeq(trimmed, "/") {
 			if seg == "" || seg == "." || seg == ".." {
 				return v2Route{}, http.StatusBadRequest, "NAME_INVALID", "invalid path segment"
 			}
@@ -129,8 +129,8 @@ func parseV2Path(rawPath, urlPath string) (v2Route, int, string, string) {
 		if rest == "blobs/uploads/" {
 			return v2Route{}, http.StatusBadRequest, "NAME_INVALID", "invalid repository name"
 		}
-		if strings.HasSuffix(rest, "/blobs/uploads/") {
-			repo := strings.TrimSuffix(rest, "/blobs/uploads/")
+		if before, ok := strings.CutSuffix(rest, "/blobs/uploads/"); ok {
+			repo := before
 			if !validRepoName(repo) {
 				return v2Route{}, http.StatusBadRequest, "NAME_INVALID", "invalid repository name"
 			}

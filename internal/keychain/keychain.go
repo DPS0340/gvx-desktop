@@ -61,9 +61,26 @@ func systemWith(isTest bool, env string, probe func() (Keychain, error)) (Keycha
 	if strings.EqualFold(env, "file") {
 		return nil, fmt.Errorf("%s=file", EnvVar)
 	}
-	kc, err := probe()
-	if err != nil {
-		return nil, err
+	var kc Keychain
+	type probeResult struct {
+		kc  Keychain
+		err error
+	}
+	done := make(chan probeResult, 1)
+	go func() {
+		k, err := probe()
+		done <- probeResult{kc: k, err: err}
+	}()
+	timer := time.NewTimer(opTimeout)
+	defer timer.Stop()
+	select {
+	case res := <-done:
+		if res.err != nil {
+			return nil, res.err
+		}
+		kc = res.kc
+	case <-timer.C:
+		return nil, ErrTimeout
 	}
 	return timed{k: kc, timeout: opTimeout}, nil
 }
@@ -78,9 +95,27 @@ type timed struct {
 func (t timed) Name() string { return t.k.Name() }
 
 func (t timed) Get(service, account string) (string, error) {
-	var v string
-	err := t.within(func() (err error) { v, err = t.k.Get(service, account); return })
-	return v, err
+	type getResult struct {
+		v   string
+		err error
+	}
+	d := t.timeout
+	if d <= 0 {
+		d = opTimeout
+	}
+	done := make(chan getResult, 1)
+	go func() {
+		v, err := t.k.Get(service, account)
+		done <- getResult{v: v, err: err}
+	}()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case res := <-done:
+		return res.v, res.err
+	case <-timer.C:
+		return "", ErrTimeout
+	}
 }
 
 func (t timed) Set(service, account, value string) error {

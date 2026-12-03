@@ -931,11 +931,9 @@ icon = "box"
 
 	// Building card while ImageBuilder is blocked.
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_ = mgr.AllowAndBuild("wait-sbx")
-	}()
+	})
 	<-started
 	extUISettle(t, p, func() bool {
 		sem := p.Semantics()
@@ -1548,11 +1546,9 @@ icon = "box"
 
 	// 4. Transition Extension B to StateBuilding and emit multiple build ticks.
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_ = mgr.AllowAndBuild("zzz-sbx-build")
-	}()
+	})
 	<-started
 
 	for i := range 5 {
@@ -2003,11 +1999,9 @@ icon = "box"
 
 	// 3. Transition Extension B (StateWaiting -> StateBuilding -> finished) and Extension C (StateWaiting -> StateRunning).
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_ = mgr.AllowAndBuild("ext-b-build")
-	}()
+	})
 	<-started
 	tickCh <- "Step 2/3 : RUN echo build"
 	extUISettle(t, p, func() bool {
@@ -2199,6 +2193,21 @@ func TestExtUI_MarkdownOnLinkValidation(t *testing.T) {
 		if (len(sent) > 0) != tc.wantEvent {
 			t.Fatalf("dest=%q sent=%v, wantEvent=%v", tc.dest, sent, tc.wantEvent)
 		}
+	}
+	// Without PermUIOpenURL, external http(s) links must be blocked while local anchors still work.
+	opened = nil
+	sent = nil
+	handleExtMarkdownLinkWithPerm("https://example.com/docs", false, true, func(val string) {
+		sent = append(sent, uiblock.Event{Node: "md", Kind: uiblock.EventChange, Value: val})
+	})
+	if len(opened) != 0 || len(sent) != 0 {
+		t.Fatalf("unpermitted external markdown link should be blocked: opened=%v sent=%v", opened, sent)
+	}
+	handleExtMarkdownLinkWithPerm("#local-anchor", false, true, func(val string) {
+		sent = append(sent, uiblock.Event{Node: "md", Kind: uiblock.EventChange, Value: val})
+	})
+	if len(opened) != 0 || len(sent) != 1 {
+		t.Fatalf("local anchor without PermUIOpenURL: opened=%v sent=%v", opened, sent)
 	}
 }
 

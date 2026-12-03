@@ -63,7 +63,7 @@ func workloadsSection(m *Model) ggui.Widget {
 	})
 	note := ggui.View(st, func(s emptyState) ggui.Widget {
 		if s.visible > 0 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		if s.filtered {
 			return widget.Padding(widget.Row(
@@ -206,7 +206,7 @@ func scaleDialog(m *Model) ggui.Widget {
 		return ""
 	}), func(s string) ggui.Widget {
 		if s == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return widget.Padding(ui.Caption(s).Size(12), 14, 0, 0, 0)
 	})

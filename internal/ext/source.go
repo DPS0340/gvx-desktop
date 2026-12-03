@@ -215,7 +215,7 @@ func acquireGit(ctx context.Context, destDir, repoURL, ref string, restrictFile 
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 		out, err := cmd.CombinedOutput()
 		if onLog != nil {
-			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 				if line != "" {
 					onLog(line)
 				}
@@ -238,21 +238,21 @@ func acquireGit(ctx context.Context, destDir, repoURL, ref string, restrictFile 
 		if _, err := runGit("remote", "-C", destDir, "remote", "add", "origin", "--", repoURL); err != nil {
 			return "", err
 		}
-		fetchArgs := []string{"-C", destDir}
+		fetchArgs := []string{"-C", destDir, "-c", "submodule.recurse=false", "-c", "core.hooksPath=/dev/null"}
 		if restrictFile {
-			fetchArgs = append(fetchArgs, "-c", "protocol.file.allow=never")
+			fetchArgs = append(fetchArgs, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.file.allow=never")
 		}
 		fetchArgs = append(fetchArgs, "fetch", "--depth", "1", "origin", ref)
 		if _, err := runGit("fetch", fetchArgs...); err != nil {
 			return "", err
 		}
-		if _, err := runGit("checkout", "-C", destDir, "checkout", "--detach", "FETCH_HEAD"); err != nil {
+		if _, err := runGit("checkout", "-C", destDir, "-c", "submodule.recurse=false", "-c", "core.hooksPath=/dev/null", "checkout", "--detach", "FETCH_HEAD"); err != nil {
 			return "", err
 		}
 	} else {
-		args := []string{}
+		args := []string{"-c", "submodule.recurse=false", "-c", "core.hooksPath=/dev/null"}
 		if restrictFile {
-			args = append(args, "-c", "protocol.file.allow=never")
+			args = append(args, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.file.allow=never")
 		}
 		args = append(args, "clone", "--depth", "1")
 		if ref != "" {
@@ -326,7 +326,7 @@ func checkGitUpdate(ctx context.Context, repoURL, ref, currentCommit string) (st
 
 	byRef := map[string]string{}
 	var firstSHA string
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && fields[0] != "" {
 			if firstSHA == "" {

@@ -629,6 +629,7 @@ type MCPServerState struct {
 	Running      bool
 	Addr         string
 	EndpointURL  string
+	Token        string
 	Port         int
 	CallCount    int64
 	LastTool     string
@@ -643,6 +644,7 @@ func (s MCPServerState) Equal(o MCPServerState) bool {
 		s.Running == o.Running &&
 		s.Addr == o.Addr &&
 		s.EndpointURL == o.EndpointURL &&
+		s.Token == o.Token &&
 		s.Port == o.Port &&
 		s.CallCount == o.CallCount &&
 		s.LastTool == o.LastTool &&
@@ -873,6 +875,7 @@ func (m *Model) reconcileMCPServer(want bool, cfgPort int, op string) {
 		runningAfter bool
 		addrAfter    string
 		epAfter      string
+		tokenAfter   string
 		portAfter    int
 		statsAfter   mcpserver.Stats
 	)
@@ -919,9 +922,19 @@ func (m *Model) reconcileMCPServer(want bool, cfgPort int, op string) {
 			if m.mcpTestPort < 0 {
 				bindPort = -1
 			}
+			var token string
+			if m.dataDir != "" {
+				tok, tokErr := mcpserver.LoadOrCreateToken(m.dataDir)
+				if tokErr != nil {
+					portAfter = wantPort
+					return tokErr
+				}
+				token = tok
+			}
 			srv = mcpserver.New(mcpserver.Config{
 				Port:    bindPort,
 				Version: AppVersion,
+				Token:   token,
 				Backend: &modelMCPBackend{m: m},
 				OnActivity: func(stats mcpserver.Stats) {
 					m.post(func() {
@@ -947,6 +960,7 @@ func (m *Model) reconcileMCPServer(want bool, cfgPort int, op string) {
 		err := srv.Start()
 		runningAfter = srv.Running()
 		addrAfter = srv.Addr()
+		tokenAfter = srv.Token()
 		if runningAfter {
 			epAfter = srv.EndpointURL()
 			portAfter = srv.Port()
@@ -969,6 +983,7 @@ func (m *Model) reconcileMCPServer(want bool, cfgPort int, op string) {
 			st.Running = runningAfter
 			st.Addr = addrAfter
 			st.EndpointURL = epAfter
+			st.Token = tokenAfter
 			st.Port = portAfter
 			st.CallCount = statsAfter.CallCount
 			st.LastTool = statsAfter.LastTool
@@ -1321,11 +1336,9 @@ func (b *modelMCPBackend) ExecInSandbox(ctx context.Context, target string, comm
 		}
 	}
 	proc, err := ctrl.Exec(ctx, sandbox.ExecOptions{
-		ExecOptions: rungv.ExecOptions{
-			Argv:    command,
-			Workdir: workdir,
-			Env:     cleanEnv,
-		},
+		Argv:    command,
+		Workdir: workdir,
+		Env:     cleanEnv,
 	})
 	if err != nil {
 		return mcpserver.ExecResult{}, err

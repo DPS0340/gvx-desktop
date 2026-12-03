@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	optAddDockerPath = "add_docker_path"
-	runRegistryKey   = `Software\Microsoft\Windows\CurrentVersion\Run`
+	optAddDockerPath      = "add_docker_path"
+	runRegistryKey        = `Software\Microsoft\Windows\CurrentVersion\Run`
+	startupApprovedRunKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
 )
 
 // stopRunningApp closes any running GVX Desktop process before installing or
@@ -51,9 +52,9 @@ func newInstallerApp() *installer.App {
 		DarkTheme:   preset.Dark(),
 		Windows: installer.WindowsConfig{
 			Scope:             installer.ScopeUser,
-			StartMenuShortcut: installer.Bool(true),
-			DesktopShortcut:   installer.Bool(true),
-			LaunchAfter:       installer.Bool(true),
+			StartMenuShortcut: new(true),
+			DesktopShortcut:   new(true),
+			LaunchAfter:       new(true),
 		},
 		// macOS ships as a signed/notarized .dmg and Homebrew Cask.
 		MacOS: installer.MacOSConfig{
@@ -100,6 +101,7 @@ func newInstallerApp() *installer.App {
 			stopRunningApp()
 			// Remove login autostart registration created by GVX Desktop settings.
 			_ = ctx.DeleteRegistryValue(installer.RegistryHKCU, runRegistryKey, appupdate.BundleID)
+			_ = ctx.DeleteRegistryValue(installer.RegistryHKCU, startupApprovedRunKey, appupdate.BundleID)
 			return nil
 		},
 	}

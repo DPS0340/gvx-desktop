@@ -915,9 +915,9 @@ func (e *Engine) acquireMicroVMVol(path string, readOnly bool) (func(), error) {
 }
 
 func releaseUnlocks(unlocks []func()) {
-	for i := len(unlocks) - 1; i >= 0; i-- {
-		if unlocks[i] != nil {
-			unlocks[i]()
+	for _, unlock := range slices.Backward(unlocks) {
+		if unlock != nil {
+			unlock()
 		}
 	}
 }

@@ -181,7 +181,8 @@ type listRoutesOutput struct {
 	Count  int         `json:"count" jsonschema:"Total number of routes returned."`
 }
 
-func boolPtr(v bool) *bool { return &v }
+//go:fix inline
+func boolPtr(v bool) *bool { return new(v) }
 
 func normalizeTail(tail int) int {
 	if tail <= 0 {
@@ -226,7 +227,7 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "List Sandboxes",
 			ReadOnlyHint:  true,
-			OpenWorldHint: boolPtr(false),
+			OpenWorldHint: new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listSandboxesOutput, error) {
 		var out listSandboxesOutput
@@ -252,8 +253,8 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Create Sandbox",
 			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(false),
-			OpenWorldHint:   boolPtr(true),
+			DestructiveHint: new(false),
+			OpenWorldHint:   new(true),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CreateSandboxRequest) (*mcp.CallToolResult, SandboxInfo, error) {
 		var out SandboxInfo
@@ -264,10 +265,10 @@ func (s *Server) registerTools(srv *mcp.Server) {
 			}
 			in.Name = strings.TrimSpace(in.Name)
 			if in.Checkpoint == nil {
-				in.Checkpoint = boolPtr(true)
+				in.Checkpoint = new(true)
 			}
 			if in.Start == nil {
-				in.Start = boolPtr(true)
+				in.Start = new(true)
 			}
 			info, err := b.CreateSandbox(ctx, in)
 			if err != nil {
@@ -287,9 +288,9 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Start Sandbox",
 			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(false),
+			DestructiveHint: new(false),
 			IdempotentHint:  true,
-			OpenWorldHint:   boolPtr(false),
+			OpenWorldHint:   new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sandboxTargetInput) (*mcp.CallToolResult, SandboxInfo, error) {
 		var out SandboxInfo
@@ -316,9 +317,9 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Stop Sandbox",
 			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(false),
+			DestructiveHint: new(false),
 			IdempotentHint:  true,
-			OpenWorldHint:   boolPtr(false),
+			OpenWorldHint:   new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sandboxTargetInput) (*mcp.CallToolResult, SandboxInfo, error) {
 		var out SandboxInfo
@@ -345,8 +346,8 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Delete Sandbox",
 			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(true),
-			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: new(true),
+			OpenWorldHint:   new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sandboxTargetInput) (*mcp.CallToolResult, deleteSandboxOutput, error) {
 		var out deleteSandboxOutput
@@ -372,8 +373,8 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Execute in Sandbox",
 			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(true),
-			OpenWorldHint:   boolPtr(true),
+			DestructiveHint: new(true),
+			OpenWorldHint:   new(true),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in execInSandboxInput) (*mcp.CallToolResult, ExecResult, error) {
 		var out ExecResult
@@ -405,7 +406,7 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "Sandbox Logs",
 			ReadOnlyHint:  true,
-			OpenWorldHint: boolPtr(false),
+			OpenWorldHint: new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sandboxLogsInput) (*mcp.CallToolResult, logsOutput, error) {
 		var out logsOutput
@@ -439,8 +440,8 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Create Snapshot",
 			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(false),
-			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: new(false),
+			OpenWorldHint:   new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createSnapshotInput) (*mcp.CallToolResult, SnapshotInfo, error) {
 		var out SnapshotInfo
@@ -471,7 +472,7 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "List Snapshots",
 			ReadOnlyHint:  true,
-			OpenWorldHint: boolPtr(false),
+			OpenWorldHint: new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listSnapshotsInput) (*mcp.CallToolResult, listSnapshotsOutput, error) {
 		var out listSnapshotsOutput
@@ -497,8 +498,8 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Restore Snapshot",
 			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(true),
-			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: new(true),
+			OpenWorldHint:   new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in restoreSnapshotInput) (*mcp.CallToolResult, SandboxInfo, error) {
 		var out SandboxInfo
@@ -529,7 +530,7 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "List Containers",
 			ReadOnlyHint:  true,
-			OpenWorldHint: boolPtr(false),
+			OpenWorldHint: new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listContainersInput) (*mcp.CallToolResult, listContainersOutput, error) {
 		var out listContainersOutput
@@ -559,7 +560,7 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "Container Logs",
 			ReadOnlyHint:  true,
-			OpenWorldHint: boolPtr(false),
+			OpenWorldHint: new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in containerLogsInput) (*mcp.CallToolResult, logsOutput, error) {
 		var out logsOutput
@@ -593,7 +594,7 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "List Images",
 			ReadOnlyHint:  true,
-			OpenWorldHint: boolPtr(false),
+			OpenWorldHint: new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listImagesInput) (*mcp.CallToolResult, listImagesOutput, error) {
 		var out listImagesOutput
@@ -628,7 +629,7 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "List Routes",
 			ReadOnlyHint:  true,
-			OpenWorldHint: boolPtr(false),
+			OpenWorldHint: new(false),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listRoutesOutput, error) {
 		var out listRoutesOutput

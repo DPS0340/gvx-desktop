@@ -169,8 +169,13 @@ func (s *scopedDockerProxy) Listen() (string, error) {
 		endpoint = "http://" + ln.Addr().String()
 	}
 
+	var handler http.Handler = s
+	if sockPath == "" {
+		// On Windows TCP loopback listeners, block cross-origin browser requests.
+		handler = http.NewCrossOriginProtection().Handler(s)
+	}
 	srv := &http.Server{
-		Handler:           s,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		BaseContext: func(net.Listener) context.Context {
@@ -1324,9 +1329,9 @@ func unfoldDockerfileInstructions(raw string, allowTrailingContinuation bool) ([
 			if trimmed == "" {
 				continue
 			}
-			if strings.HasPrefix(trimmed, "#") {
+			if after, ok := strings.CutPrefix(trimmed, "#"); ok {
 				if !seenContent {
-					body := strings.TrimSpace(strings.TrimPrefix(trimmed, "#"))
+					body := strings.TrimSpace(after)
 					if k, v, ok := strings.Cut(body, "="); ok && strings.EqualFold(strings.TrimSpace(k), "escape") {
 						if strings.TrimSpace(v) != `\` {
 							return nil, http.StatusForbidden, errors.New("custom Dockerfile escape directive is not allowed in changes")
@@ -3625,12 +3630,7 @@ func splitPathSegments(p string) (root string, hasRoot bool, segs []string) {
 }
 
 func hasDotDotSegment(p string) bool {
-	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
 }
 
 func isASCIIAlpha(b byte) bool {

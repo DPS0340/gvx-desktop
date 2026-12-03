@@ -111,14 +111,15 @@ func run(st store.Store, dir string, hidden bool) error {
 			// The menu bar is worded as it is built, so a change of
 			// language builds it again, as does a change of what the
 			// Docker and Kubernetes menus tell.
-			ggui.Watch(m.Lang, func(lang string) {
+			ggui.Effect(func() ggui.Cleanup {
+				lang := m.Lang.Get()
+				_ = m.Menus.Get()
 				ui.SetLanguage(lang)
 				installMenus(app, m)
+				return nil
 			})
-			ggui.Watch(m.Menus, func(ui.MenuState) { installMenus(app, m) })
 		})
 		installShortcuts(app, m)
-		installMenus(app, m)
 
 		ui.SetQuit(app.Close)
 		// On macOS a quit (⌘Q, the Dock's Quit, or the quit Apple event
@@ -165,6 +166,9 @@ func run(st store.Store, dir string, hidden bool) error {
 	m.CloseTerminals()
 	m.CloseForwards()
 	m.CloseExtensions(8 * time.Second)
+	m.CloseMCPServer()
+	m.CloseLocalProxy()
+	m.CloseLocalRegistry()
 	m.CloseDockerProxy()
 	m.CloseExplorer()
 	// Whatever ended the app, no sandbox outlives it: gvx has no daemon to

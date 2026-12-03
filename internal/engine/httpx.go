@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -205,10 +206,5 @@ func (f filters) matchAny(key string, match func(string) bool) bool {
 	if len(vals) == 0 {
 		return true
 	}
-	for _, v := range vals {
-		if match(v) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(vals, match)
 }

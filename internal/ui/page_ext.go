@@ -171,6 +171,8 @@ func extensionPage(m *Model, extID, viewID string) ggui.Widget {
 		headerParts := []ggui.Widget{
 			widget.Row(titleParts...).Gap(8).Align(widget.AlignCenter),
 		}
+		allowURL := slices.Contains(info.Granted, ext.PermUIOpenURL)
+		sess.form.allowOpenURL = &allowURL
 		if liftedTB != nil {
 			tbWidget := renderUIBlockTree(extID, viewID, tree, liftedTB, sess.form, dispatchEvent)
 			tbScroll := looseHeight{
@@ -459,7 +461,7 @@ func extLogsDialog(m *Model, extID string, open *ggui.StateValue[bool]) ggui.Wid
 	combined := ggui.Combine(open, refreshTick, func(isOpen bool, _ int) bool { return isOpen })
 	body := ggui.View(combined, func(isOpen bool) ggui.Widget {
 		if !isOpen {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		var buildLines []string
 		var runtimeLines []string

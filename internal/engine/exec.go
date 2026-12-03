@@ -390,18 +390,16 @@ func (e *Engine) execStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	opts := sandbox.ExecOptions{
-		ExecOptions: rungv.ExecOptions{
-			Argv:        slices.Clone(cfg.Cmd),
-			Env:         env,
-			User:        user,
-			Workdir:     workdir,
-			Interactive: !detachedStart && cfg.AttachStdin,
-			TTY:         tty,
-			Detach:      false, // keep non-detached so Running/ExitCode stay accurate
-			Privileged:  privPtr,
-		},
-		Rows: rows,
-		Cols: cols,
+		Argv:        slices.Clone(cfg.Cmd),
+		Env:         env,
+		User:        user,
+		Workdir:     workdir,
+		Interactive: !detachedStart && cfg.AttachStdin,
+		TTY:         tty,
+		Detach:      false, // keep non-detached so Running/ExitCode stay accurate
+		Privileged:  privPtr,
+		Rows:        rows,
+		Cols:        cols,
 	}
 
 	proc, err := ctl.Exec(context.Background(), opts)
@@ -485,18 +483,14 @@ func (e *Engine) runDetachedExec(rec *execRecord, c Container, proc sandbox.Exec
 	defer func() { _ = proc.Close() }()
 	var outWG sync.WaitGroup
 	if r := proc.Stdout(); r != nil {
-		outWG.Add(1)
-		go func() {
-			defer outWG.Done()
+		outWG.Go(func() {
 			_, _ = io.Copy(io.Discard, r)
-		}()
+		})
 	}
 	if r := proc.Stderr(); r != nil {
-		outWG.Add(1)
-		go func() {
-			defer outWG.Done()
+		outWG.Go(func() {
 			_, _ = io.Copy(io.Discard, r)
-		}()
+		})
 	}
 	code, err := proc.Wait()
 	outWG.Wait()

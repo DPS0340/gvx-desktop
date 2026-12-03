@@ -9,8 +9,7 @@ import (
 )
 
 func TestFollowCoalescingDiffAndGone(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	var mu sync.Mutex
 	ch := make(chan struct{})

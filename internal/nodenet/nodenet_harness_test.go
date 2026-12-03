@@ -205,7 +205,7 @@ func execOut(t *testing.T, ctl sandbox.Control, argv ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	p, err := ctl.Exec(ctx, sandbox.ExecOptions{ExecOptions: rungv.ExecOptions{Argv: argv}})
+	p, err := ctl.Exec(ctx, sandbox.ExecOptions{Argv: argv})
 	if err != nil {
 		t.Logf("exec %q: %v", argv, err)
 		return ""
@@ -218,14 +218,12 @@ func execOut(t *testing.T, ctl sandbox.Control, argv ...string) string {
 		if r == nil {
 			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			b, _ := io.ReadAll(r)
 			mu.Lock()
 			out.Write(b)
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 	_, _ = p.Wait()

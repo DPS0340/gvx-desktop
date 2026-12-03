@@ -94,7 +94,7 @@ func TestVaultKeychainMigrationLimitsAndPurge(t *testing.T) {
 	if err := vKC.Set(VaultSettingPrefix+"pat", "ghp_123"); err != nil {
 		t.Fatalf("Set(setting:pat): %v", err)
 	}
-	for i := 0; i < MaxSecrets; i++ {
+	for i := range MaxSecrets {
 		if err := vKC.SetSecret(fmt.Sprintf("k_%02d", i), "v"); err != nil {
 			t.Fatalf("SetSecret(%d): %v", i, err)
 		}
@@ -127,7 +127,7 @@ func TestVaultRateLimiterWithClock(t *testing.T) {
 	fakeKC := &keychain.Fake{}
 	v := NewVaultWithClock(fakeKC, t.TempDir(), "rate-ext", func() time.Time { return now })
 
-	for i := 0; i < SecretsPerMinute; i++ {
+	for i := range SecretsPerMinute {
 		if _, err := v.ListSecrets(); err != nil {
 			t.Fatalf("call %d failed unexpectedly: %v", i+1, err)
 		}
@@ -347,12 +347,12 @@ func TestVaultPartialMigrationSameSessionVisibility(t *testing.T) {
 }
 
 func TestVaultSetSecretMaxSecretsConcurrency(t *testing.T) {
-	for iter := 0; iter < 5; iter++ {
+	for iter := range 5 {
 		fakeKC := &keychain.Fake{}
 		now := time.Unix(1_700_000_000, 0)
 		// Use a fresh rate-limiter-friendly clock or enough headroom: 31 + 10 = 41 < 60/min.
 		v := NewVaultWithClock(fakeKC, t.TempDir(), fmt.Sprintf("race-ext-%d", iter), func() time.Time { return now })
-		for i := 0; i < MaxSecrets-1; i++ {
+		for i := range MaxSecrets - 1 {
 			if err := v.SetSecret(fmt.Sprintf("pre_%02d", i), "val"); err != nil {
 				t.Fatalf("setup SetSecret(%d): %v", i, err)
 			}
@@ -362,7 +362,7 @@ func TestVaultSetSecretMaxSecretsConcurrency(t *testing.T) {
 		var succeeded atomic.Int32
 		var wg sync.WaitGroup
 		start := make(chan struct{})
-		for w := 0; w < workers; w++ {
+		for w := range workers {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
@@ -420,7 +420,7 @@ func TestVaultGetSettingSecret(t *testing.T) {
 
 	// Shared 60/min rate limit applies to GetSettingSecret.
 	// Note: 1 ListSecrets + 2 valid GetSettingSecret calls already recorded (3/60).
-	for i := 0; i < SecretsPerMinute-3; i++ {
+	for i := range SecretsPerMinute - 3 {
 		if _, _, err := v.GetSettingSecret("api_token"); err != nil {
 			t.Fatalf("GetSettingSecret call %d failed unexpectedly: %v", i+1, err)
 		}

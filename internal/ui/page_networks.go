@@ -247,7 +247,7 @@ func networkDetail(m *Model) ggui.Widget {
 		})
 		return ggui.View(v, func(v view) ggui.Widget {
 			if v.n.ID == "" {
-				return widget.Box()
+				return ggui.Empty()
 			}
 			return ui.Card(networkDetailBody(m, v.n, v.members, v.se, v.busy))
 		})

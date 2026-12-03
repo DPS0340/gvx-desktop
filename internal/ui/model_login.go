@@ -240,6 +240,17 @@ func (m *Model) readAutostart() {
 	m.Autostart.Set(on)
 }
 
+// isEphemeralDarwinBundlePath reports whether bundle lives under a macOS
+// Gatekeeper App Translocation path or a mounted disk image (/Volumes/...),
+// which must not overwrite an existing LaunchAgent registration.
+func isEphemeralDarwinBundlePath(bundle string) bool {
+	if bundle == "" {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(bundle))
+	return strings.Contains(clean, "/AppTranslocation/") || strings.HasPrefix(clean, "/Volumes/")
+}
+
 // refreshAutostart registers the start at login again when it was
 // registered from another place: the registration names the program by its
 // path, which moving or updating the app elsewhere leaves behind. One that
@@ -247,7 +258,13 @@ func (m *Model) readAutostart() {
 // login item and tell the user of.
 func (m *Model) refreshAutostart() {
 	on, _ := platform.OpenAtLogin(loginAppIDFunc())
-	if removeOldAutostartEntry() || on && ggui.Peek(m.Settings).LoginCommand != loginCommand() {
+	ephemeral := false
+	if goruntime.GOOS == "darwin" {
+		if exe, err := loginExecutableFunc(); err == nil {
+			ephemeral = isEphemeralDarwinBundlePath(appBundleForExecutable(exe))
+		}
+	}
+	if removeOldAutostartEntry() || (on && !ephemeral && ggui.Peek(m.Settings).LoginCommand != loginCommand()) {
 		_ = m.registerLogin(true)
 	}
 	m.readAutostart()

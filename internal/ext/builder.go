@@ -150,26 +150,37 @@ func matchDockerignoreRule(r ignoreRule, relSlash string, isDir bool) bool {
 }
 
 func matchSegments(pat, name []string) bool {
-	if len(pat) == 0 {
-		return len(name) == 0
+	// Collapse consecutive "**" segments to prevent exponential backtracking.
+	collapsed := make([]string, 0, len(pat))
+	for _, p := range pat {
+		if p == "**" && len(collapsed) > 0 && collapsed[len(collapsed)-1] == "**" {
+			continue
+		}
+		collapsed = append(collapsed, p)
 	}
-	if pat[0] == "**" {
-		// "**" matches zero or more path segments.
-		for i := 0; i <= len(name); i++ {
-			if matchSegments(pat[1:], name[i:]) {
-				return true
+	pat = collapsed
+	m, n := len(pat), len(name)
+	dp := make([]bool, n+1)
+	dp[0] = true
+	for i := 1; i <= m; i++ {
+		next := make([]bool, n+1)
+		if pat[i-1] == "**" {
+			next[0] = dp[0]
+			for j := 1; j <= n; j++ {
+				next[j] = dp[j] || next[j-1]
+			}
+		} else {
+			for j := 1; j <= n; j++ {
+				if dp[j-1] {
+					if ok, err := path.Match(pat[i-1], name[j-1]); err == nil && ok {
+						next[j] = true
+					}
+				}
 			}
 		}
-		return false
+		dp = next
 	}
-	if len(name) == 0 {
-		return false
-	}
-	ok, err := path.Match(pat[0], name[0])
-	if err != nil || !ok {
-		return false
-	}
-	return matchSegments(pat[1:], name[1:])
+	return dp[n]
 }
 
 // PackBuildContext archives contextDir into a gzipped tar stream written to w.
@@ -201,9 +212,18 @@ func PackBuildContext(ctx context.Context, contextDir, dockerfileRel string, w i
 		if err != nil {
 			return fmt.Errorf(".dockerignore: %w", err)
 		}
-		rawIgnore, err := os.ReadFile(resolvedIgnore)
+		const maxDockerignoreBytes = 1 << 20
+		fIgnore, err := os.Open(resolvedIgnore)
 		if err != nil {
 			return fmt.Errorf("read .dockerignore: %w", err)
+		}
+		rawIgnore, err := io.ReadAll(io.LimitReader(fIgnore, maxDockerignoreBytes+1))
+		_ = fIgnore.Close()
+		if err != nil {
+			return fmt.Errorf("read .dockerignore: %w", err)
+		}
+		if len(rawIgnore) > maxDockerignoreBytes {
+			return fmt.Errorf(".dockerignore exceeds %d bytes", maxDockerignoreBytes)
 		}
 		matcher = parseDockerignore(rawIgnore)
 	}
@@ -520,7 +540,7 @@ func (b *EngineImageBuilder) Build(ctx context.Context, req BuildRequest, onLine
 			break
 		}
 		if frame.Stream != "" && onLine != nil {
-			for _, part := range strings.Split(strings.TrimRight(frame.Stream, "\r\n"), "\n") {
+			for part := range strings.SplitSeq(strings.TrimRight(frame.Stream, "\r\n"), "\n") {
 				onLine(part)
 			}
 		}
@@ -596,8 +616,8 @@ func BuildFromDir(ctx context.Context, builder ImageBuilder, sourceDir string, m
 	dockerfile := m.Runtime.Dockerfile
 	buildCtxDir := ctxDir
 	if ctxRel != "." {
-		if strings.HasPrefix(dockerfile, ctxRel+"/") {
-			dockerfile = strings.TrimPrefix(dockerfile, ctxRel+"/")
+		if after, ok := strings.CutPrefix(dockerfile, ctxRel+"/"); ok {
+			dockerfile = after
 		} else {
 			stageCtx, sErr := os.MkdirTemp("", "gvx-ext-ctx-*")
 			if sErr != nil {

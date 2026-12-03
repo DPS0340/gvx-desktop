@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/ironpark/gvx-desktop/internal/ghrelease"
@@ -175,10 +176,8 @@ func LocateGPURenderer(rungvPath string) string {
 			return
 		}
 		d := filepath.Clean(filepath.Dir(p))
-		for _, seen := range dirs {
-			if seen == d {
-				return
-			}
+		if slices.Contains(dirs, d) {
+			return
 		}
 		dirs = append(dirs, d)
 	}

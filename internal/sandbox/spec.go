@@ -182,6 +182,14 @@ func (s Spec) Validate() error {
 	if strings.ContainsAny(s.Image, " \t") {
 		return errors.New("An image reference has no spaces.")
 	}
+	if strings.HasPrefix(strings.TrimSpace(s.Image), "-") {
+		return errors.New("An image reference cannot start with '-'.")
+	}
+	for _, r := range s.Image {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("An image reference cannot contain control characters.")
+		}
+	}
 	if _, err := rungv.SplitArgs(s.Command); err != nil {
 		return fmt.Errorf("Command: %v.", err)
 	}

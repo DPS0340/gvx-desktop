@@ -316,9 +316,7 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 
 	var wg sync.WaitGroup
 	// Output pump: container -> client.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		defer func() {
 			attachCloseWriteConn(conn)
 			stop()
@@ -336,7 +334,7 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	}()
+	})
 
 	// Input pump / peer-close watcher: only copy stdin when requested AND the
 	// container has OpenStdin (otherwise a docker attach to a `run -d`
@@ -344,19 +342,15 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 	// detect peer hangup so a disconnected client on a silent container never
 	// leaks the connection, streamSub, or goroutines.
 	if wantStdin && c.Config.OpenStdin {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			e.attachCopyStdin(c, cs, conn, rw.Reader, detachSeq, done, stop)
-		}()
+		})
 	} else {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if attachWaitPeerClose(conn, done) {
 				stop()
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

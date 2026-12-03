@@ -200,7 +200,7 @@ func TestHostAPI_AuthInfoSettingsStorageSecrets(t *testing.T) {
 		t.Fatalf("SecretGet = (%q, %v, %v)", sv, ok, err)
 	}
 	var rateErr error
-	for i := 0; i < 65; i++ {
+	for range 65 {
 		if _, _, err := host.SecretGet(ctx, "tok"); err != nil {
 			rateErr = err
 			break
@@ -230,7 +230,7 @@ func TestHostAPI_GestureGatingAndUILimits(t *testing.T) {
 		t.Fatalf("mint: %v", err)
 	}
 	gCtx := extsdk.WithGestureID(ctx, gid)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		if err := host.Copy(gCtx, "item"); err != nil {
 			t.Fatalf("intent %d failed: %v", i+1, err)
 		}
@@ -272,7 +272,7 @@ func TestHostAPI_GestureGatingAndUILimits(t *testing.T) {
 	}
 
 	// Toast rate limit (12/min).
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		if err := host.Toast(ctx, "info", "msg"); err != nil {
 			t.Fatalf("toast %d: %v", i, err)
 		}
@@ -498,7 +498,7 @@ func TestHostAPI_SettingSecretGetAndGuards(t *testing.T) {
 
 	// Rate limit (60/min) applies to setting:<key> reads as well.
 	var rateErr error
-	for i := 0; i < 65; i++ {
+	for range 65 {
 		if _, _, err := host.SecretGet(ctx, "setting:api_secret"); err != nil {
 			rateErr = err
 			break
@@ -931,11 +931,9 @@ func TestHostAPI_ConcurrentSnapshotIndexRMWAndSandboxDelete(t *testing.T) {
 		}(id)
 	}
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = host.SnapshotList(context.Background(), "sbx-race")
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)
@@ -954,11 +952,9 @@ func TestHostAPI_ConcurrentSnapshotIndexRMWAndSandboxDelete(t *testing.T) {
 	// Race SandboxDelete against concurrent SnapshotDelete + SnapshotList on sbx-del-race.
 	seedSnaps("sbx-del-race")
 	var delWG sync.WaitGroup
-	delWG.Add(1)
-	go func() {
-		defer delWG.Done()
+	delWG.Go(func() {
 		_ = host.SandboxDelete(context.Background(), "sbx-del-race")
-	}()
+	})
 	for i := range 6 {
 		id := fmt.Sprintf("snap-%02d", i)
 		delWG.Add(1)

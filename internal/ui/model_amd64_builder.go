@@ -91,8 +91,7 @@ func defaultRunVMHelper(ctx context.Context, subcmd string) (vmhelper.CheckResul
 	cmd := exec.CommandContext(ctx, exe, vmhelper.Arg, subcmd)
 	out, err := cmd.Output()
 	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			if msg := strings.TrimSpace(string(ee.Stderr)); msg != "" {
 				return vmhelper.CheckResult{}, errors.New(msg)
 			}

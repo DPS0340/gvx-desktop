@@ -18,7 +18,7 @@ import (
 func extensionsPage(m *Model) ggui.Widget {
 	disabledNotice := ggui.View(m.Settings, func(s storeSettings) ggui.Widget {
 		if s.Extensions || m.extMgrPtr.Load() != nil {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return ui.Alert(tr("Extensions are disabled"), tr("Turn on Extensions in Labs to install and run extensions.")).
 			Icon(icons.Alert).
@@ -50,7 +50,7 @@ func extensionsSettings(m *Model) ggui.Widget {
 
 	keychainNotice := ggui.View(m.ExtensionSecrets, func(sec ext.SecretStoreStatus) ggui.Widget {
 		if sec.Store != "file" && sec.Detail == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		detail := tr("Secrets are stored in a 0600 file fallback because the OS keychain is unavailable.")
 		if sec.Detail != "" {
@@ -254,7 +254,7 @@ func extensionSettingsCard(m *Model, info ext.ExtensionInfo, st *extSettingsCard
 				widget.Spacer(),
 				func() ggui.Widget {
 					if len(info.Granted) == 0 {
-						return widget.Box()
+						return ggui.Empty()
 					}
 					return ui.Button(tr("Revoke permissions"), func() { m.RevokeExtensionPermissions(id) }).Outline().Size(ui.ButtonSmall)
 				}(),

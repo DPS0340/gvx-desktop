@@ -712,11 +712,11 @@ func TestConcurrentRequestsAndRouteUpdates(t *testing.T) {
 
 	var wg sync.WaitGroup
 	// Concurrent readers across HTTP, HTTPS, and /_gvx/routes.
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			for j := 0; j < 15; j++ {
+			for j := range 15 {
 				var target string
 				switch (id + j) % 3 {
 				case 0:
@@ -742,10 +742,8 @@ func TestConcurrentRequestsAndRouteUpdates(t *testing.T) {
 	}
 
 	// Concurrent route table swaps while requests are in flight.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for j := 0; j < 20; j++ {
+	wg.Go(func() {
+		for j := range 20 {
 			target := upstreamA.Listener.Addr().String()
 			if j%2 == 1 {
 				target = upstreamB.Listener.Addr().String()
@@ -756,7 +754,7 @@ func TestConcurrentRequestsAndRouteUpdates(t *testing.T) {
 			})
 			_ = srv.Routes()
 		}
-	}()
+	})
 
 	wg.Wait()
 }

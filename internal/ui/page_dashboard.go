@@ -52,7 +52,7 @@ func engineAlertFor(m *Model, onSettings bool) ggui.Widget {
 		shown := func(a ggui.Widget) ggui.Widget { return widget.Padding(a, 16, 0, 0, 0) }
 		switch {
 		case !e.Checked:
-			return widget.Box()
+			return ggui.Empty()
 		case e.Path == "":
 			acts := []ggui.Widget{installButton(m, u, tr("Install rungvx"))}
 			if !onSettings {
@@ -91,7 +91,7 @@ func engineAlertFor(m *Model, onSettings bool) ggui.Widget {
 				acts...,
 			))
 		}
-		return widget.Box()
+		return ggui.Empty()
 	})
 }
 
@@ -253,7 +253,7 @@ func sandboxUsageBrief(m *Model, id string) ggui.Widget {
 	})
 	return ggui.View(text, func(s string) ggui.Widget {
 		if s == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return ui.Mono(s).Size(11).Color(colorGray).NoWrap()
 	})

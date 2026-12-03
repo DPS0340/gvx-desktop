@@ -117,7 +117,7 @@ func editorSheet(m *Model) ggui.Widget {
 	}).WithEqual(slices.Equal[[]string])
 	imageChips := ggui.View(cached, func(refs []string) ggui.Widget {
 		if len(refs) == 0 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		var chips []ggui.Widget
 		for _, ref := range refs {
@@ -346,7 +346,7 @@ func editorSheet(m *Model) ggui.Widget {
 	})
 	errorBanner := ggui.View(visibleErr, func(msg string) ggui.Widget {
 		if msg == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return widget.Padding(ui.Alert(tr("Needs attention"), msg).Destructive().Icon(icons.Alert), 6, 0, 2, 0)
 	})

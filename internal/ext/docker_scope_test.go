@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -310,8 +311,8 @@ func TestDockerScope_503WhenStoppedAndDynamicRevokeAndSocketPerms(t *testing.T) 
 	client := &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				if strings.HasPrefix(ep, "unix://") {
-					return (&net.Dialer{}).DialContext(ctx, "unix", strings.TrimPrefix(ep, "unix://"))
+				if after, ok := strings.CutPrefix(ep, "unix://"); ok {
+					return (&net.Dialer{}).DialContext(ctx, "unix", after)
 				}
 				return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(ep, "http://"))
 			},
@@ -1173,9 +1174,7 @@ func TestDockerScope_EventsVolumesNetworksImagesBeforeSinceAndCommit(t *testing.
 			var list []map[string]any
 			for _, n := range networks {
 				ctrs := map[string]any{}
-				for k, v := range n.containers {
-					ctrs[k] = v
-				}
+				maps.Copy(ctrs, n.containers)
 				list = append(list, map[string]any{
 					"Id":         n.id,
 					"Name":       n.name,
@@ -1197,9 +1196,7 @@ func TestDockerScope_EventsVolumesNetworksImagesBeforeSinceAndCommit(t *testing.
 				return
 			}
 			ctrs := map[string]any{}
-			for k, v := range n.containers {
-				ctrs[k] = v
-			}
+			maps.Copy(ctrs, n.containers)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"Id":         n.id,

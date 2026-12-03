@@ -40,6 +40,7 @@ type amd64VMClient interface {
 // VM's idle timers. The same lock order as builderState: startStopMu -> mu.
 // Never call e.notify() holding either.
 type amd64State struct {
+	configMu    sync.Mutex // serializes SetAmd64 transitions (ordered before startStopMu -> mu)
 	startStopMu sync.Mutex
 
 	mu            sync.Mutex
@@ -138,6 +139,9 @@ func (e *Engine) amd64ProbeIdleTimeoutLocked() time.Duration {
 // more until a build connects); off closes the socket, stops the VM and
 // the helper. Calling it before Open just records cfg, which Open uses.
 func (e *Engine) SetAmd64(cfg *Amd64Config) error {
+	e.amd.configMu.Lock()
+	defer e.amd.configMu.Unlock()
+
 	cp := cloneAmd64Config(cfg)
 
 	e.amd.mu.Lock()

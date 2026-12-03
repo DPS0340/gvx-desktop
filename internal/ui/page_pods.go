@@ -215,7 +215,7 @@ func podsSection(m *Model) ggui.Widget {
 	})
 	note := ggui.View(st, func(s emptyState) ggui.Widget {
 		if s.visible > 0 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		if s.filtered {
 			return widget.Padding(widget.Row(
@@ -249,7 +249,7 @@ func podsTable(m *Model) ggui.Widget {
 	// The workload whose pods alone show, with a way back to all of them.
 	owner := ggui.View(m.PodOwner, func(ref WorkloadRef) ggui.Widget {
 		if ref == (WorkloadRef{}) {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return tip(ui.Button(ref.Kind+" "+ref.Name, func() { m.PodOwner.Set(WorkloadRef{}) }).Outline().Size(ui.ButtonExtraSmall).
 			Icon(glyph(lucide.X, 12)).Name(tr("Show all pods")), tr("Show all pods"))
@@ -369,7 +369,7 @@ func podDetail(m *Model) ggui.Widget {
 	})
 	return entering(key, func(k string) ggui.Widget {
 		if k == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		header := ggui.View(m.Pod, func(p kubeapi.Pod) ggui.Widget { return podHeader(m, p) })
 		tabs := ui.Tabs(m.PodDetail,
@@ -437,7 +437,7 @@ func podContainerPicker(m *Model, chosen func() string, running bool) ggui.Widge
 	}).WithEqual(slices.Equal[[]string])
 	return ggui.View(names, func(list []string) ggui.Widget {
 		if len(list) < 2 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		p := ggui.Peek(m.Pod)
 		pick := ggui.Bind(chosen, m.PodContainer.Set)

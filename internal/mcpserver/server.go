@@ -2,10 +2,15 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +24,7 @@ const serverInstructions = "GVX Desktop MCP server for managing gVisor sandboxes
 type Server struct {
 	cfgPort    int
 	version    string
+	token      string
 	backend    Backend
 	onActivity func(Stats)
 	mcpSrv     *mcp.Server
@@ -51,6 +57,7 @@ func New(cfg Config) *Server {
 	s := &Server{
 		cfgPort:    cfg.Port,
 		version:    version,
+		token:      strings.TrimSpace(cfg.Token),
 		backend:    cfg.Backend,
 		onActivity: cfg.OnActivity,
 	}
@@ -81,9 +88,83 @@ func (s *Server) newHTTPHandler() http.Handler {
 	}, &mcp.StreamableHTTPOptions{})
 
 	cop := http.NewCrossOriginProtection()
-	mux.Handle("/mcp", cop.Handler(streamable))
+	var mcpHandler http.Handler = cop.Handler(streamable)
+	if s.token != "" {
+		mcpHandler = requireBearerToken(s.token, mcpHandler)
+	}
+	mux.Handle("/mcp", mcpHandler)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	return mux
+}
+
+func requireBearerToken(token string, next http.Handler) http.Handler {
+	want := []byte(token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if len(auth) <= len(prefix) || !strings.EqualFold(auth[:len(prefix)], prefix) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="gvx-desktop-mcp"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		got := []byte(strings.TrimSpace(auth[len(prefix):]))
+		if len(got) != len(want) || subtle.ConstantTimeCompare(got, want) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="gvx-desktop-mcp"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Token returns the Bearer token configured on the server, if any.
+func (s *Server) Token() string { return s.token }
+
+// LoadOrCreateToken reads a persistent per-host Bearer token from
+// <dir>/mcp-token (mode 0600), generating a 256-bit random token if absent.
+func LoadOrCreateToken(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", fmt.Errorf("mcpserver: token directory is empty")
+	}
+	path := filepath.Join(dir, "mcp-token")
+	if b, err := os.ReadFile(path); err == nil {
+		if tok := strings.TrimSpace(string(b)); len(tok) >= 32 {
+			_ = os.Chmod(path, 0o600)
+			return tok, nil
+		}
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("mcpserver: generate token: %w", err)
+	}
+	tok := hex.EncodeToString(raw[:])
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".mcp-token-*")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	if _, err := tmp.WriteString(tok + "\n"); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	return tok, nil
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -325,19 +406,33 @@ func (s *Server) recordCall(toolName string, err error) {
 // ClientConfigJSON returns a formatted MCP client configuration snippet
 // pointing to endpoint (defaulting to http://127.0.0.1:18787/mcp if empty).
 func ClientConfigJSON(endpoint string) string {
+	return ClientConfigJSONWithToken(endpoint, "")
+}
+
+// ClientConfigJSONWithToken returns a formatted MCP client configuration
+// snippet pointing to endpoint, including an Authorization Bearer header when
+// token is non-empty.
+func ClientConfigJSONWithToken(endpoint, token string) string {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		endpoint = fmt.Sprintf("http://127.0.0.1:%d/mcp", DefaultPort)
 	}
 	type serverEntry struct {
-		URL string `json:"url"`
+		URL     string            `json:"url"`
+		Headers map[string]string `json:"headers,omitempty"`
 	}
 	type configDoc struct {
 		MCPServers map[string]serverEntry `json:"mcpServers"`
 	}
+	entry := serverEntry{URL: endpoint}
+	if tok := strings.TrimSpace(token); tok != "" {
+		entry.Headers = map[string]string{
+			"Authorization": "Bearer " + tok,
+		}
+	}
 	data, err := json.MarshalIndent(configDoc{
 		MCPServers: map[string]serverEntry{
-			"gvx-desktop": {URL: endpoint},
+			"gvx-desktop": entry,
 		},
 	}, "", "  ")
 	if err != nil {
@@ -349,9 +444,19 @@ func ClientConfigJSON(endpoint string) string {
 // ClaudeAddCommand returns the Claude Code CLI command for registering this
 // MCP server over Streamable HTTP.
 func ClaudeAddCommand(endpoint string) string {
+	return ClaudeAddCommandWithToken(endpoint, "")
+}
+
+// ClaudeAddCommandWithToken returns the Claude Code CLI command for registering
+// this MCP server over Streamable HTTP, including the Bearer auth header when
+// token is non-empty.
+func ClaudeAddCommandWithToken(endpoint, token string) string {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		endpoint = fmt.Sprintf("http://127.0.0.1:%d/mcp", DefaultPort)
+	}
+	if tok := strings.TrimSpace(token); tok != "" {
+		return fmt.Sprintf(`claude mcp add --transport http --header "Authorization: Bearer %s" gvx-desktop %s`, tok, endpoint)
 	}
 	return "claude mcp add --transport http gvx-desktop " + endpoint
 }

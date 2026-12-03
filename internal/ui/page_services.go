@@ -65,7 +65,7 @@ func servicesSection(m *Model) ggui.Widget {
 	})
 	note := ggui.View(st, func(s emptyState) ggui.Widget {
 		if s.visible > 0 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		if s.filtered {
 			return widget.Padding(widget.Row(

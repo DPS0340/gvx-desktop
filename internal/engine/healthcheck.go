@@ -15,7 +15,6 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/imagefs"
 	"github.com/ironpark/gvx-desktop/internal/overlay/guestcfg"
-	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
@@ -396,12 +395,10 @@ func (e *Engine) runOneHealthProbe(ctx context.Context, c Container, argv []stri
 	}
 	env := mergeExecEnv(baseEnv, nil)
 	opts := sandbox.ExecOptions{
-		ExecOptions: rungv.ExecOptions{
-			Argv:    argv,
-			Env:     env,
-			Workdir: c.Config.WorkingDir,
-			User:    c.Config.User,
-		},
+		Argv:    argv,
+		Env:     env,
+		Workdir: c.Config.WorkingDir,
+		User:    c.Config.User,
 	}
 
 	// Wait briefly if the sandbox control socket is still booting right after start.
@@ -462,11 +459,9 @@ func (e *Engine) runOneHealthProbe(ctx context.Context, c Container, argv []stri
 		if r == nil {
 			return
 		}
-		ioWG.Add(1)
-		go func() {
-			defer ioWG.Done()
+		ioWG.Go(func() {
 			_, _ = io.Copy(outBuf, r)
-		}()
+		})
 	}
 	drain(proc.Stdout())
 	drain(proc.Stderr())

@@ -69,6 +69,7 @@ func (c *Client) DialPod(ctx context.Context, namespace, name string, port int) 
 // read hands on what the data channel carries, and keeps what the error
 // channel says, until the websocket ends.
 func (pc *PortConn) read() {
+	const maxErrorChannelBytes = 8 * 1024
 	var seen [2]int // bytes of each channel read, the port's two among them
 	var said strings.Builder
 	end := func(err error) {
@@ -102,10 +103,16 @@ func (pc *PortConn) read() {
 		switch ch {
 		case dataChannel:
 			if _, err := pc.w.Write(data); err != nil {
+				end(err)
 				return // closed
 			}
 		case errorChannel:
-			said.Write(data)
+			if rem := maxErrorChannelBytes - said.Len(); rem > 0 {
+				if len(data) > rem {
+					data = data[:rem]
+				}
+				said.Write(data)
+			}
 		}
 	}
 }
@@ -178,7 +185,12 @@ func (c *Client) Forward(ctx context.Context, ln net.Listener, t Target, report 
 			}
 			return err
 		}
-		wg.Go(func() { report(c.carry(ctx, conn, t)) })
+		wg.Go(func() {
+			err := c.carry(ctx, conn, t)
+			if report != nil {
+				report(err)
+			}
+		})
 	}
 }
 

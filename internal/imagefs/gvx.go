@@ -145,8 +145,41 @@ func OpenGVX(cacheDir, imageID, imageDigest string) (FS, error) {
 	return fs, nil
 }
 
+func validLayerHex(hexStr string) bool {
+	if len(hexStr) != 64 {
+		return false
+	}
+	for _, r := range hexStr {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validLayerFormat(format string) bool {
+	if format == "" || strings.Contains(format, "..") {
+		return false
+	}
+	for _, r := range format {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func openGVXLayerFile(cacheDir, format, digest string) (*erofsImage, int64, error) {
 	hexStr := strings.TrimPrefix(strings.TrimSpace(digest), "sha256:")
+	if !validLayerHex(hexStr) {
+		return nil, 0, fmt.Errorf("invalid layer digest %q", digest)
+	}
+	if !validLayerFormat(format) {
+		return nil, 0, fmt.Errorf("invalid layer format %q", format)
+	}
 	p := filepath.Join(cacheDir, hexStr+"."+format+".erofs")
 	st, err := os.Stat(p)
 	if err != nil {
@@ -239,7 +272,7 @@ func ReadGVXImageHistory(cacheDir, imageID string) ([]GVXImageHistoryEntry, erro
 			return ml.Size
 		}
 		hexStr := strings.TrimPrefix(strings.TrimSpace(ml.Digest), "sha256:")
-		if hexStr != "" && rec.Format != "" {
+		if validLayerHex(hexStr) && validLayerFormat(rec.Format) {
 			if st, err := os.Stat(filepath.Join(cacheDir, hexStr+"."+rec.Format+".erofs")); err == nil {
 				return st.Size()
 			}

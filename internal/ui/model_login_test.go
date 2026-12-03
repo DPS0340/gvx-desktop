@@ -173,4 +173,14 @@ func TestAppBundleLaunchAgentUsesOpen(t *testing.T) {
 	if strings.Contains(s, exe) {
 		t.Errorf("plist must not invoke bundle executable directly:\n%s", s)
 	}
+
+	if !isEphemeralDarwinBundlePath("/Volumes/GVX Desktop/GVX Desktop.app") {
+		t.Error("DMG /Volumes path should be treated as ephemeral")
+	}
+	if !isEphemeralDarwinBundlePath("/private/var/folders/xx/yy/T/AppTranslocation/1234/d/GVX Desktop.app") {
+		t.Error("AppTranslocation path should be treated as ephemeral")
+	}
+	if isEphemeralDarwinBundlePath("/Applications/GVX Desktop.app") {
+		t.Error("/Applications bundle must not be treated as ephemeral")
+	}
 }

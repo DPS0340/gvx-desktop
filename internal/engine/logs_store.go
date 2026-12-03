@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -216,8 +217,8 @@ func logsTailEntries(entries []logsEntry, tailN int) []logsEntry {
 	if !strings.HasSuffix(entries[len(entries)-1].Log, "\n") {
 		lines = 1
 	}
-	for i := len(entries) - 1; i >= 0; i-- {
-		if strings.HasSuffix(entries[i].Log, "\n") {
+	for i, entrie := range slices.Backward(entries) {
+		if strings.HasSuffix(entrie.Log, "\n") {
 			if lines == tailN {
 				return entries[i+1:]
 			}

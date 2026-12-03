@@ -67,6 +67,10 @@ type Config struct {
 	ImageBuilder        ImageBuilder
 	ImagePuller         ImagePuller
 	UIHost              UIHost
+	// BundledIDs is an explicit allowlist of first-party bundled extension IDs
+	// that are permitted to use ParseBundledManifest. On-disk directory prefixes
+	// (such as "gvx-") are never trusted on their own.
+	BundledIDs map[string]bool
 }
 
 type extRecord struct {
@@ -307,7 +311,7 @@ func (m *Manager) loadRecordFromDisk(id string) *extRecord {
 		return rec
 	}
 	var man *Manifest
-	if strings.HasPrefix(id, "gvx-") {
+	if m.cfg.BundledIDs[id] {
 		man, err = ParseBundledManifest(raw)
 	} else {
 		man, err = ParseManifest(raw)

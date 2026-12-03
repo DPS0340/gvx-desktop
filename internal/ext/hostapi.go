@@ -143,13 +143,19 @@ func newHostEventHub() *hostEventHub {
 	}
 }
 
-func (h *hostEventHub) subscribe() (chan hostSSEMsg, func()) {
+const maxEventSubscribers = 16
+
+func (h *hostEventHub) subscribe() (chan hostSSEMsg, func(), bool) {
 	ch := make(chan hostSSEMsg, 64)
 	h.mu.Lock()
 	if h.closed {
 		close(ch)
 		h.mu.Unlock()
-		return ch, func() {}
+		return ch, func() {}, true
+	}
+	if len(h.subs) >= maxEventSubscribers {
+		h.mu.Unlock()
+		return nil, func() {}, false
 	}
 	h.subs[ch] = struct{}{}
 	h.mu.Unlock()
@@ -163,7 +169,7 @@ func (h *hostEventHub) subscribe() (chan hostSSEMsg, func()) {
 			}
 			h.mu.Unlock()
 		})
-	}
+	}, true
 }
 
 func (h *hostEventHub) publish(eventType string, payload any) {
@@ -1034,8 +1040,8 @@ func (s *hostAPIServer) handleSandboxCreate(w http.ResponseWriter, r *http.Reque
 			writeHostError(w, http.StatusServiceUnavailable, "unavailable", "scoped docker proxy is not available")
 			return
 		}
-		if strings.HasPrefix(dEndpoint, "unix://") {
-			hostSock := strings.TrimPrefix(dEndpoint, "unix://")
+		if after, ok := strings.CutPrefix(dEndpoint, "unix://"); ok {
+			hostSock := after
 			unixForwards = append(unixForwards, "/var/run/docker.sock="+hostSock+",mode=0600")
 			env = append(env, "DOCKER_HOST=unix:///var/run/docker.sock")
 		} else {
@@ -1434,11 +1440,9 @@ func execInSandboxOnce(
 	env []string,
 ) (extsdk.ExecResult, int, string, error) {
 	proc, err := ctl.Exec(execCtx, sandbox.ExecOptions{
-		ExecOptions: rungv.ExecOptions{
-			Argv:    argv,
-			Workdir: workdir,
-			Env:     env,
-		},
+		Argv:    argv,
+		Workdir: workdir,
+		Env:     env,
 	})
 	if err != nil {
 		if errors.Is(err, sandbox.ErrPaused) {
@@ -1454,18 +1458,14 @@ func execInSandboxOnce(
 
 	var wg sync.WaitGroup
 	if rOut := proc.Stdout(); rOut != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = io.Copy(&stdoutBuf, rOut)
-		}()
+		})
 	}
 	if rErr := proc.Stderr(); rErr != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = io.Copy(&stderrBuf, rErr)
-		}()
+		})
 	}
 
 	code, waitErr := proc.Wait()
@@ -2331,15 +2331,19 @@ func (s *hostAPIServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeHostError(w, http.StatusInternalServerError, "streaming_unsupported", "streaming unsupported")
 		return
 	}
+	ch, unsub, ok := s.cfg.events.subscribe()
+	if !ok {
+		writeHostError(w, http.StatusTooManyRequests, "too_many_subscribers", "too many concurrent event streams")
+		return
+	}
+	defer unsub()
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
-
-	ch, unsub := s.cfg.events.subscribe()
-	defer unsub()
 
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
@@ -2450,7 +2454,7 @@ func parseHex4(b []byte) (uint16, bool) {
 		return 0, false
 	}
 	var v uint16
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		c := b[i]
 		var nib uint16
 		switch {

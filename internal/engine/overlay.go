@@ -21,7 +21,6 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/overlay"
 	"github.com/ironpark/gvx-desktop/internal/overlay/guest"
 	"github.com/ironpark/gvx-desktop/internal/overlay/guestcfg"
-	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
@@ -331,12 +330,10 @@ func (e *Engine) applyOverlayLive(cid string) {
 	defer cancel()
 	priv := true
 	proc, err := ctl.Exec(execCtx, sandbox.ExecOptions{
-		ExecOptions: rungv.ExecOptions{
-			Argv:       []string{guestcfg.Path, guestcfg.ApplyArg},
-			Env:        []string{guestcfg.EnvVar + "=" + enc},
-			User:       "0",
-			Privileged: &priv,
-		},
+		Argv:       []string{guestcfg.Path, guestcfg.ApplyArg},
+		Env:        []string{guestcfg.EnvVar + "=" + enc},
+		User:       "0",
+		Privileged: &priv,
 	})
 	if err != nil {
 		revertIfUnchanged()
@@ -346,18 +343,14 @@ func (e *Engine) applyOverlayLive(cid string) {
 	var stderr bytes.Buffer
 	var wg sync.WaitGroup
 	if r := proc.Stdout(); r != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = io.Copy(io.Discard, r)
-		}()
+		})
 	}
 	if r := proc.Stderr(); r != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = io.Copy(&stderr, io.LimitReader(r, 8*1024))
-		}()
+		})
 	}
 	code, waitErr := proc.Wait()
 	wg.Wait()

@@ -1564,13 +1564,13 @@ func TestConcurrentPushGCListRace(t *testing.T) {
 	var wg sync.WaitGroup
 
 	// 6 concurrent pusher goroutines pushing chunked blobs + manifests.
-	for g := 0; g < 6; g++ {
+	for g := range 6 {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
 			c := &http.Client{Timeout: 10 * time.Second}
 			repo := fmt.Sprintf("team/svc%d", id)
-			for iter := 0; iter < 5; iter++ {
+			for iter := range 5 {
 				cfg := []byte(fmt.Sprintf(`{"os":"linux","architecture":"amd64","iter":%d,"id":%d}`, iter, id))
 				layer := []byte(fmt.Sprintf("payload-%d-%d", id, iter))
 
@@ -1634,11 +1634,9 @@ func TestConcurrentPushGCListRace(t *testing.T) {
 	}
 
 	// Concurrent List() + DiskUsage() readers.
-	for r := 0; r < 3; r++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 20; i++ {
+	for range 3 {
+		wg.Go(func() {
+			for range 20 {
 				if _, err := srv.List(); err != nil {
 					t.Errorf("concurrent List: %v", err)
 				}
@@ -1646,20 +1644,18 @@ func TestConcurrentPushGCListRace(t *testing.T) {
 					t.Errorf("concurrent DiskUsage: %v", err)
 				}
 			}
-		}()
+		})
 	}
 
 	// Concurrent GC() runner.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < 15; i++ {
+	wg.Go(func() {
+		for range 15 {
 			if _, err := srv.GC(); err != nil {
 				t.Errorf("concurrent GC: %v", err)
 			}
 			time.Sleep(time.Millisecond)
 		}
-	}()
+	})
 
 	wg.Wait()
 

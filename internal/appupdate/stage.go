@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -502,8 +503,8 @@ func (s *Staged) Finish() error {
 		}
 		if err := start(s.Target, s.args); err != nil {
 			uerr := unswap(s.Target, s.fresh, s.old)
-			for i := len(s.companions) - 1; i >= 0; i-- {
-				c := s.companions[i]
+			for _, c := range slices.Backward(s.companions) {
+
 				if luerr := unswapOptional(c.target, c.fresh, c.old, c.hadOld); luerr != nil && uerr == nil {
 					uerr = luerr
 				}
@@ -530,7 +531,12 @@ func (s *Staged) Finish() error {
 			return errors.New("the update was not prepared")
 		}
 		cmd := exec.Command("/bin/sh", s.script)
-		if log, err := os.Create(filepath.Join(os.TempDir(), "gvx-desktop-update.log")); err == nil {
+		logDir := s.stage
+		if logDir == "" {
+			logDir = os.TempDir()
+		}
+		if log, err := os.CreateTemp(logDir, "gvx-desktop-update-*.log"); err == nil {
+			_ = log.Chmod(0o600)
 			cmd.Stdout, cmd.Stderr = log, log
 			defer log.Close()
 		}
@@ -758,11 +764,12 @@ const helperWait = 600
 // back if the new one does not; removes the stage, the old bundle with it;
 // and opens the app with open, the new one or the old, with args.
 func helperScript(pid int, app, fresh, stage, open string, args []string) string {
-	launch := shellQuote(open) + ` "$app"`
+	var launch strings.Builder
+	launch.WriteString(shellQuote(open) + ` "$app"`)
 	if len(args) > 0 {
-		launch += " --args"
+		launch.WriteString(" --args")
 		for _, a := range args {
-			launch += " " + shellQuote(a)
+			launch.WriteString(" " + shellQuote(a))
 		}
 	}
 	return `#!/bin/sh
@@ -793,6 +800,6 @@ fi
 if [ -d "$app" ]; then
 	rm -rf "$stage"
 fi
-` + launch + `
+` + launch.String() + `
 `
 }

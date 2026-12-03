@@ -399,8 +399,8 @@ func isAllowedLocalhost(host string) bool {
 	if prefix == "" || len(host) > 253 {
 		return false
 	}
-	labels := strings.Split(prefix, ".")
-	for _, label := range labels {
+	labels := strings.SplitSeq(prefix, ".")
+	for label := range labels {
 		if len(label) == 0 || len(label) > 63 {
 			return false
 		}

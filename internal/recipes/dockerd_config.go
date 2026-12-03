@@ -203,9 +203,7 @@ func DockerConfigChanges(before, after []byte) (changed, needRestart []string, e
 		return nil, nil, err
 	}
 	keys := maps.Clone(b)
-	for k, v := range a {
-		keys[k] = v
-	}
+	maps.Copy(keys, a)
 	for _, k := range slices.Sorted(maps.Keys(keys)) {
 		if reflect.DeepEqual(a[k], b[k]) {
 			continue

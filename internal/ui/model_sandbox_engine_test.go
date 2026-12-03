@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -89,9 +90,7 @@ func (f *fakeSandboxEngine) VolumeOwnership() (map[string]bool, map[string][]str
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	owned := map[string]bool{}
-	for k, v := range f.ownedVols {
-		owned[k] = v
-	}
+	maps.Copy(owned, f.ownedVols)
 	users := map[string][]string{}
 	for k, v := range f.volUsers {
 		users[k] = slices.Clone(v)
@@ -188,9 +187,7 @@ func (f *fakeSandboxEngine) ContainerRuntimes() map[string]engine.ContainerRunti
 		return nil
 	}
 	out := make(map[string]engine.ContainerRuntimeInfo, len(f.containerRuntimes))
-	for k, v := range f.containerRuntimes {
-		out[k] = v
-	}
+	maps.Copy(out, f.containerRuntimes)
 	return out
 }
 

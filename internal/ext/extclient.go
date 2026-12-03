@@ -50,8 +50,8 @@ func newExtClient(endpoint, token string) (*extClient, error) {
 		trRPC   = makeTransport()
 		trSSE   = makeTransport()
 	)
-	if strings.HasPrefix(endpoint, "unix://") {
-		sockPath := strings.TrimPrefix(endpoint, "unix://")
+	if after, ok := strings.CutPrefix(endpoint, "unix://"); ok {
+		sockPath := after
 		if sockPath == "" {
 			return nil, errors.New("empty extension unix socket path")
 		}
@@ -335,6 +335,7 @@ func (c *extClient) streamViewOnce(
 		evType    string
 		evID      string
 		dataLines []string
+		dataBytes int
 		lastRoot  *uiblock.Node
 		seq       uint64
 	)
@@ -362,6 +363,7 @@ func (c *extClient) streamViewOnce(
 		payload := []byte(strings.Join(dataLines, "\n"))
 		evType, evID = "", ""
 		dataLines = dataLines[:0]
+		dataBytes = 0
 
 		switch t {
 		case "tree":
@@ -453,6 +455,10 @@ func (c *extClient) streamViewOnce(
 		case "id":
 			evID = val
 		case "data":
+			dataBytes += len(val) + 1
+			if dataBytes > maxExtRespBytes {
+				return true, fmt.Errorf("SSE event data exceeds %d bytes", maxExtRespBytes)
+			}
 			dataLines = append(dataLines, val)
 		}
 	}

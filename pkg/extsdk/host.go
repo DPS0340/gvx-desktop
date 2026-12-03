@@ -254,7 +254,7 @@ type RestoreRequest struct {
 
 // RestoreResult describes the outcome of POST /v1/sandboxes/{id}/restore.
 type RestoreResult struct {
-	Sandbox SandboxInfo `json:"sandbox,omitempty"`
+	Sandbox SandboxInfo `json:"sandbox"`
 	Exec    *ExecResult `json:"exec,omitempty"`
 }
 
@@ -293,15 +293,15 @@ func NewHost(endpoint, token string) (*Host, error) {
 		return nil, errors.New("extsdk: host endpoint is empty")
 	}
 	tr := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
+		Proxy:               nil, // Host API is strictly local (unix socket or 127.0.0.1); never leak Bearer token via HTTP_PROXY.
 		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		MaxIdleConns:        16,
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	baseURL := ""
-	if strings.HasPrefix(endpoint, "unix://") {
-		sockPath := strings.TrimPrefix(endpoint, "unix://")
+	if after, ok := strings.CutPrefix(endpoint, "unix://"); ok {
+		sockPath := after
 		if sockPath == "" {
 			return nil, errors.New("extsdk: empty unix socket path")
 		}
@@ -333,7 +333,7 @@ func NewHostClient(baseURL, token string) *Host {
 	return h
 }
 
-var jsonRawMessageType = reflect.TypeOf(json.RawMessage(nil))
+var jsonRawMessageType = reflect.TypeFor[json.RawMessage]()
 
 func (h *Host) checkReady() error {
 	if h == nil {
@@ -479,7 +479,7 @@ func parseHex4(b []byte) (uint16, bool) {
 		return 0, false
 	}
 	var v uint16
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		c := b[i]
 		var nib uint16
 		switch {
@@ -1034,8 +1034,10 @@ func (h *Host) streamSSE(ctx context.Context, path string, fn func(HostEvent) er
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
+	const maxSSEEventBytes = 4 * 1024 * 1024
 	var evType, evID string
 	var dataLines []string
+	var dataBytes int
 	flush := func() error {
 		if len(dataLines) == 0 && evType == "" && evID == "" {
 			return nil
@@ -1052,6 +1054,7 @@ func (h *Host) streamSSE(ctx context.Context, path string, fn func(HostEvent) er
 		}
 		evType, evID = "", ""
 		dataLines = dataLines[:0]
+		dataBytes = 0
 		return fn(ev)
 	}
 
@@ -1076,6 +1079,10 @@ func (h *Host) streamSSE(ctx context.Context, path string, fn func(HostEvent) er
 		case "id":
 			evID = val
 		case "data":
+			dataBytes += len(val) + 1
+			if dataBytes > maxSSEEventBytes {
+				return fmt.Errorf("extsdk: SSE event data exceeds %d bytes", maxSSEEventBytes)
+			}
 			dataLines = append(dataLines, val)
 		}
 	}

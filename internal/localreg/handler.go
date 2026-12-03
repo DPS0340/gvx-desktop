@@ -20,15 +20,30 @@ import (
 	"time"
 )
 
+const uploadSessionIdleTTL = 30 * time.Minute
+
 type uploadSession struct {
-	mu     sync.Mutex
-	id     string
-	repo   string
-	path   string
-	file   *os.File
-	hasher hash.Hash
-	size   int64
-	closed bool
+	mu           sync.Mutex
+	id           string
+	repo         string
+	path         string
+	file         *os.File
+	hasher       hash.Hash
+	size         int64
+	lastActivity time.Time
+	closed       bool
+}
+
+func (sess *uploadSession) closeAndRemoveLocked() {
+	if sess.closed {
+		return
+	}
+	sess.closed = true
+	if sess.file != nil {
+		_ = sess.file.Close()
+		sess.file = nil
+	}
+	_ = os.Remove(sess.path)
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -365,7 +380,28 @@ func (s *Server) handleUploadsInit(w http.ResponseWriter, r *http.Request, route
 	s.startChunkedUpload(w, r, route)
 }
 
+func (s *Server) expireIdleUploads(now time.Time) {
+	var expired []*uploadSession
+	s.uploadMu.Lock()
+	for id, sess := range s.uploads {
+		sess.mu.Lock()
+		idle := !sess.closed && !sess.lastActivity.IsZero() && now.Sub(sess.lastActivity) > uploadSessionIdleTTL
+		sess.mu.Unlock()
+		if idle {
+			expired = append(expired, sess)
+			delete(s.uploads, id)
+		}
+	}
+	s.uploadMu.Unlock()
+	for _, sess := range expired {
+		sess.mu.Lock()
+		sess.closeAndRemoveLocked()
+		sess.mu.Unlock()
+	}
+}
+
 func (s *Server) startChunkedUpload(w http.ResponseWriter, r *http.Request, route v2Route) {
+	s.expireIdleUploads(time.Now())
 	if err := os.MkdirAll(s.uploadsDir(), 0o700); err != nil {
 		writeOCIError(w, r, http.StatusInternalServerError, "UNSUPPORTED", err.Error())
 		return
@@ -383,11 +419,12 @@ func (s *Server) startChunkedUpload(w http.ResponseWriter, r *http.Request, rout
 	}
 
 	sess := &uploadSession{
-		id:     id,
-		repo:   route.repo,
-		path:   path,
-		file:   f,
-		hasher: sha256.New(),
+		id:           id,
+		repo:         route.repo,
+		path:         path,
+		file:         f,
+		hasher:       sha256.New(),
+		lastActivity: time.Now(),
 	}
 	s.uploadMu.Lock()
 	s.uploads[id] = sess
@@ -477,9 +514,10 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, route v2Ro
 			return
 		}
 
+		expectedLen := int64(-1)
 		if cr := r.Header.Get("Content-Range"); cr != "" {
 			start, end, ok := parseContentRange(cr)
-			expectedLen := end - start + 1
+			expectedLen = end - start + 1
 			if !ok || start != sess.size || (r.ContentLength >= 0 && r.ContentLength != expectedLen) {
 				curRange := formatUploadRange(sess.size)
 				sess.mu.Unlock()
@@ -493,11 +531,22 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, route v2Ro
 
 		n, err := io.Copy(io.MultiWriter(sess.file, sess.hasher), r.Body)
 		if err != nil {
+			// Abort session so partial writes cannot leave file/hasher desynced.
+			sess.closeAndRemoveLocked()
 			sess.mu.Unlock()
+			s.removeUploadSession(route.uuid)
 			writeOCIError(w, r, http.StatusInternalServerError, "BLOB_UPLOAD_INVALID", err.Error())
 			return
 		}
+		if expectedLen >= 0 && n != expectedLen {
+			sess.closeAndRemoveLocked()
+			sess.mu.Unlock()
+			s.removeUploadSession(route.uuid)
+			writeOCIError(w, r, http.StatusRequestedRangeNotSatisfiable, "BLOB_UPLOAD_INVALID", "chunk length does not match content range")
+			return
+		}
 		sess.size += n
+		sess.lastActivity = time.Now()
 		newRange := formatUploadRange(sess.size)
 		sess.mu.Unlock()
 

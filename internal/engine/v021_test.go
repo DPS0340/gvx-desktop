@@ -258,8 +258,8 @@ func assertImagePushEvent(t *testing.T, eng *Engine, wantID, wantName string) {
 	t.Helper()
 	eng.evt.mu.Lock()
 	defer eng.evt.mu.Unlock()
-	for i := len(eng.evt.ring) - 1; i >= 0; i-- {
-		ev := eng.evt.ring[i]
+	for _, ev := range slices.Backward(eng.evt.ring) {
+
 		if ev.Type == "image" && ev.Action == "push" {
 			if ev.ID != wantID || ev.Attributes["name"] != wantName {
 				t.Errorf("push event = %+v, want ID=%q name=%q", ev, wantID, wantName)

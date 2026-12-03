@@ -328,7 +328,7 @@ func TestLogWriter_RotatesAtMaxSize(t *testing.T) {
 		t.Fatalf("newExtLogWriter: %v", err)
 	}
 	lw.maxSize = 256
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		lw.AddLine(fmt.Sprintf("line-%02d-%s", i, strings.Repeat("x", 32)))
 	}
 	lw.Close()

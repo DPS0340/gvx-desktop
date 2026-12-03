@@ -3,6 +3,7 @@ package ui
 import (
 	"image/color"
 	"math"
+	"slices"
 
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
@@ -215,12 +216,7 @@ func (r *sidebarTabRow) hasCollapsedActiveChild(page string) bool {
 	if r.open == nil || len(r.subKeys) == 0 || ggui.Untrack(r.open.Get) {
 		return false
 	}
-	for _, k := range r.subKeys {
-		if k == page {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.subKeys, page)
 }
 
 func (r *sidebarTabRow) Layout(c ggui.Constraints, env ggui.Env) ggui.Size {

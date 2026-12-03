@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -216,29 +218,17 @@ func TestDetect(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := map[string]string{"HOME": home}
-			for k, v := range c.env {
-				env[k] = v
-			}
+			maps.Copy(env, c.env)
 			got := detect(probe{
 				goos:   c.goos,
 				goarch: "amd64",
 				exe:    c.exe,
 				getenv: func(k string) string { return env[k] },
 				exists: func(p string) bool {
-					for _, e := range c.exists {
-						if e == p {
-							return true
-						}
-					}
-					return false
+					return slices.Contains(c.exists, p)
 				},
 				writable: func(dir string) bool {
-					for _, r := range c.readOnly {
-						if r == dir {
-							return false
-						}
-					}
-					return true
+					return !slices.Contains(c.readOnly, dir)
 				},
 			})
 			if got != c.want {

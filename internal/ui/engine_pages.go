@@ -166,7 +166,7 @@ func engineLogsView(m *Model, logs ggui.Readable[ContainerLogs], caption, empty 
 func runningBadge(n ggui.Readable[int], words func(n int) string) ggui.Widget {
 	return ggui.View(n, func(n int) ggui.Widget {
 		if n == 0 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		text := itoa(n)
 		if n > 99 {

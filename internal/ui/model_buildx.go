@@ -72,7 +72,7 @@ func parseBuildxInspect(out []byte) buildxInspectInfo {
 	var info buildxInspectInfo
 	inNodes := false
 	curIdx := -1
-	for _, raw := range strings.Split(string(out), "\n") {
+	for raw := range strings.SplitSeq(string(out), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
@@ -109,7 +109,7 @@ func parseBuildxInspect(out []byte) buildxInspectInfo {
 				}
 			case "Platforms":
 				if curIdx >= 0 {
-					for _, part := range strings.Split(val, ",") {
+					for part := range strings.SplitSeq(val, ",") {
 						p := strings.TrimSpace(part)
 						if p == "" {
 							continue

@@ -26,8 +26,12 @@ import (
 var extMarkdownOpenURL = platform.OpenURL
 
 func handleExtMarkdownLink(dest string, change bool, onChange func(string)) {
+	handleExtMarkdownLinkWithPerm(dest, true, change, onChange)
+}
+
+func handleExtMarkdownLinkWithPerm(dest string, allowOpenURL, change bool, onChange func(string)) {
 	if (len(dest) >= 8 && strings.EqualFold(dest[:8], "https://")) || (len(dest) >= 7 && strings.EqualFold(dest[:7], "http://")) {
-		if ext.ValidateOpenURL(dest) == nil {
+		if allowOpenURL && ext.ValidateOpenURL(dest) == nil {
 			_ = extMarkdownOpenURL(dest)
 		}
 		return
@@ -62,7 +66,7 @@ func renderUIBlockTree(extID, viewID string, root, target *uiblock.Node, form *b
 		}
 	}()
 	if target == nil {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	if root == nil {
 		root = target
@@ -252,7 +256,7 @@ func (v *extTreeView) nodeWith(n *uiblock.Node, inLine, bare bool) (out ggui.Wid
 		}
 	}()
 	if n == nil {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	if v.menus == nil {
 		v.indexMenus(n)
@@ -281,7 +285,7 @@ func (v *extTreeView) nodeWith(n *uiblock.Node, inLine, bare bool) (out ggui.Wid
 		return v.dagNode(n, bare)
 	case uiblock.KindMenu:
 		if n.Variant == "context" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		out = v.menuNode(n, bare)
 	case uiblock.KindMenuItem:
@@ -426,8 +430,9 @@ func (v *extTreeView) nodeWith(n *uiblock.Node, inLine, bare bool) (out ggui.Wid
 		md := ui.Markdown(uiblock.Printable(n.Text)).Selectable(true)
 		id := n.ID
 		change := n.Change && !n.Disabled
+		allowURL := v.form.canOpenURL()
 		md = md.OnLink(func(dest string) {
-			handleExtMarkdownLink(dest, change, func(val string) {
+			handleExtMarkdownLinkWithPerm(dest, allowURL, change, func(val string) {
 				v.send(id, uiblock.EventChange, val)
 			})
 		})
@@ -456,7 +461,7 @@ func (v *extTreeView) nodeWith(n *uiblock.Node, inLine, bare bool) (out ggui.Wid
 	case uiblock.KindChart:
 		out = extChartNode(n)
 	default:
-		return widget.Box()
+		return ggui.Empty()
 	}
 	if bare {
 		return out
@@ -658,7 +663,7 @@ func (v *extTreeView) chipNode(n *uiblock.Node) ggui.Widget {
 
 func renderExtBadge(b *uiblock.Badge) ggui.Widget {
 	if b == nil {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	iconName := b.Icon
 	content := func(fg color.Color, w ggui.FontWeight) ggui.Widget {
@@ -822,7 +827,7 @@ func (v *extTreeView) buttonNode(n *uiblock.Node, tap func(), bare bool) ggui.Wi
 
 func (v *extTreeView) menuNode(n *uiblock.Node, bare bool) ggui.Widget {
 	if n.Variant == "context" {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	items := v.buildMenuItems(n.Children, "", 0)
 	text := n.Text
@@ -1131,7 +1136,7 @@ func (v *extTreeView) treeNode(n *uiblock.Node, bare bool) ggui.Widget {
 
 func (v *extTreeView) treeItemNode(n *uiblock.Node, depth int, bare bool) ggui.Widget {
 	if n == nil {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	id := n.ID
 	hasKids := len(n.Children) > 0
@@ -1334,10 +1339,7 @@ func (v *extTreeView) container(n *uiblock.Node, bare bool) ggui.Widget {
 		if gap == 0 {
 			gap = 8
 		}
-		cols := n.Columns
-		if cols < 1 {
-			cols = 1
-		}
+		cols := max(n.Columns, 1)
 		if cols > 6 {
 			cols = 6
 		}
@@ -1359,7 +1361,7 @@ func (v *extTreeView) container(n *uiblock.Node, bare bool) ggui.Widget {
 	case uiblock.KindSplit:
 		children := n.Children
 		if len(children) < 2 {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		id := n.ID
 		initial := n.Ratio
@@ -1789,12 +1791,12 @@ func extNodeTexts(n *uiblock.Node) []string {
 
 func extChartNode(n *uiblock.Node) ggui.Widget {
 	if n == nil {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	switch n.Chart {
 	case "", "line", "bar", "sparkline", "donut", "pie":
 	default:
-		return widget.Box()
+		return ggui.Empty()
 	}
 	var config chart.Config
 	var cleanSeries []*uiblock.Series
@@ -1813,7 +1815,7 @@ func extChartNode(n *uiblock.Node) ggui.Widget {
 		points = max(points, len(s.Values))
 	}
 	if len(config) == 0 || points == 0 {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	data := make([]chart.Datum, points)
 	for i := range data {
@@ -2071,14 +2073,14 @@ func (g *extGraphCanvas) hitTestNode(r ggui.Rect, p ggui.Point) string {
 		dy := p.Y - sp.Y
 		return dx*dx+dy*dy <= rad*rad
 	}
-	for i := len(g.nodes) - 1; i >= 0; i-- {
-		nd := g.nodes[i]
+	for _, nd := range slices.Backward(g.nodes) {
+
 		if nd != nil && (nd.ID == g.selectedID || nd.ID == g.state.hoveredID) && hitNode(nd) {
 			return nd.ID
 		}
 	}
-	for i := len(g.nodes) - 1; i >= 0; i-- {
-		nd := g.nodes[i]
+	for _, nd := range slices.Backward(g.nodes) {
+
 		if nd != nil && nd.ID != g.selectedID && nd.ID != g.state.hoveredID && hitNode(nd) {
 			return nd.ID
 		}
@@ -2420,7 +2422,7 @@ func (v *extTreeView) dagNode(n *uiblock.Node, bare bool) ggui.Widget {
 		if note := n.Text; note != "" {
 			return widget.Box(ui.Caption(note).Size(12.5)).Pad(14, 16)
 		}
-		return widget.Box()
+		return ggui.Empty()
 	}
 	id := n.ID
 	ds := v.form.dagState(id, rows)
@@ -2429,7 +2431,7 @@ func (v *extTreeView) dagNode(n *uiblock.Node, bare bool) ggui.Widget {
 	list := widget.Each(ds.entries, func(item widget.EachItem[dagRowEntry]) ggui.Widget {
 		e := item.Initial()
 		if e.row == nil {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		return v.dagRowWidget(n, e.row, e.graph, e.lanes, sel, bare)
 	}).Stretch().ItemExtent(dagRowHeight)

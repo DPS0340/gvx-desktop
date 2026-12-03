@@ -148,10 +148,8 @@ func rungvShell(ctl sandbox.Control, cols, rows uint16, onPausedSweep func(mark 
 
 func sweepSandboxMark(ctx context.Context, ctl sandbox.Control, mark string) error {
 	proc, err := ctl.Exec(ctx, sandbox.ExecOptions{
-		ExecOptions: rungv.ExecOptions{
-			Argv:   term.SweepCommand(mark),
-			Detach: true,
-		},
+		Argv:   term.SweepCommand(mark),
+		Detach: true,
 	})
 	if err != nil {
 		return err

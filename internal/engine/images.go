@@ -194,8 +194,8 @@ func imageMatchesRef(ref, id string, repoTags, repoDigests []string) bool {
 
 	imgHex := strings.TrimPrefix(strings.ToLower(id), "sha256:")
 	lowerRef := strings.ToLower(ref)
-	if strings.HasPrefix(lowerRef, "sha256:") {
-		needle := strings.TrimPrefix(lowerRef, "sha256:")
+	if after, ok := strings.CutPrefix(lowerRef, "sha256:"); ok {
+		needle := after
 		if imgHex != "" && len(needle) >= 3 && isHexString(needle) && strings.HasPrefix(imgHex, needle) {
 			return true
 		}

@@ -197,9 +197,21 @@ func replaceFile(fresh, target string) error {
 	if runtime.GOOS == "windows" {
 		old := target + ".old"
 		os.Remove(old)
-		if err := os.Rename(target, old); err != nil && !errors.Is(err, os.ErrNotExist) {
+		moved := false
+		if err := os.Rename(target, old); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		} else {
+			moved = true
+		}
+		if err := os.Rename(fresh, target); err != nil {
+			if moved {
+				_ = os.Rename(old, target)
+			}
 			return err
 		}
+		return nil
 	}
 	return os.Rename(fresh, target)
 }

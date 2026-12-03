@@ -33,6 +33,11 @@ type Config struct {
 	// Version is reported in MCP Implementation.Version and /healthz (default "dev").
 	Version string
 
+	// Token, when non-empty, requires "Authorization: Bearer <Token>" on all /mcp
+	// requests to block unauthenticated access from guest sandboxes via 10.0.2.2
+	// or other local processes.
+	Token string
+
 	// Backend provides GVX sandbox, snapshot, Docker container, image, and route
 	// operations invoked by MCP tools.
 	Backend Backend

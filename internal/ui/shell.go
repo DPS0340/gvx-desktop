@@ -598,7 +598,7 @@ func pullDialog(m *Model) ggui.Widget {
 		case n < 0:
 			return widget.Row(ui.Spinner().Size(12), ui.Caption(tr("Reading tags…")).Size(12)).Gap(8).Align(widget.AlignCenter)
 		case n == 0:
-			return widget.Box()
+			return ggui.Empty()
 		}
 		chips := make([]ggui.Widget, 0, n)
 		for _, t := range ggui.Peek(m.SearchTags) {

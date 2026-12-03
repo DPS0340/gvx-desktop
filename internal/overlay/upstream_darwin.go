@@ -10,15 +10,11 @@ import (
 
 const scutilDNSTimeout = 2 * time.Second
 
-// hostDNSConfig discovers reachable global and domain-scoped nameservers on
+// hostDNSConfigContext discovers reachable global and domain-scoped nameservers on
 // macOS via `scutil --dns`, merging any entries from /etc/resolv.conf as
 // global fallback. On macOS, /etc/resolv.conf can omit primary resolvers or
 // split-DNS domain blocks when a supplemental VPN resolver (such as Tailscale
 // MagicDNS) is installed.
-func hostDNSConfig() upstreamConfig {
-	return hostDNSConfigContext(context.Background())
-}
-
 func hostDNSConfigContext(ctx context.Context) upstreamConfig {
 	ctx, cancel := context.WithTimeout(ctx, scutilDNSTimeout)
 	defer cancel()

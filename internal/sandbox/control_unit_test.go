@@ -485,7 +485,7 @@ esac
 
 	// Non-TTY exec: streams apart, guest exit code 7, PID > 0.
 	ep, err := ctl.Exec(context.Background(), ExecOptions{
-		ExecOptions: rungv.ExecOptions{Argv: []string{"exit-code-7"}},
+		Argv: []string{"exit-code-7"},
 	})
 	if err != nil {
 		t.Fatalf("Exec exit-code-7: %v", err)
@@ -506,7 +506,7 @@ esac
 
 	// Interactive pipe exec: stdin -> stdout, Close -> EOF.
 	epCat, err := ctl.Exec(context.Background(), ExecOptions{
-		ExecOptions: rungv.ExecOptions{Argv: []string{"echo-stdin"}, Interactive: true},
+		Argv: []string{"echo-stdin"}, Interactive: true,
 	})
 	if err != nil {
 		t.Fatalf("Exec echo-stdin: %v", err)
@@ -526,7 +526,7 @@ esac
 
 	// Exec failing before start -> PID == 0, (-1, *rungv.Error with NOT_FOUND).
 	epFail, err := ctl.Exec(context.Background(), ExecOptions{
-		ExecOptions: rungv.ExecOptions{Argv: []string{"fail-before-start"}},
+		Argv: []string{"fail-before-start"},
 	})
 	if err != nil {
 		t.Fatalf("Exec fail-before-start: %v", err)
@@ -539,7 +539,7 @@ esac
 
 	// Exec failing after start with rungv exec: line -> (-1, *rungv.Error).
 	epMid, err := ctl.Exec(context.Background(), ExecOptions{
-		ExecOptions: rungv.ExecOptions{Argv: []string{"fail-after-start"}},
+		Argv: []string{"fail-after-start"},
 	})
 	if err != nil {
 		t.Fatalf("Exec fail-after-start: %v", err)
@@ -552,7 +552,7 @@ esac
 
 	// Long-running exec: Started closes with PID, Signal works, Close terminates client cleanly.
 	epLong, err := ctl.Exec(context.Background(), ExecOptions{
-		ExecOptions: rungv.ExecOptions{Argv: []string{"sleep-long"}},
+		Argv: []string{"sleep-long"},
 	})
 	if err != nil {
 		t.Fatalf("Exec sleep-long: %v", err)
@@ -586,7 +586,7 @@ esac
 	if err := s.Pause(context.Background(), spec.ID); err != nil {
 		t.Fatalf("second Pause (ALREADY_PAUSED) should succeed: %v", err)
 	}
-	if _, err := ctl.Exec(context.Background(), ExecOptions{ExecOptions: rungv.ExecOptions{Argv: []string{"ok"}}}); !errors.Is(err, ErrPaused) {
+	if _, err := ctl.Exec(context.Background(), ExecOptions{Argv: []string{"ok"}}); !errors.Is(err, ErrPaused) {
 		t.Fatalf("Exec while paused = %v, want ErrPaused", err)
 	}
 

@@ -264,8 +264,8 @@ func mcpServerSettings(m *Model) ggui.Widget {
 				}
 				ep = fmt.Sprintf("http://127.0.0.1:%d/mcp", p)
 			}
-			claudeCmd := mcpserver.ClaudeAddCommand(ep)
-			jsonCfg := mcpserver.ClientConfigJSON(ep)
+			claudeCmd := mcpserver.ClaudeAddCommandWithToken(ep, st.Token)
+			jsonCfg := mcpserver.ClientConfigJSONWithToken(ep, st.Token)
 			rows = append(rows, widget.Wrap(
 				ui.Button(tr("Copy endpoint"), func() { m.Copy(ep, ep) }).Outline().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Copy, 13)),
 				ui.Button(tr("Copy Claude Code command"), func() { m.Copy(claudeCmd, tr("Claude Code command")) }).Outline().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Terminal, 13)),

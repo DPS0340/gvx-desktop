@@ -211,7 +211,7 @@ func containersTable(m *Model) ggui.Widget {
 		return func(r ggui.Readable[containerRow]) ggui.Widget {
 			if ggui.Peek(r).Head {
 				if head == nil {
-					return widget.Box()
+					return ggui.Empty()
 				}
 				return head(r)
 			}
@@ -657,7 +657,7 @@ func containerDetail(m *Model) ggui.Widget {
 	})
 	return entering(id, func(shownID string) ggui.Widget {
 		if shownID == "" {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		type hdrState struct {
 			c    dockerapi.Container
@@ -725,7 +725,7 @@ func containerRuntimeBadgeView(c dockerapi.Container, runtimes map[string]engine
 
 func containerRuntimeBadges(v runtimeBadgeView) ggui.Widget {
 	if !v.microVM && !v.amd64 {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	var badges []ggui.Widget
 	if v.microVM {
@@ -853,7 +853,7 @@ func unsharedWhy(src string, liveMounts bool) string {
 // does not share, or is nothing.
 func unsharedMark(v unsharedView) ggui.Widget {
 	if len(v.binds) == 0 {
-		return widget.Box()
+		return ggui.Empty()
 	}
 	return tip(glyph(lucide.TriangleExclamationPoint, 13).Color(colorAmber), unsharedWhy(v.binds[0].Source, v.live))
 }

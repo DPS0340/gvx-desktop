@@ -589,11 +589,9 @@ func TestForeignArchRemoveAndPushUsePlatform(t *testing.T) {
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			mu.Lock()
-			for _, c := range calls {
-				if match(c) {
-					mu.Unlock()
-					return
-				}
+			if slices.ContainsFunc(calls, match) {
+				mu.Unlock()
+				return
 			}
 			mu.Unlock()
 			p.Frame()

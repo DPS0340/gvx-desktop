@@ -26,6 +26,14 @@ type blockForm struct {
 	drawnDialogs map[string]bool
 	graphs       map[string]*graphViewState
 	dags         map[string]*dagViewState
+	allowOpenURL *bool
+}
+
+func (f *blockForm) canOpenURL() bool {
+	if f == nil || f.allowOpenURL == nil {
+		return true
+	}
+	return *f.allowOpenURL
 }
 
 func newBlockForm() *blockForm {

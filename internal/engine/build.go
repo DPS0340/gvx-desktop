@@ -392,8 +392,11 @@ func extractBuildContextForOS(body io.Reader, dstDir string, maxBytes int64, goo
 			if filepath.IsAbs(link) || strings.HasPrefix(link, "/") || strings.HasPrefix(link, "\\") {
 				return errInvalid("symlink %q -> %q escapes build context", hdr.Name, link)
 			}
+			if err := ensureNoSymlinkParent(cleanRoot, filepath.Dir(target)); err != nil {
+				return errInvalid("symlink %q parent escapes build context", hdr.Name)
+			}
 			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), filepath.FromSlash(link)))
-			if !isPathWithinRoot(cleanRoot, resolved) {
+			if !isPathWithinRoot(cleanRoot, resolved) || !symlinkTargetStaysWithinRoot(cleanRoot, filepath.Dir(target), link) {
 				return errInvalid("symlink %q -> %q escapes build context", hdr.Name, link)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -422,6 +425,12 @@ func extractBuildContextForOS(body io.Reader, dstDir string, maxBytes int64, goo
 			if !isPathWithinRoot(cleanRoot, linkTarget) {
 				return errInvalid("hard link %q -> %q escapes build context", hdr.Name, hdr.Linkname)
 			}
+			if err := ensureNoSymlinkParent(cleanRoot, filepath.Dir(target)); err != nil {
+				return errInvalid("hard link %q parent escapes build context", hdr.Name)
+			}
+			if err := ensureNoSymlinkParent(cleanRoot, filepath.Dir(linkTarget)); err != nil {
+				return errInvalid("hard link %q -> %q escapes build context", hdr.Name, hdr.Linkname)
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
@@ -431,6 +440,13 @@ func extractBuildContextForOS(body io.Reader, dstDir string, maxBytes int64, goo
 				virtualSymlinks[relSlash] = true
 				metaEntries[relSlash] = metaEntries[linkRelSlash]
 				continue
+			}
+			fi, err := os.Lstat(linkTarget)
+			if err != nil {
+				return err
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return errInvalid("hard link %q -> %q targets a symlink", hdr.Name, hdr.Linkname)
 			}
 			if err := os.Link(linkTarget, target); err != nil {
 				return err
@@ -523,7 +539,7 @@ func ensureNoSymlinkParent(root, dir string) error {
 		return nil
 	}
 	cur := root
-	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+	for seg := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		if seg == "" || seg == "." {
 			continue
 		}
@@ -540,6 +556,57 @@ func ensureNoSymlinkParent(root, dir string) error {
 		}
 	}
 	return nil
+}
+
+// symlinkTargetStaysWithinRoot resolves link relative to baseDir while
+// following any already-extracted symlinks inside root, rejecting chained
+// symlinks or loops that would resolve outside root.
+func symlinkTargetStaysWithinRoot(root, baseDir, link string) bool {
+	const maxSymlinkHops = 40
+	cleanRoot := filepath.Clean(root)
+	cur := filepath.Clean(baseDir)
+	if !isPathWithinRoot(cleanRoot, cur) {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(link), "/")
+	hops := 0
+	for len(parts) > 0 {
+		seg := parts[0]
+		parts = parts[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if cur == cleanRoot {
+				return false
+			}
+			cur = filepath.Dir(cur)
+			if !isPathWithinRoot(cleanRoot, cur) {
+				return false
+			}
+			continue
+		}
+		next := filepath.Join(cur, seg)
+		if !isPathWithinRoot(cleanRoot, next) {
+			return false
+		}
+		fi, err := os.Lstat(next)
+		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return false
+			}
+			target, err := os.Readlink(next)
+			if err != nil || target == "" || filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\") {
+				return false
+			}
+			targetParts := strings.Split(filepath.ToSlash(target), "/")
+			parts = append(targetParts, parts...)
+			continue
+		}
+		cur = next
+	}
+	return isPathWithinRoot(cleanRoot, cur)
 }
 
 // buildStreamWriter formats legacy Docker POST /build JSON progress frames and
@@ -669,9 +736,9 @@ func (l *buildLineBuffer) recordAndEmitLocked(line string) {
 func (l *buildLineBuffer) lastError() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for i := len(l.tail) - 1; i >= 0; i-- {
-		if strings.HasPrefix(l.tail[i], "error:") || strings.HasPrefix(l.tail[i], "ERROR:") {
-			return l.tail[i]
+	for _, v := range slices.Backward(l.tail) {
+		if strings.HasPrefix(v, "error:") || strings.HasPrefix(v, "ERROR:") {
+			return v
 		}
 	}
 	if len(l.tail) > 0 {

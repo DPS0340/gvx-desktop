@@ -164,7 +164,7 @@ type ExtensionInfo struct {
 	Bundled        bool                      `json:"bundled,omitempty"`
 	State          ExtensionState            `json:"state"`
 	Error          string                    `json:"error,omitempty"`
-	Badge          BadgeInfo                 `json:"badge,omitempty"`
+	Badge          BadgeInfo                 `json:"badge"`
 	Source         SourceSpec                `json:"source"`
 	RuntimeType    string                    `json:"runtime_type"`
 	Unsandboxed    bool                      `json:"unsandboxed,omitempty"`

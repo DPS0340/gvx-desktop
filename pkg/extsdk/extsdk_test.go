@@ -358,8 +358,7 @@ func TestAppSSECoalescingPatchTreeAndDisconnect(t *testing.T) {
 		},
 	})
 
-	runCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	runCtx := t.Context()
 	runErr := make(chan error, 1)
 	go func() {
 		runErr <- app.RunWithConfig(runCtx, Config{
@@ -520,8 +519,7 @@ func TestAppEventsGesturePropagationFormValuesAndErrors(t *testing.T) {
 		},
 	})
 
-	runCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	runCtx := t.Context()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("Listen: %v", err)

@@ -419,7 +419,7 @@ func parseHex4(b []byte) (uint16, bool) {
 		return 0, false
 	}
 	var v uint16
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		c := b[i]
 		var nib uint16
 		switch {

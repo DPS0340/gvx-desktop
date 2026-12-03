@@ -186,12 +186,33 @@ func SourceHead(ctx context.Context, src Source, installed string) (Head, error)
 	return lsRemoteHead(ctx, src.CloneURL(), branch, installed)
 }
 
+func validateGitArg(name, val string) error {
+	if val == "" {
+		return fmt.Errorf("git %s is empty", name)
+	}
+	if strings.HasPrefix(val, "-") {
+		return fmt.Errorf("git %s %q must not start with '-'", name, val)
+	}
+	for _, r := range val {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("git %s contains control characters", name)
+		}
+	}
+	return nil
+}
+
 func lsRemoteHead(ctx context.Context, repo, branch, installed string) (Head, error) {
+	if err := validateGitArg("repository", repo); err != nil {
+		return Head{}, err
+	}
+	if err := validateGitArg("branch", branch); err != nil {
+		return Head{}, err
+	}
 	git, err := FindTool("git")
 	if err != nil {
 		return Head{}, fmt.Errorf("%w: %w", ErrNoToolchain, err)
 	}
-	cmd := ToolCommand(ctx, git, "ls-remote", repo, "refs/heads/"+branch, "refs/tags/"+branch, branch)
+	cmd := ToolCommand(ctx, git, "ls-remote", "--", repo, "refs/heads/"+branch, "refs/tags/"+branch, branch)
 	out, err := cmd.Output()
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && len(exit.Stderr) > 0 {
@@ -312,11 +333,26 @@ var shellAnswers = struct {
 	path map[string]string
 }{at: map[string]time.Time{}, path: map[string]string{}}
 
+func isSafeCommandName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "-") {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // askShell asks the user's login shell where a command is, which knows
 // the PATH their profile sets up; "" when it does not know either.
 func askShell(name string) string {
 	shell := os.Getenv("SHELL")
-	if runtime.GOOS == "windows" || shell == "" || strings.ContainsAny(name, " \t'\"$`;&|") {
+	if runtime.GOOS == "windows" || shell == "" || !isSafeCommandName(name) {
 		return ""
 	}
 	shellAnswers.Lock()
@@ -326,7 +362,7 @@ func askShell(name string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, shell, "-lc", "command -v "+name).Output()
+	out, err := exec.CommandContext(ctx, shell, "-lc", `command -v -- "$1"`, "--", name).Output()
 	p := strings.TrimSpace(lastLine(string(out)))
 	if err != nil || !filepath.IsAbs(p) {
 		p = ""
@@ -392,6 +428,12 @@ func BuildFromSource(ctx context.Context, src Source, dir, target string, phase 
 
 	phase(PhaseFetch)
 	head := "FETCH_HEAD"
+	if err := validateGitArg("repository", cloneURL); err != nil {
+		return "", err
+	}
+	if err := validateGitArg("branch", branch); err != nil {
+		return "", err
+	}
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		// Not a clone, or a broken one: start over. The whole history comes
 		// along, since Go names the build after the tags it finds in it.
@@ -401,22 +443,22 @@ func BuildFromSource(ctx context.Context, src Source, dir, target string, phase 
 		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 			return "", err
 		}
-		if err := run(filepath.Dir(dir), nil, git, "clone", "--progress", "--branch", branch, cloneURL, dir); err != nil {
+		if err := run(filepath.Dir(dir), nil, git, "clone", "--progress", "--branch", branch, "--", cloneURL, dir); err != nil {
 			return "", err
 		}
 		head = "HEAD"
 	} else {
 		cur, rerr := ToolCommand(ctx, git, "-C", dir, "remote", "get-url", "origin").Output()
 		if rerr != nil {
-			if err := run(dir, nil, git, "remote", "add", "origin", cloneURL); err != nil {
+			if err := run(dir, nil, git, "remote", "add", "origin", "--", cloneURL); err != nil {
 				return "", err
 			}
 		} else if strings.TrimSpace(string(cur)) != cloneURL {
-			if err := run(dir, nil, git, "remote", "set-url", "origin", cloneURL); err != nil {
+			if err := run(dir, nil, git, "remote", "set-url", "origin", "--", cloneURL); err != nil {
 				return "", err
 			}
 		}
-		if err := run(dir, nil, git, "fetch", "--progress", "--force", "--tags", "origin", branch); err != nil {
+		if err := run(dir, nil, git, "fetch", "--progress", "--force", "--tags", "origin", "--", branch); err != nil {
 			return "", err
 		}
 	}

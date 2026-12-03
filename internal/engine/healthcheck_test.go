@@ -93,8 +93,7 @@ func TestHealthcheckLifecycleTransitionsAndEvents(t *testing.T) {
 	te := reopenTestEngine(t, t.TempDir(), fake)
 
 	// Subscribe to health_status events via HTTP /events before starting.
-	evCtx, evCancel := context.WithCancel(context.Background())
-	defer evCancel()
+	evCtx := t.Context()
 	evReq, _ := http.NewRequestWithContext(evCtx, http.MethodGet, te.srv.URL+`/v1.52/events?filters={"event":{"health_status":true}}`, nil)
 	evResp, err := te.srv.Client().Do(evReq)
 	if err != nil {

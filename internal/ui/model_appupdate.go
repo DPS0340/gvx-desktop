@@ -310,14 +310,26 @@ func (m *Model) startAppUpdates() {
 	if m.Offline {
 		return
 	}
+	stop := make(chan struct{})
+	ggui.OnCleanup(func() { close(stop) })
 	go cleanupAppUpdate(ggui.Peek(m.AppUpdate).Install)
 	go func() {
-		time.Sleep(appCheckDelay)
+		delay := time.NewTimer(appCheckDelay)
+		select {
+		case <-stop:
+			delay.Stop()
+			return
+		case <-delay.C:
+		}
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
 		for {
 			m.post(m.checkAppUpdateDaily)
-			<-t.C
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+			}
 		}
 	}()
 }

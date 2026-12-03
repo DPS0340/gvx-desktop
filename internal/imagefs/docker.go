@@ -102,7 +102,7 @@ func OpenDocker(ctx context.Context, host, imageID string, progress func(entries
 			if name == "" || name == "." {
 				continue
 			}
-			full := "/" + path.Clean(name)
+			full := CleanPath(name)
 			if full == "/" {
 				continue
 			}

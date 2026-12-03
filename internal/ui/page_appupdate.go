@@ -19,7 +19,7 @@ func appUpdateAlert(m *Model) ggui.Widget {
 	s := ggui.Combine(m.AppUpdate, m.Settings, func(u AppUpdate, set storeSettings) state { return state{u, u.Offered(set)} })
 	return ggui.View(s, func(s state) ggui.Widget {
 		if !s.shown {
-			return widget.Box()
+			return ggui.Empty()
 		}
 		u := s.u
 		acts := []ggui.Widget{appUpdateButton(m, u, ui.ButtonDefault)}

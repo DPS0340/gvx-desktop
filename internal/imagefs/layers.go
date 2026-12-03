@@ -86,7 +86,7 @@ func ResolveGVXLayers(cacheDir, imageID string) ([]string, error) {
 	if len(rec.Manifests) == 0 {
 		return nil, errors.New("cached image has no manifest")
 	}
-	if strings.TrimSpace(rec.Format) == "" || strings.ContainsAny(rec.Format, `/\`) {
+	if !validLayerFormat(strings.TrimSpace(rec.Format)) {
 		return nil, fmt.Errorf("cached image has invalid layer format %q", rec.Format)
 	}
 	var man ociManifest
@@ -96,7 +96,7 @@ func ResolveGVXLayers(cacheDir, imageID string) ([]string, error) {
 	paths := make([]string, 0, len(man.Layers))
 	for _, ml := range man.Layers {
 		hexStr := strings.TrimPrefix(strings.TrimSpace(ml.Digest), "sha256:")
-		if hexStr == "" || strings.ContainsAny(hexStr, `/\`) {
+		if !validLayerHex(hexStr) {
 			return nil, fmt.Errorf("invalid layer digest %q", ml.Digest)
 		}
 		p := filepath.Join(absCache, hexStr+"."+rec.Format+".erofs")

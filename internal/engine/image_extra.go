@@ -58,8 +58,8 @@ func (e *Engine) imageHistory(w http.ResponseWriter, r *http.Request) {
 
 	if len(entries) > 0 {
 		out := make([]imageHistoryItem, 0, len(entries))
-		for i := len(entries) - 1; i >= 0; i-- {
-			h := entries[i]
+		for i, h := range slices.Backward(entries) {
+
 			var created int64
 			if !h.Created.IsZero() {
 				created = h.Created.UTC().Unix()

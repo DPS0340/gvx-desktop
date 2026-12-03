@@ -362,11 +362,9 @@ func (a *App) RunWithConfig(ctx context.Context, cfg Config) error {
 
 	var wg sync.WaitGroup
 	if cfg.HostAPI != "" && hasEventHandlers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			a.runEventLoop(sigCtx, hostClient)
-		}()
+		})
 	}
 
 	srvErrCh := make(chan error, 1)
@@ -1060,8 +1058,8 @@ func wrapEventHandler(fn any) (func(*Context, HostEvent), error) {
 }
 
 func listenEndpoint(addr string) (net.Listener, func(), error) {
-	if strings.HasPrefix(addr, "unix://") {
-		sockPath := strings.TrimPrefix(addr, "unix://")
+	if after, ok := strings.CutPrefix(addr, "unix://"); ok {
+		sockPath := after
 		if sockPath == "" {
 			return nil, nil, errors.New("extsdk: empty unix listen socket path")
 		}

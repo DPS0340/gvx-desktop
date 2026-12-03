@@ -300,11 +300,7 @@ func applyUpdateToSpec(spec *Spec, u rungv.Update) {
 		spec.IsolateLAN = *u.IsolateLAN
 	}
 	if u.PidsLimit != nil {
-		if *u.PidsLimit < 0 {
-			spec.PidsLimit = 0
-		} else {
-			spec.PidsLimit = *u.PidsLimit
-		}
+		spec.PidsLimit = max(*u.PidsLimit, 0)
 	}
 	if u.NetTXBPS != nil {
 		spec.NetTXBPS = *u.NetTXBPS

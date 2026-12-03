@@ -221,7 +221,7 @@ func TestParseManifestBounds(t *testing.T) {
 	// >8 views
 	var vb strings.Builder
 	vb.WriteString("schema_version=1\nid=\"ext\"\nversion=\"1.0.0\"\npublisher=\"pub\"\nname=\"Ext\"\n")
-	for i := 0; i < MaxViews+1; i++ {
+	for i := range MaxViews + 1 {
 		fmt.Fprintf(&vb, "[[contributes.view]]\nid=\"v%d\"\ntitle=\"View %d\"\n", i, i)
 	}
 	if _, err := ParseManifest([]byte(vb.String())); err == nil {
@@ -231,7 +231,7 @@ func TestParseManifestBounds(t *testing.T) {
 	// >32 commands
 	var cb strings.Builder
 	cb.WriteString("schema_version=1\nid=\"ext\"\nversion=\"1.0.0\"\npublisher=\"pub\"\nname=\"Ext\"\n")
-	for i := 0; i < MaxCommands+1; i++ {
+	for i := range MaxCommands + 1 {
 		fmt.Fprintf(&cb, "[[contributes.command]]\nid=\"c%d\"\ntitle=\"Cmd %d\"\n", i, i)
 	}
 	if _, err := ParseManifest([]byte(cb.String())); err == nil {
@@ -241,7 +241,7 @@ func TestParseManifestBounds(t *testing.T) {
 	// >16 tools
 	var tb strings.Builder
 	tb.WriteString("schema_version=1\nid=\"ext\"\nversion=\"1.0.0\"\npublisher=\"pub\"\nname=\"Ext\"\n")
-	for i := 0; i < MaxTools+1; i++ {
+	for i := range MaxTools + 1 {
 		fmt.Fprintf(&tb, "[[contributes.tool]]\nid=\"t_%d\"\ndescription=\"Tool %d\"\n", i, i)
 	}
 	if _, err := ParseManifest([]byte(tb.String())); err == nil {
@@ -251,7 +251,7 @@ func TestParseManifestBounds(t *testing.T) {
 	// >32 settings
 	var sb strings.Builder
 	sb.WriteString("schema_version=1\nid=\"ext\"\nversion=\"1.0.0\"\npublisher=\"pub\"\nname=\"Ext\"\n[contributes.settings]\n")
-	for i := 0; i < MaxSettings+1; i++ {
+	for i := range MaxSettings + 1 {
 		fmt.Fprintf(&sb, "s_%d = { type = \"string\" }\n", i)
 	}
 	if _, err := ParseManifest([]byte(sb.String())); err == nil {

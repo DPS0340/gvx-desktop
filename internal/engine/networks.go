@@ -403,10 +403,18 @@ func (e *Engine) connectNetwork(ref, containerID string, aliases []string, ipv4 
 		sub, _ := netip.ParsePrefix(n.Subnet)
 		ep.Gateway, ep.IPAddress, ep.IPPrefixLen = n.Gateway, a.String(), sub.Bits()
 	}
+	prevAliases, hadPrev := n.Containers[containerID]
 	n.Containers[containerID] = slices.Clone(aliases)
 	netID, netName, netDriver := n.ID, n.Name, n.Driver
 	if !n.Builtin {
 		err = e.saveNetworksLocked()
+		if err != nil {
+			if hadPrev {
+				n.Containers[containerID] = prevAliases
+			} else {
+				delete(n.Containers, containerID)
+			}
+		}
 	}
 	e.net.mu.Unlock()
 	if err != nil {

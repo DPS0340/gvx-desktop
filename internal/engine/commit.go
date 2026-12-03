@@ -144,7 +144,7 @@ func applyChanges(cfg *ContainerConfig, changes []string) error {
 				if cfg.ExposedPorts == nil {
 					cfg.ExposedPorts = map[string]struct{}{}
 				}
-				for _, p := range strings.Fields(rest) {
+				for p := range strings.FieldsSeq(rest) {
 					if !strings.Contains(p, "/") {
 						p += "/tcp"
 					}

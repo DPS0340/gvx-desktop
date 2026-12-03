@@ -121,8 +121,12 @@ func (img *erofsImage) readAt(off, n uint64) ([]byte, error) {
 		return nil, fmt.Errorf("erofs: out of range [%d, %d) in %d-byte image", off, end, img.fileSize)
 	}
 	buf := make([]byte, n)
-	if _, err := img.file.ReadAt(buf, int64(off)); err != nil && !errors.Is(err, io.EOF) {
+	readN, err := img.file.ReadAt(buf, int64(off))
+	if err != nil && !(errors.Is(err, io.EOF) && readN == len(buf)) {
 		return nil, err
+	}
+	if readN != len(buf) {
+		return nil, io.ErrUnexpectedEOF
 	}
 	return buf, nil
 }
@@ -215,7 +219,10 @@ func (img *erofsImage) inode(nid uint64) (erofsInode, error) {
 	ino.xattrOff = off + inoSize
 	ino.xattrIsize = erofsXattrIbodySize(xattrCount)
 	inoEnd := ino.xattrOff + uint64(ino.xattrIsize)
-	ino.blocks = (ino.size + img.blockSize - 1) / img.blockSize
+	ino.blocks = ino.size / img.blockSize
+	if ino.size%img.blockSize != 0 {
+		ino.blocks++
+	}
 	if t := ino.mode & posixIFMT; t == posixIFCHR || t == 0o060000 || t == 0o010000 || t == 0o140000 {
 		ino.rdev = rawBlk
 	}

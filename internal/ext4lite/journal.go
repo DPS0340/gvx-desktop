@@ -7,6 +7,8 @@ package ext4lite
 // block a later (or the same) transaction revoked. The reader keeps those
 // images in memory instead of writing them.
 
+import "slices"
+
 const (
 	jbd2Magic           = 0xC03B3998
 	jbd2BlockDescriptor = 1
@@ -145,13 +147,13 @@ func (v *Volume) replay(sb []byte) error {
 	}
 	// A transaction can resize the volume; the superblock image of the last
 	// transaction that holds one tells the final size.
-	for i := len(txns) - 1; i >= 0; i-- {
+	for _, txn := range slices.Backward(txns) {
 		found := false
-		for _, tag := range txns[i].tags {
+		for _, tag := range txn.tags {
 			if tag.blk != 0 {
 				continue
 			}
-			if rt, ok := revoked[0]; ok && rt >= txns[i].tid {
+			if rt, ok := revoked[0]; ok && rt >= txn.tid {
 				continue
 			}
 			d, err := read(tag.pos)

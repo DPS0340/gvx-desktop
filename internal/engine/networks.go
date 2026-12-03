@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -588,16 +589,29 @@ func (e *Engine) networkList(w http.ResponseWriter, r *http.Request) {
 		return nets[i].Name < nets[j].Name
 	})
 
+	var nameRes []*regexp.Regexp
+	for _, pat := range f["name"] {
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			writeError(w, r, errInvalid("invalid name filter %q: %v", pat, err))
+			return
+		}
+		nameRes = append(nameRes, re)
+	}
+
 	ctrs := e.containerMap()
 	out := make([]dockerNetwork, 0, len(nets))
 	for _, n := range nets {
-		if !f.matchAny("name", func(s string) bool { return strings.Contains(n.Name, s) }) {
+		if len(nameRes) > 0 && !slices.ContainsFunc(nameRes, func(re *regexp.Regexp) bool { return re.MatchString(n.Name) }) {
 			continue
 		}
 		if !f.matchAny("id", func(s string) bool { return strings.HasPrefix(n.ID, s) }) {
 			continue
 		}
 		if !f.matchAny("driver", func(s string) bool { return n.Driver == s }) {
+			continue
+		}
+		if !f.matchAny("scope", func(s string) bool { return s == "local" }) {
 			continue
 		}
 		if !f.matchAny("type", func(s string) bool {

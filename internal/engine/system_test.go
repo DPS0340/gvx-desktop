@@ -28,7 +28,7 @@ func TestPingHeadersAndHEAD(t *testing.T) {
 	for k, want := range map[string]string{
 		"Api-Version":         APIVersion,
 		"Ostype":              "linux",
-		"Docker-Experimental": "false",
+		"Docker-Experimental": "true",
 		"Builder-Version":     "1",
 		"Swarm":               "inactive",
 		"Cache-Control":       "no-cache, no-store, must-revalidate",

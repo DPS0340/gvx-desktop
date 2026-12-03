@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -166,7 +167,7 @@ func (s *scopedDockerProxy) Listen() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		endpoint = "http://" + ln.Addr().String()
+		endpoint = "tcp://" + ln.Addr().String()
 	}
 
 	var handler http.Handler = s
@@ -353,9 +354,14 @@ func (s *scopedDockerProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.dispatchBackend(w, r)
 			return
-		} else if status, msg := s.verifyContainerOwnership(r.Context(), cid); status != 0 {
-			writeDockerJSONError(w, status, msg)
-			return
+		} else {
+			checkCtx, cancelCheck := s.ownershipCheckContext(r, stripped)
+			status, msg := s.verifyContainerOwnership(checkCtx, cid)
+			cancelCheck()
+			if status != 0 {
+				writeDockerJSONError(w, status, msg)
+				return
+			}
 		}
 
 	case strings.HasPrefix(stripped, "/exec/"):
@@ -365,7 +371,10 @@ func (s *scopedDockerProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeDockerJSONError(w, http.StatusBadRequest, "invalid exec identifier")
 			return
 		}
-		if status, msg := s.verifyExecOwnership(r.Context(), execID); status != 0 {
+		checkCtx, cancelCheck := s.ownershipCheckContext(r, stripped)
+		status, msg := s.verifyExecOwnership(checkCtx, execID)
+		cancelCheck()
+		if status != 0 {
 			writeDockerJSONError(w, status, msg)
 			return
 		}
@@ -610,6 +619,21 @@ func (w *dockerMemResponseWriter) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
+// ownershipCheckContext returns a context for internal ownership-verification
+// requests. For upgraded or legacy hijack endpoints (attach, exec/start), a
+// client that half-closes its write side (CloseWrite) causes Go's http.Server
+// to cancel r.Context() even while the client awaits stream output, so we
+// detach cancellation from r.Context() with a bounded timeout.
+func (s *scopedDockerProxy) ownershipCheckContext(r *http.Request, stripped string) (context.Context, context.CancelFunc) {
+	isHijack := strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "tcp") ||
+		strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") ||
+		(r.Method == http.MethodPost && (strings.HasSuffix(stripped, "/attach") || strings.HasSuffix(stripped, "/start")))
+	if isHijack {
+		return context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	}
+	return r.Context(), func() {}
+}
+
 func (s *scopedDockerProxy) backendDispatch(r *http.Request) (int, http.Header, []byte) {
 	if s.engineHandler != nil {
 		if h := s.engineHandler(); h != nil {
@@ -617,6 +641,9 @@ func (s *scopedDockerProxy) backendDispatch(r *http.Request) (int, http.Header, 
 			h.ServeHTTP(rec, r)
 			status := rec.status
 			if status == 0 {
+				if r.Context().Err() != nil {
+					return http.StatusBadGateway, rec.header, nil
+				}
 				status = http.StatusOK
 			}
 			return status, rec.header, rec.body.Bytes()
@@ -629,6 +656,9 @@ func (s *scopedDockerProxy) backendDispatch(r *http.Request) (int, http.Header, 
 	s.dp.ServeHTTP(rec, r)
 	status := rec.status
 	if status == 0 {
+		if r.Context().Err() != nil {
+			return http.StatusBadGateway, rec.header, nil
+		}
 		status = http.StatusOK
 	}
 	return status, rec.header, rec.body.Bytes()
@@ -767,8 +797,26 @@ func parseDockerFiltersJSON(raw string) (map[string][]string, error) {
 }
 
 func writeBackendRawResponse(w http.ResponseWriter, status int, hdr http.Header, body []byte) {
+	drop := map[string]bool{
+		"connection":          true,
+		"keep-alive":          true,
+		"proxy-authenticate":  true,
+		"proxy-authorization": true,
+		"te":                  true,
+		"trailer":             true,
+		"transfer-encoding":   true,
+		"upgrade":             true,
+		"content-length":      true,
+	}
+	for _, connVal := range hdr.Values("Connection") {
+		for tok := range strings.SplitSeq(connVal, ",") {
+			if t := strings.ToLower(strings.TrimSpace(tok)); t != "" {
+				drop[t] = true
+			}
+		}
+	}
 	for k, vals := range hdr {
-		if strings.EqualFold(k, "Content-Length") {
+		if drop[strings.ToLower(k)] {
 			continue
 		}
 		for _, v := range vals {
@@ -776,7 +824,9 @@ func writeBackendRawResponse(w http.ResponseWriter, status int, hdr http.Header,
 		}
 	}
 	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	if len(body) > 0 && status != http.StatusNoContent && status != http.StatusNotModified {
+		_, _ = w.Write(body)
+	}
 }
 
 func (s *scopedDockerProxy) serveCreateAndRecordContainer(w http.ResponseWriter, r *http.Request) {
@@ -1099,6 +1149,16 @@ func (s *scopedDockerProxy) serveFilteredContainerList(w http.ResponseWriter, r 
 
 	req2 := r.Clone(r.Context())
 	req2.Body = http.NoBody
+	var limitN int
+	q2 := req2.URL.Query()
+	if rawLimit := strings.TrimSpace(q2.Get("limit")); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+			limitN = n
+			q2.Del("limit")
+			req2.URL.RawQuery = q2.Encode()
+			req2.RequestURI = ""
+		}
+	}
 	status, hdr, body := s.backendDispatch(req2)
 	if status == http.StatusServiceUnavailable && len(body) == 0 {
 		writeDockerJSONError(w, http.StatusServiceUnavailable, dockerproxy.ErrNotRunningMessage)
@@ -1123,6 +1183,9 @@ func (s *scopedDockerProxy) serveFilteredContainerList(w http.ResponseWriter, r 
 		if json.Unmarshal(item, &meta) == nil && meta.Labels["io.gvx.extension"] == s.extID {
 			s.markOwnedContainer(meta.ID)
 			filtered = append(filtered, item)
+			if limitN > 0 && len(filtered) >= limitN {
+				break
+			}
 		}
 	}
 	out, err := json.Marshal(filtered)
@@ -1737,11 +1800,15 @@ func (s *scopedDockerProxy) serveScopedImageCreate(w http.ResponseWriter, r *htt
 			return
 		}
 		if status >= 200 && status < 300 {
-			var resp struct {
-				ID     string `json:"Id"`
-				Status string `json:"status"`
-			}
-			if json.Unmarshal(body, &resp) == nil {
+			dec := json.NewDecoder(bytes.NewReader(body))
+			for {
+				var resp struct {
+					ID     string `json:"Id"`
+					Status string `json:"status"`
+				}
+				if err := dec.Decode(&resp); err != nil {
+					break
+				}
 				if resp.ID != "" {
 					s.markOwnedImage(resp.ID)
 				}
@@ -2522,11 +2589,14 @@ func cloneRequestWithBody(r *http.Request, body []byte) *http.Request {
 	if len(body) == 0 {
 		r2.Body = http.NoBody
 		r2.ContentLength = 0
+		r2.Header.Del("Content-Length")
 	} else {
 		r2.Body = io.NopCloser(bytes.NewReader(body))
 		r2.ContentLength = int64(len(body))
+		r2.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	}
 	r2.TransferEncoding = nil
+	r2.Header.Del("Transfer-Encoding")
 	r2.Trailer = nil
 	return r2
 }
@@ -3049,7 +3119,29 @@ func canonicalSimpleFold(s string) string {
 	return b.String()
 }
 
+// dockerCaseSensitiveMapFields names Docker API JSON keys whose values are
+// arbitrary case-sensitive map[string]... payloads rather than Go structs
+// matched case-insensitively by encoding/json.
+var dockerCaseSensitiveMapFields = map[string]bool{
+	"labels":          true,
+	"volumes":         true,
+	"exposedports":    true,
+	"portbindings":    true,
+	"endpointsconfig": true,
+	"sysctls":         true,
+	"storageopt":      true,
+	"tmpfs":           true,
+	"driveropts":      true,
+	"options":         true,
+	"config":          true,
+	"annotations":     true,
+}
+
 func decodeJSONValueStrict(dec *json.Decoder) (any, error) {
+	return decodeJSONValueStrictMode(dec, false)
+}
+
+func decodeJSONValueStrictMode(dec *json.Decoder, caseSensitiveMap bool) (any, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, err
@@ -3062,6 +3154,7 @@ func decodeJSONValueStrict(dec *json.Decoder) (any, error) {
 	case '{':
 		obj := make(map[string]any)
 		seenFold := make(map[string]string)
+		seenExact := make(map[string]bool)
 		for dec.More() {
 			keyTok, err := dec.Token()
 			if err != nil {
@@ -3074,12 +3167,23 @@ func decodeJSONValueStrict(dec *json.Decoder) (any, error) {
 			if !utf8.ValidString(key) {
 				return nil, errors.New("JSON object key must be valid UTF-8")
 			}
-			fold := canonicalSimpleFold(key)
-			if prev, dup := seenFold[fold]; dup {
-				return nil, fmt.Errorf("duplicate or case-colliding JSON key %q (collides with %q)", key, prev)
+			if caseSensitiveMap {
+				if seenExact[key] {
+					return nil, fmt.Errorf("duplicate JSON key %q", key)
+				}
+				seenExact[key] = true
+			} else {
+				fold := canonicalSimpleFold(key)
+				if prev, dup := seenFold[fold]; dup {
+					return nil, fmt.Errorf("duplicate or case-colliding JSON key %q (collides with %q)", key, prev)
+				}
+				seenFold[fold] = key
 			}
-			seenFold[fold] = key
-			val, err := decodeJSONValueStrict(dec)
+			childCaseSensitive := false
+			if !caseSensitiveMap {
+				childCaseSensitive = dockerCaseSensitiveMapFields[strings.ToLower(canonicalSimpleFold(key))]
+			}
+			val, err := decodeJSONValueStrictMode(dec, childCaseSensitive)
 			if err != nil {
 				return nil, err
 			}
@@ -3096,7 +3200,7 @@ func decodeJSONValueStrict(dec *json.Decoder) (any, error) {
 	case '[':
 		var arr []any
 		for dec.More() {
-			val, err := decodeJSONValueStrict(dec)
+			val, err := decodeJSONValueStrictMode(dec, false)
 			if err != nil {
 				return nil, err
 			}
@@ -3204,10 +3308,12 @@ func validateDangerousHostConfig(hc map[string]any) (int, error) {
 			if !ok {
 				return http.StatusBadRequest, fmt.Errorf("HostConfig.%s must be a string", nsField)
 			}
-			if strings.TrimSpace(mode) != "" {
+			trimmedMode := strings.TrimSpace(mode)
+			allowedPrivate := (nsField == "IpcMode" || nsField == "CgroupnsMode") && strings.EqualFold(trimmedMode, "private")
+			if trimmedMode != "" && !allowedPrivate {
 				return http.StatusForbidden, fmt.Errorf("HostConfig.%s %q is not allowed for extensions", nsField, mode)
 			}
-			hc[nsField] = mode
+			hc[nsField] = trimmedMode
 		}
 	}
 

@@ -1,0 +1,195 @@
+package ext
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ironpark/gvx-desktop/internal/dockerproxy"
+)
+
+func TestScopedDockerProxyProtocolRegressions(t *testing.T) {
+	// 1. Half-closed (CloseWrite) hijack on /exec/{id}/start must still pass
+	// ownership check instead of failing with 403 due to r.Context() cancel.
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/exec/exec1/json"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ID":"exec1","ContainerID":"owned-ctr"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/owned-ctr/json"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"owned-ctr","Config":{"Labels":{"io.gvx.extension":"acme-demo"}}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/exec/exec1/start"):
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "no hijack", 500)
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = conn.Write([]byte("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\nhi-from-exec\n"))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.52/containers/json":
+			// Return host container first (newest) and extension container second.
+			// Proxy must strip limit=1 before calling backend, then apply limit=1 after filtering.
+			if r.URL.Query().Get("limit") != "" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`[{"Id":"host-newest","Labels":{}}]`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[
+				{"Id":"host-newest","Labels":{}},
+				{"Id":"ext-ctr-1","Labels":{"io.gvx.extension":"acme-demo"}},
+				{"Id":"ext-ctr-2","Labels":{"io.gvx.extension":"acme-demo"}}
+			]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.52/images/create" && r.URL.Query().Get("fromSrc") == "-":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{\"status\":\"Importing\"}\n{\"status\":\"sha256:abcdef0123456789\"}\n"))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.52/containers/create":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"new-ctr"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer backend.Close()
+
+	dataDir := t.TempDir()
+	grants := newTestGrantStoreWithDocker(t, dataDir, "acme-demo", nil)
+	manifestPerms := []string{PermDocker}
+	dp := newScopedDockerProxy(
+		"acme-demo",
+		dataDir,
+		grants,
+		manifestPerms,
+		nil,
+		dockerproxy.DialAddress("tcp", backend.Listener.Addr().String()),
+		nil,
+	)
+
+	// Listen on loopback TCP so we can test real CloseWrite() half-close over TCP.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: dp}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	// 1. Half-close TCP immediately after sending POST /exec/exec1/start.
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	body := `{"Detach":false,"Tty":true}`
+	rawReq := "POST /v1.52/exec/exec1/start HTTP/1.1\r\n" +
+		"Host: docker\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Upgrade: tcp\r\n" +
+		"Content-Type: application/json\r\n" +
+		"Content-Length: 27\r\n\r\n" + body
+	if _, err := conn.Write([]byte(rawReq)); err != nil {
+		t.Fatal(err)
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("half-closed exec/start ReadResponse: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("half-closed exec/start status = %d %s, want 101", resp.StatusCode, b)
+	}
+	streamOut, _ := io.ReadAll(br)
+	if !strings.Contains(string(streamOut), "hi-from-exec") {
+		t.Fatalf("half-closed exec/start output = %q, want hi-from-exec", string(streamOut))
+	}
+
+	// 2. GET /containers/json?limit=1 returns ext-ctr-1 despite host-newest being newer.
+	st, out := doScopedDockerReq(t, dp, http.MethodGet, "/v1.52/containers/json?limit=1", nil)
+	if st != http.StatusOK {
+		t.Fatalf("limit=1 status = %d %s", st, out)
+	}
+	var listed []struct {
+		ID string `json:"Id"`
+	}
+	if err := json.Unmarshal([]byte(out), &listed); err != nil {
+		t.Fatalf("unmarshal limit=1: %v (%s)", err, out)
+	}
+	if len(listed) != 1 || listed[0].ID != "ext-ctr-1" {
+		t.Fatalf("limit=1 listed = %+v, want [ext-ctr-1]", listed)
+	}
+
+	// 3. IpcMode/CgroupnsMode "private" and case-sensitive Labels/Volumes keys
+	// are accepted, while struct key collisions remain rejected.
+	createPayload := `{
+		"Image": "alpine:3.20",
+		"Labels": {"env": "prod", "Env": "1"},
+		"Volumes": {"/App": {}, "/app": {}},
+		"HostConfig": {
+			"IpcMode": "private",
+			"CgroupnsMode": "private"
+		}
+	}`
+	st, out = doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/containers/create", []byte(createPayload))
+	if st != http.StatusCreated {
+		t.Fatalf("valid private + map keys create = %d %s, want 201", st, out)
+	}
+
+	// Case-colliding struct keys (Privileged/privileged) must still be rejected with 400.
+	badPayload := `{"Image":"alpine","HostConfig":{"Privileged":false,"privileged":true}}`
+	st, _ = doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/containers/create", []byte(badPayload))
+	if st != http.StatusBadRequest {
+		t.Fatalf("colliding struct key status = %d, want 400", st)
+	}
+
+	// 4. POST /images/create?fromSrc=- multi-line NDJSON records owned sha256 ID.
+	st, out = doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/images/create?fromSrc=-", []byte("tar"))
+	if st != http.StatusOK {
+		t.Fatalf("fromSrc=- status = %d %s", st, out)
+	}
+	if !dp.isMarkedOwnedImage("sha256:abcdef0123456789", "") {
+		t.Fatal("multi-line NDJSON fromSrc=- did not mark sha256:abcdef0123456789 as owned")
+	}
+
+	// 5. backendDispatch with cancelled context never fabricates HTTP 200.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reqCancelled, _ := http.NewRequestWithContext(cancelledCtx, http.MethodGet, "http://docker/v1.52/containers/owned-ctr/json", http.NoBody)
+	status, _, _ := dp.backendDispatch(reqCancelled)
+	if status == http.StatusOK {
+		t.Fatal("backendDispatch returned 200 for cancelled context")
+	}
+
+	// 6. writeBackendRawResponse strips hop-by-hop headers and suppresses body on 204.
+	rec := httptest.NewRecorder()
+	hdr := http.Header{
+		"Content-Type":      {"application/json"},
+		"Connection":        {"keep-alive, X-Custom-Hop"},
+		"Transfer-Encoding": {"chunked"},
+		"X-Custom-Hop":      {"drop-me"},
+		"X-Keep":            {"yes"},
+	}
+	writeBackendRawResponse(rec, http.StatusNoContent, hdr, []byte("ignored-on-204"))
+	if rec.Header().Get("Transfer-Encoding") != "" || rec.Header().Get("Connection") != "" || rec.Header().Get("X-Custom-Hop") != "" {
+		t.Fatalf("hop-by-hop headers leaked: %v", rec.Header())
+	}
+	if rec.Header().Get("X-Keep") != "yes" || rec.Body.Len() != 0 {
+		t.Fatalf("expected X-Keep=yes and empty 204 body, got hdr=%v body=%q", rec.Header(), rec.Body.String())
+	}
+}

@@ -1036,12 +1036,14 @@ func pipeHalfCloseCount(client, backend net.Conn) int64 {
 		_ = c.Close()
 	}
 
+	clientDone := make(chan struct{})
 	backendDone := make(chan struct{})
 	var n1, n2 int64
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer close(clientDone)
 		var err error
 		n1, err = io.Copy(backend, client)
 		if err != nil {
@@ -1058,8 +1060,11 @@ func pipeHalfCloseCount(client, backend net.Conn) int64 {
 		n2, _ = io.Copy(client, backend)
 		closeWrite(client)
 		close(backendDone)
-		_ = client.Close()
 		_ = backend.Close()
+		_ = client.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		<-clientDone
+		_, _ = io.Copy(io.Discard, io.LimitReader(client, 64*1024))
+		_ = client.Close()
 	}()
 	wg.Wait()
 	return n1 + n2

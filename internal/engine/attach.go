@@ -76,7 +76,7 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hist, sub, unsub := e.streamReadAndSubscribe(c.ID, follow)
-	defer unsub()
+	defer func() { unsub() }()
 
 	ct := streamContentTypeMux
 	if tty {
@@ -139,24 +139,18 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 	// If the container is not active now, drain any buffered entries and finish.
 	cur, err := e.streamLookup(c.ID)
 	if err != nil || (cur.State.Status != StatusRunning && cur.State.Status != StatusRestarting) {
-		for {
-			select {
-			case ent, ok := <-sub.ch:
-				if !ok {
+		batch, _ := sub.drain()
+		for _, ent := range batch {
+			if wantEntry(ent) {
+				if err := writeEntry(ent); err != nil {
 					return
 				}
-				if wantEntry(ent) {
-					if err := writeEntry(ent); err != nil {
-						return
-					}
-					if fl != nil {
-						fl.Flush()
-					}
+				if fl != nil {
+					fl.Flush()
 				}
-			default:
-				return
 			}
 		}
+		return
 	}
 
 	var untilCh <-chan time.Time
@@ -166,57 +160,63 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 		untilCh = timer.C
 	}
 	for {
+		batch, eof := sub.drain()
+		if len(batch) > 0 {
+			for _, ent := range batch {
+				if !until.IsZero() && ent.Time.After(until) {
+					return
+				}
+				if !wantEntry(ent) {
+					continue
+				}
+				if err := writeEntry(ent); err != nil {
+					return
+				}
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+			continue
+		}
+		if eof {
+			if !e.isOpen() {
+				return
+			}
+			cur, err := e.streamLookup(c.ID)
+			if err != nil || cur.State.Status != StatusRestarting {
+				return
+			}
+			// Re-subscribe before waiting for the restarted run so no output is missed.
+			unsub()
+			_, sub, unsub = e.streamReadAndSubscribe(c.ID, true)
+			if sub == nil {
+				return
+			}
+			for {
+				ch := e.changes()
+				cur, err = e.streamLookup(c.ID)
+				if err != nil || cur.State.Status == StatusExited || cur.State.Status == StatusDead {
+					return
+				}
+				if cur.State.Status == StatusRunning {
+					break
+				}
+				select {
+				case <-r.Context().Done():
+					return
+				case <-untilCh:
+					return
+				case <-ch:
+				}
+			}
+			continue
+		}
 		select {
 		case <-r.Context().Done():
 			return
 		case <-untilCh:
 			return
-		case ent, ok := <-sub.ch:
-			if !ok {
-				if !e.isOpen() {
-					return
-				}
-				cur, err := e.streamLookup(c.ID)
-				if err != nil || cur.State.Status != StatusRestarting {
-					return
-				}
-				// Re-subscribe before waiting for the restarted run so no output is missed.
-				unsub()
-				_, sub, unsub = e.streamReadAndSubscribe(c.ID, true)
-				if sub == nil {
-					return
-				}
-				for {
-					ch := e.changes()
-					cur, err = e.streamLookup(c.ID)
-					if err != nil || cur.State.Status == StatusExited || cur.State.Status == StatusDead {
-						return
-					}
-					if cur.State.Status == StatusRunning {
-						break
-					}
-					select {
-					case <-r.Context().Done():
-						return
-					case <-untilCh:
-						return
-					case <-ch:
-					}
-				}
-				continue
-			}
-			if !until.IsZero() && ent.Time.After(until) {
-				return
-			}
-			if !wantEntry(ent) {
-				continue
-			}
-			if err := writeEntry(ent); err != nil {
-				return
-			}
-			if fl != nil {
-				fl.Flush()
-			}
+		case <-sub.notify:
 		}
 	}
 }
@@ -261,9 +261,11 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unsub()
 
-	conn, rw, _, err := hijackStream(w, r, c.Config.Tty)
+	conn, rw, _, hijacked, err := hijackStream(w, r, c.Config.Tty)
 	if err != nil {
-		writeError(w, r, err)
+		if !hijacked {
+			writeError(w, r, err)
+		}
 		return
 	}
 	defer conn.Close()
@@ -322,16 +324,22 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 			stop()
 		}()
 		for {
+			batch, eof := sub.drain()
+			if len(batch) > 0 {
+				for _, ent := range batch {
+					if err := writeOut(ent); err != nil {
+						return
+					}
+				}
+				continue
+			}
+			if eof {
+				return
+			}
 			select {
 			case <-done:
 				return
-			case ent, ok := <-sub.ch:
-				if !ok {
-					return
-				}
-				if err := writeOut(ent); err != nil {
-					return
-				}
+			case <-sub.notify:
 			}
 		}
 	})
@@ -479,12 +487,14 @@ func attachCloseWriteConn(c net.Conn) {
 
 // hijackStream hijacks w and writes the Docker stream response header
 // (101 UPGRADED with Upgrade: tcp, else 200 OK) with the raw or multiplexed
-// content type. Shared by containerAttach and execStart.
-func hijackStream(w http.ResponseWriter, r *http.Request, tty bool) (net.Conn, *bufio.ReadWriter, bool, error) {
+// content type. Shared by containerAttach and execStart. The hijacked return
+// reports whether w has already been hijacked (in which case callers must not
+// write an HTTP error response to w).
+func hijackStream(w http.ResponseWriter, r *http.Request, tty bool) (net.Conn, *bufio.ReadWriter, bool, bool, error) {
 	rc := http.NewResponseController(w)
 	conn, rw, err := rc.Hijack()
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("hijack failed: %w", err)
+		return nil, nil, false, false, fmt.Errorf("hijack failed: %w", err)
 	}
 	multiplex := !tty
 	ct := streamContentTypeRaw
@@ -492,17 +502,18 @@ func hijackStream(w http.ResponseWriter, r *http.Request, tty bool) (net.Conn, *
 		ct = streamContentTypeMux
 	}
 	upgraded := strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "tcp")
+	common := "Api-Version: " + APIVersion + "\r\nOstype: linux\r\nDocker-Experimental: true\r\n"
 	var head string
 	if upgraded {
-		head = "HTTP/1.1 101 UPGRADED\r\nContent-Type: " + ct + "\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+		head = "HTTP/1.1 101 UPGRADED\r\nContent-Type: " + ct + "\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n" + common + "\r\n"
 	} else {
-		head = "HTTP/1.1 200 OK\r\nContent-Type: " + ct + "\r\n\r\n"
+		head = "HTTP/1.1 200 OK\r\nContent-Type: " + ct + "\r\n" + common + "\r\n"
 	}
 	if _, err := conn.Write([]byte(head)); err != nil {
 		_ = conn.Close()
-		return nil, nil, false, err
+		return nil, nil, false, true, err
 	}
-	return conn, rw, multiplex, nil
+	return conn, rw, multiplex, true, nil
 }
 
 // attachParseDetachKeys parses a comma-separated Docker detach key sequence

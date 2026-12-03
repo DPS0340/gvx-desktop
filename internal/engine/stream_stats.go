@@ -246,6 +246,10 @@ func (e *Engine) containerStats(w http.ResponseWriter, r *http.Request) {
 		stream = queryBool(r, "stream")
 	}
 	oneShot := queryBool(r, "one-shot")
+	if stream && oneShot {
+		writeError(w, r, errInvalid("cannot set one-shot=true with stream=true"))
+		return
+	}
 
 	if !stream {
 		first := e.streamSampleStats(r.Context(), c, streamCPUStats{}, time.Time{})

@@ -2,55 +2,46 @@
 
 package engine
 
-// Owner: workstream B. POSIX signal parsing for /containers/{id}/kill.
+// Owner: workstream B. Host-OS signal conversion for legacy non-control
+// fallback signaling on Unix.
 
-import (
-	"strconv"
-	"strings"
-	"syscall"
-)
+import "syscall"
 
-var signalNames = map[string]syscall.Signal{
-	"HUP":  syscall.SIGHUP,
-	"INT":  syscall.SIGINT,
-	"QUIT": syscall.SIGQUIT,
-	"KILL": syscall.SIGKILL,
-	"USR1": syscall.SIGUSR1,
-	"USR2": syscall.SIGUSR2,
-	"PIPE": syscall.SIGPIPE,
-	"ALRM": syscall.SIGALRM,
-	"TERM": syscall.SIGTERM,
-	"CONT": syscall.SIGCONT,
-	"STOP": syscall.SIGSTOP,
-}
-
-func parseSignal(raw string) (syscall.Signal, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return syscall.SIGKILL, nil
+// hostSignal converts a canonical Linux signal number to the host OS signal
+// number for fallback host-process signaling when no control socket is present.
+func hostSignal(sig syscall.Signal) syscall.Signal {
+	switch sig {
+	case linuxSIGHUP:
+		return syscall.SIGHUP
+	case linuxSIGINT:
+		return syscall.SIGINT
+	case linuxSIGQUIT:
+		return syscall.SIGQUIT
+	case linuxSIGABRT:
+		return syscall.SIGABRT
+	case linuxSIGKILL:
+		return syscall.SIGKILL
+	case linuxSIGUSR1:
+		return syscall.SIGUSR1
+	case linuxSIGUSR2:
+		return syscall.SIGUSR2
+	case linuxSIGPIPE:
+		return syscall.SIGPIPE
+	case linuxSIGALRM:
+		return syscall.SIGALRM
+	case linuxSIGTERM:
+		return syscall.SIGTERM
+	case linuxSIGCHLD:
+		return syscall.SIGCHLD
+	case linuxSIGCONT:
+		return syscall.SIGCONT
+	case linuxSIGSTOP:
+		return syscall.SIGSTOP
+	case linuxSIGTSTP:
+		return syscall.SIGTSTP
+	case linuxSIGWINCH:
+		return syscall.SIGWINCH
+	default:
+		return sig
 	}
-	if n, err := strconv.Atoi(s); err == nil {
-		if n <= 0 || n > 64 {
-			return 0, errInvalid("Invalid signal: %s", raw)
-		}
-		return syscall.Signal(n), nil
-	}
-	name := strings.ToUpper(s)
-	name = strings.TrimPrefix(name, "SIG")
-	if sig, ok := signalNames[name]; ok {
-		return sig, nil
-	}
-	return 0, errInvalid("Invalid signal: %s", raw)
-}
-
-// signalName returns the portable POSIX signal name (e.g. "SIGTERM") for
-// guest delivery via rungv kill, avoiding host-vs-Linux signal number
-// mismatches (such as SIGUSR1 on macOS vs Linux).
-func signalName(sig syscall.Signal) string {
-	for name, s := range signalNames {
-		if s == sig {
-			return "SIG" + name
-		}
-	}
-	return strconv.Itoa(int(sig))
 }

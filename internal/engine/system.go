@@ -20,7 +20,7 @@ func (e *Engine) ping(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Api-Version", APIVersion)
 	h.Set("Ostype", "linux")
-	h.Set("Docker-Experimental", "false")
+	h.Set("Docker-Experimental", "true")
 	h.Set("Builder-Version", "1")
 	h.Set("Swarm", "inactive")
 	h.Set("Cache-Control", "no-cache, no-store, must-revalidate")

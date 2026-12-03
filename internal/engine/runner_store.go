@@ -4,8 +4,12 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 )
@@ -77,6 +81,83 @@ func (r *rungvRunner) Pull(ctx context.Context, ref, platform string, line func(
 		return err
 	}
 	return c.PullPlatform(ctx, ref, platform, line)
+}
+
+func (r *rungvRunner) PullWithAuth(ctx context.Context, ref, platform, authPayload string, line func(string)) error {
+	c, err := r.cli()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(authPayload) == "" {
+		return c.PullPlatform(ctx, ref, platform, line)
+	}
+	cfgDir, cleanup, err := writeTempDockerConfigForAuth(ref, authPayload)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	return c.PullPlatformWithDockerConfig(ctx, ref, platform, cfgDir, line)
+}
+
+func writeTempDockerConfigForAuth(ref, authPayload string) (string, func(), error) {
+	var parsed struct {
+		Username      string `json:"username"`
+		Password      string `json:"password"`
+		Auth          string `json:"auth"`
+		IdentityToken string `json:"identitytoken"`
+		ServerAddress string `json:"serveraddress"`
+	}
+	if err := json.Unmarshal([]byte(authPayload), &parsed); err != nil {
+		return "", func() {}, err
+	}
+	server := strings.TrimSpace(parsed.ServerAddress)
+	if server == "" {
+		server = registryHostForRef(ref)
+	}
+	entry := map[string]string{}
+	if parsed.Auth != "" {
+		entry["auth"] = parsed.Auth
+	} else if parsed.Username != "" || parsed.Password != "" {
+		entry["auth"] = base64.StdEncoding.EncodeToString([]byte(parsed.Username + ":" + parsed.Password))
+	}
+	if parsed.IdentityToken != "" {
+		entry["identitytoken"] = parsed.IdentityToken
+	}
+	if len(entry) == 0 {
+		return "", func() {}, nil
+	}
+	auths := map[string]map[string]string{server: entry}
+	// Docker Hub is referenced under both registry-1.docker.io and the v1 index URL.
+	if server == "docker.io" || server == "index.docker.io" || server == "registry-1.docker.io" || server == "https://index.docker.io/v1/" {
+		auths["https://index.docker.io/v1/"] = entry
+		auths["registry-1.docker.io"] = entry
+		auths["docker.io"] = entry
+	}
+	raw, err := json.Marshal(map[string]any{"auths": auths})
+	if err != nil {
+		return "", func() {}, err
+	}
+	dir, err := os.MkdirTemp("", "gvx-pull-auth-*")
+	if err != nil {
+		return "", func() {}, err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", func() {}, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), raw, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", func() {}, err
+	}
+	return dir, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+func registryHostForRef(ref string) string {
+	first, _, hasSlash := strings.Cut(ref, "/")
+	if hasSlash && (strings.ContainsAny(first, ".:") || first == "localhost") {
+		return first
+	}
+	return "https://index.docker.io/v1/"
 }
 
 func (r *rungvRunner) PushImage(ctx context.Context, opts rungv.PushOptions, line func(string)) error {

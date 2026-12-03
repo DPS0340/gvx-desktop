@@ -28,7 +28,7 @@ func (r *rungvRunner) Signal(id string, sig syscall.Signal) error {
 			return err
 		}
 	}
-	return r.sup.Signal(id, sig)
+	return r.sup.Signal(id, hostSignal(sig))
 }
 
 func (r *rungvRunner) State(id string) sandbox.State { return r.sup.State(id) }

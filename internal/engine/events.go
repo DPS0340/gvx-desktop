@@ -250,6 +250,7 @@ func matchEvent(ev Event, f filters) bool {
 		return false
 	}
 	if !f.matchAny("container", func(v string) bool {
+		v = strings.TrimPrefix(v, "/")
 		if ev.Type == "container" {
 			return ev.ID == v || strings.HasPrefix(ev.ID, v) || ev.Attributes["name"] == v
 		}
@@ -284,26 +285,40 @@ func matchEvent(ev Event, f filters) bool {
 	return true
 }
 
-// parseEventTime parses a Docker since/until query parameter: RFC3339, unix
-// seconds (int or float), or a Go duration relative to now (as "10m").
+// parseEventTime parses a Docker since/until query parameter: empty or "0"
+// yields zero time; otherwise RFC3339, exact unix seconds (int or fractional),
+// or a Go duration relative to now (as "10m").
 func parseEventTime(raw string, now time.Time) (time.Time, error) {
 	s := strings.TrimSpace(raw)
-	if s == "" {
+	if s == "" || s == "0" {
 		return time.Time{}, nil
-	}
-	if secs, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return time.Unix(secs, 0).UTC(), nil
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		sec := int64(f)
-		nsec := int64((f - float64(sec)) * 1e9)
-		return time.Unix(sec, nsec).UTC(), nil
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t.UTC(), nil
 	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC(), nil
+	}
 	if d, err := time.ParseDuration(s); err == nil {
 		return now.Add(-d), nil
+	}
+	secStr, fracStr, hasFrac := strings.Cut(s, ".")
+	if sec, err := strconv.ParseInt(secStr, 10, 64); err == nil {
+		var nsec int64
+		if hasFrac && fracStr != "" {
+			if len(fracStr) > 9 {
+				fracStr = fracStr[:9]
+			}
+			for len(fracStr) < 9 {
+				fracStr += "0"
+			}
+			n, err := strconv.ParseInt(fracStr, 10, 64)
+			if err != nil || n < 0 {
+				return time.Time{}, errInvalid("invalid timestamp: %q", raw)
+			}
+			nsec = n
+		}
+		return time.Unix(sec, nsec).UTC(), nil
 	}
 	return time.Time{}, errInvalid("invalid timestamp: %q", raw)
 }

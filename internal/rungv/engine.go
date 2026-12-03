@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -141,6 +143,13 @@ func (c *Client) InspectImagesRawArch(ctx context.Context, arch string, refs ...
 // When rungv supports -keep-blobs (v0.21+), it is passed automatically so
 // cached images can be pushed and saved offline.
 func (c *Client) PullPlatform(ctx context.Context, ref, platform string, line func(string)) error {
+	return c.PullPlatformWithDockerConfig(ctx, ref, platform, "", line)
+}
+
+// PullPlatformWithDockerConfig is like PullPlatform, optionally running rungv
+// with DOCKER_CONFIG set to dockerConfigDir so per-request registry credentials
+// (Docker X-Registry-Auth) are visible to rungv pull.
+func (c *Client) PullPlatformWithDockerConfig(ctx context.Context, ref, platform, dockerConfigDir string, line func(string)) error {
 	if err := checkNoLeadingDash("image reference", ref); err != nil {
 		return err
 	}
@@ -163,7 +172,67 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platform string, line fu
 		args = append(args, "-keep-blobs")
 	}
 	args = append(args, "--", ref)
-	return c.Stream(ctx, line, args...)
+	if strings.TrimSpace(dockerConfigDir) == "" {
+		return c.Stream(ctx, line, args...)
+	}
+	return c.streamWithEnv(ctx, []string{"DOCKER_CONFIG=" + dockerConfigDir}, line, args...)
+}
+
+func (c *Client) streamWithEnv(ctx context.Context, extraEnv []string, line func(string), args ...string) error {
+	if c == nil || c.Path == "" {
+		return ErrNotFound
+	}
+	if line == nil {
+		line = func(string) {}
+	}
+	cmd := c.Command(ctx, args...)
+	if len(extraEnv) > 0 {
+		base := cmd.Env
+		if base == nil {
+			base = os.Environ()
+		}
+		cmd.Env = append(slices.Clone(base), extraEnv...)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	var tail tailBuffer
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	var wg sync.WaitGroup
+	var lineMu sync.Mutex
+	read := func(r io.Reader, keep bool) {
+		defer wg.Done()
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for sc.Scan() {
+			s := sc.Text()
+			if keep {
+				tail.add(s)
+			}
+			lineMu.Lock()
+			line(s)
+			lineMu.Unlock()
+		}
+	}
+	wg.Add(2)
+	go read(stdout, false)
+	go read(stderr, true)
+	wg.Wait()
+	if err := cmd.Wait(); err != nil {
+		code := 1
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+			code = ee.ExitCode()
+		}
+		return &Error{Code: code, Stderr: tail.String(), Err: err}
+	}
+	return nil
 }
 
 // PushOptions are the options for rungv push.

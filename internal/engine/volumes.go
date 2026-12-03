@@ -6,6 +6,8 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -300,13 +302,22 @@ func (e *Engine) volumeList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	var nameRes []*regexp.Regexp
+	for _, pat := range f["name"] {
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			writeError(w, r, errInvalid("invalid name filter %q: %v", pat, err))
+			return
+		}
+		nameRes = append(nameRes, re)
+	}
 	vols := e.snapshotVolumes()
 	rvMap := e.rungvVolumeMap(r.Context())
 	refs := e.volumeRefCounts()
 
 	out := make([]dockerVolume, 0, len(vols))
 	for _, v := range vols {
-		if !f.matchAny("name", func(s string) bool { return strings.Contains(v.Name, s) }) {
+		if len(nameRes) > 0 && !slices.ContainsFunc(nameRes, func(re *regexp.Regexp) bool { return re.MatchString(v.Name) }) {
 			continue
 		}
 		if !f.matchAny("driver", func(s string) bool { return s == "local" }) {

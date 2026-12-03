@@ -333,10 +333,10 @@ func (e *Engine) execStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detachedStart := req.Detach || (!cfg.AttachStdin && !cfg.AttachStdout && !cfg.AttachStderr)
-	tty := !detachedStart && (cfg.Tty || req.Tty)
+	detachedStart := req.Detach
+	tty := cfg.Tty || req.Tty
 	var detachSeq []byte
-	if tty {
+	if tty && !detachedStart {
 		if cfg.DetachKeys == "" {
 			detachSeq = []byte{16, 17} // ctrl-p, ctrl-q
 		} else {
@@ -469,11 +469,19 @@ func (e *Engine) execStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, rw, multiplex, err := hijackStream(w, r, tty)
+	if !cfg.AttachStdin && !cfg.AttachStdout && !cfg.AttachStderr && !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "tcp") {
+		e.runDetachedExec(rec, c, proc)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	conn, rw, multiplex, hijacked, err := hijackStream(w, r, tty)
 	if err != nil {
 		_ = proc.Close()
 		go e.runDetachedExec(rec, c, proc)
-		writeError(w, r, err)
+		if !hijacked {
+			writeError(w, r, err)
+		}
 		return
 	}
 	e.serveAttachedExec(rec, c, proc, conn, rw, multiplex, tty, opts.Interactive, cfg.AttachStdout, cfg.AttachStderr, detachSeq)

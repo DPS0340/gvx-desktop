@@ -262,13 +262,19 @@ func TestKillGuestAndFallbackAndStopPrecedence(t *testing.T) {
 		t.Fatalf("guest kills = %+v", kills)
 	}
 
-	// 2. Kill of paused container unpauses first, then sends guest signal.
+	// 2. Kill of paused container with non-SIGKILL keeps it paused; SIGKILL unpauses first.
 	_, _ = te.do(t, http.MethodPost, "/containers/"+cid+"/pause", nil)
 	if st, b := te.do(t, http.MethodPost, "/containers/"+cid+"/kill?signal=USR1", nil); st != http.StatusNoContent {
-		t.Fatalf("kill paused = %d %s", st, b)
+		t.Fatalf("kill paused USR1 = %d %s", st, b)
+	}
+	if !te.fake.State(cid).Paused {
+		t.Fatal("container unexpectedly unpaused on non-SIGKILL signal")
+	}
+	if st, b := te.do(t, http.MethodPost, "/containers/"+cid+"/kill?signal=SIGKILL", nil); st != http.StatusNoContent {
+		t.Fatalf("kill paused SIGKILL = %d %s", st, b)
 	}
 	if te.fake.State(cid).Paused {
-		t.Fatal("container still paused after kill")
+		t.Fatal("container still paused after SIGKILL")
 	}
 
 	// 3. Unreachable control socket falls back to host signal.

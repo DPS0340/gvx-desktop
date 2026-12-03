@@ -692,6 +692,9 @@ func (e *Engine) startContainer(id string) error {
 	if snapshot.Config.Tty && snapshot.HostConfig.ConsoleSize[0] > 0 && snapshot.HostConfig.ConsoleSize[1] > 0 {
 		_ = e.ctrResize(snapshot, uint16(snapshot.HostConfig.ConsoleSize[0]), uint16(snapshot.HostConfig.ConsoleSize[1]))
 	}
+	if len(snapshot.StagedArchives) > 0 {
+		e.applyStagedArchives(snapshot)
+	}
 
 	st := e.ctrState(snapshot)
 	var (
@@ -869,6 +872,7 @@ func (e *Engine) removeContainerCleanup(ctx context.Context, id string, stopFirs
 		e.waitNotRunning(ctx, id)
 	}
 	e.dropExecsForContainer(id)
+	e.dropStagedArchives(id)
 	e.ctrForget(id, isMicroVM)
 	e.dropLogs(id)
 	e.leaveOverlay(id)
@@ -1052,12 +1056,25 @@ func (e *Engine) containerCreate(w http.ResponseWriter, r *http.Request) {
 		ipv4    string
 	}
 	resolvedNets := make([]resolvedNet, 0, len(targets))
+	resolvedIdx := map[string]int{}
 	for _, t := range targets {
 		n, err := e.network(t.ref)
 		if err != nil {
 			writeError(w, r, err)
 			return
 		}
+		if idx, dup := resolvedIdx[n.ID]; dup {
+			for _, a := range t.aliases {
+				if !slices.Contains(resolvedNets[idx].aliases, a) {
+					resolvedNets[idx].aliases = append(resolvedNets[idx].aliases, a)
+				}
+			}
+			if resolvedNets[idx].ipv4 == "" && t.ipv4 != "" {
+				resolvedNets[idx].ipv4 = t.ipv4
+			}
+			continue
+		}
+		resolvedIdx[n.ID] = len(resolvedNets)
 		resolvedNets = append(resolvedNets, resolvedNet{net: n, aliases: t.aliases, ipv4: t.ipv4})
 	}
 
@@ -1460,7 +1477,12 @@ func matchContainerFilters(c Container, f filters, nameRegexes []*regexp.Regexp)
 		if c.Image == v || c.ImageID == v || strings.HasPrefix(c.ImageID, v) {
 			return true
 		}
-		if strings.TrimPrefix(c.ImageID, "sha256:") == strings.TrimPrefix(v, "sha256:") {
+		cidHex := strings.TrimPrefix(c.ImageID, "sha256:")
+		vHex := strings.TrimPrefix(v, "sha256:")
+		if vHex != "" && strings.HasPrefix(cidHex, vHex) {
+			return true
+		}
+		if normalizeImageRef(c.Image) == normalizeImageRef(v) {
 			return true
 		}
 		if !strings.Contains(v, ":") && c.Image == v+":latest" {
@@ -1682,6 +1704,16 @@ func (e *Engine) containerInspect(w http.ResponseWriter, r *http.Request) {
 
 	driver := "gvx"
 	inspectHC := c.HostConfig
+	if inspectHC.LogConfig == nil || inspectHC.LogConfig.Type == "" {
+		inspectHC.LogConfig = &LogConfig{
+			Type:   "json-file",
+			Config: map[string]string{},
+		}
+	} else if inspectHC.LogConfig.Config == nil {
+		lc := *inspectHC.LogConfig
+		lc.Config = map[string]string{}
+		inspectHC.LogConfig = &lc
+	}
 	if c.isMicroVM() {
 		driver = "gvx-microvm"
 		inspectHC.Runtime = RuntimeMicroVM
@@ -1853,19 +1885,29 @@ func (e *Engine) containerKill(w http.ResponseWriter, r *http.Request) {
 	}
 	id := c.ID
 	wasPaused := c.State.Paused
-	c.restartGen++
-	if c.restartTimer != nil {
-		c.restartTimer.Stop()
-		c.restartTimer = nil
+	stopSig := linuxSIGTERM
+	if rawStop := strings.TrimSpace(c.Config.StopSignal); rawStop != "" {
+		if parsed, perr := parseSignal(rawStop); perr == nil {
+			stopSig = parsed
+		}
 	}
-	c.State.StoppedByUser = true
+	isKill := sig == linuxSIGKILL
+	isStopSig := isKill || sig == stopSig
+	if isStopSig {
+		c.restartGen++
+		if c.restartTimer != nil {
+			c.restartTimer.Stop()
+			c.restartTimer = nil
+		}
+		c.State.StoppedByUser = true
+		_ = e.saveContainersLocked()
+	}
 	cCopy := c.clone()
 	attrs := containerAttrs(c)
 	attrs["signal"] = strconv.Itoa(int(sig))
-	_ = e.saveContainersLocked()
 	e.ctr.mu.Unlock()
 
-	if wasPaused || e.ctrState(cCopy).Paused {
+	if isKill && (wasPaused || e.ctrState(cCopy).Paused) {
 		if err := e.ctrUnpause(r.Context(), cCopy); err == nil {
 			e.ctr.mu.Lock()
 			if cur := e.ctr.byID[id]; cur != nil {

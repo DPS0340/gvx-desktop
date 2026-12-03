@@ -1045,7 +1045,13 @@ func (s *hostAPIServer) handleSandboxCreate(w http.ResponseWriter, r *http.Reque
 			unixForwards = append(unixForwards, "/var/run/docker.sock="+hostSock+",mode=0600")
 			env = append(env, "DOCKER_HOST=unix:///var/run/docker.sock")
 		} else {
-			env = append(env, "DOCKER_HOST="+dEndpoint)
+			guestEndpoint := dEndpoint
+			if rest, ok := strings.CutPrefix(guestEndpoint, "tcp://127.0.0.1:"); ok {
+				guestEndpoint = "tcp://10.0.2.2:" + rest
+			} else if rest, ok := strings.CutPrefix(guestEndpoint, "http://127.0.0.1:"); ok {
+				guestEndpoint = "tcp://10.0.2.2:" + rest
+			}
+			env = append(env, "DOCKER_HOST="+guestEndpoint)
 		}
 	}
 

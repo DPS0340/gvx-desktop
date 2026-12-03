@@ -570,6 +570,11 @@ func (e *Engine) imageCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	authPayload, err := parseRegistryAuthHeader(r.Header.Get("X-Registry-Auth"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 
 	ref := fromImage
 	if tag != "" {
@@ -605,7 +610,7 @@ func (e *Engine) imageCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	)
 
-	err := e.runner.Pull(r.Context(), ref, platform, func(line string) {
+	onPullLine := func(line string) {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			return
@@ -616,7 +621,16 @@ func (e *Engine) imageCreate(w http.ResponseWriter, r *http.Request) {
 			sawStatus = true
 		}
 		writeFrame(pullProgressFrame(line))
-	})
+	}
+	if authPayload != "" {
+		if ar, ok := e.runner.(ImagePullAuthRunner); ok {
+			err = ar.PullWithAuth(r.Context(), ref, platform, authPayload, onPullLine)
+		} else {
+			err = e.runner.Pull(r.Context(), ref, platform, onPullLine)
+		}
+	} else {
+		err = e.runner.Pull(r.Context(), ref, platform, onPullLine)
+	}
 
 	mu.Lock()
 	if err != nil {
@@ -1159,6 +1173,11 @@ func shortHex(id string) string {
 
 func (e *Engine) imageLoad(w http.ResponseWriter, r *http.Request) {
 	quiet := queryBool(r, "quiet")
+	platform := strings.TrimSpace(r.URL.Query().Get("platform"))
+	if err := validateImagePlatform(platform); err != nil {
+		writeError(w, r, err)
+		return
+	}
 	rc := http.NewResponseController(w)
 	_ = rc.EnableFullDuplex()
 
@@ -1188,7 +1207,15 @@ func (e *Engine) imageLoad(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	arches := detectArchiveArches(tmpFile)
+	var arches []string
+	if platform != "" {
+		if a := parsePlatformArch(platform); a != "" {
+			arches = []string{a}
+		}
+	}
+	if len(arches) == 0 {
+		arches = detectArchiveArches(tmpFile)
+	}
 	if len(arches) == 0 {
 		arches = []string{hostImageArch}
 	}
@@ -1254,7 +1281,10 @@ type tarStreamWriter struct {
 }
 
 func (t *tarStreamWriter) Write(p []byte) (int, error) {
-	if !t.started && len(p) > 0 {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if !t.started {
 		t.w.Header().Set("Content-Type", "application/x-tar")
 		t.w.WriteHeader(http.StatusOK)
 		t.started = true
@@ -1300,8 +1330,10 @@ func (e *Engine) imageGet(w http.ResponseWriter, r *http.Request) {
 	if err := e.saveImagesInArch(r.Context(), arch, tw, refs...); err != nil {
 		if !tw.started {
 			writeError(w, r, err)
+			return
 		}
-		return
+		e.logf("engine: image save stream %v: %v", refs, err)
+		panic(http.ErrAbortHandler)
 	}
 	if !tw.started {
 		w.Header().Set("Content-Type", "application/x-tar")

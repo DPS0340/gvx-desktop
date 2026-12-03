@@ -169,8 +169,8 @@ func streamWriteMuxFrame(w io.Writer, stream byte, payload []byte) error {
 }
 
 // logsParseTime parses a Docker API timestamp query parameter (since/until):
-// empty or "0" yields zero time; otherwise RFC3339Nano, RFC3339, or Unix
-// seconds (integer or fractional).
+// empty or "0" yields zero time; otherwise RFC3339Nano, RFC3339, Go relative
+// duration (as "10m"), or Unix seconds (integer or fractional).
 func logsParseTime(raw string) (time.Time, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "0" {
@@ -181,6 +181,9 @@ func logsParseTime(raw string) (time.Time, error) {
 	}
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
 		return t.UTC(), nil
+	}
+	if d, err := time.ParseDuration(raw); err == nil {
+		return time.Now().UTC().Add(-d), nil
 	}
 	secStr, fracStr, hasFrac := strings.Cut(raw, ".")
 	sec, err := strconv.ParseInt(secStr, 10, 64)

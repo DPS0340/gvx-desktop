@@ -12,8 +12,6 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
-const streamSubBuffer = 256
-
 // streamExitRecord remembers the last observed exit code of a container so
 // wait?condition=removed reports the right exit code even if AutoRemove
 // deletes the container record before the waiter wakes.
@@ -36,7 +34,33 @@ type streamState struct {
 }
 
 type streamSub struct {
-	ch chan logsEntry
+	cs     *streamContainer
+	cursor uint64
+	notify chan struct{}
+	closed bool
+}
+
+// drain returns any entries produced since this subscriber's last read, along
+// with whether the stream has ended (after all pre-exit entries have been
+// drained).
+func (s *streamSub) drain() ([]logsEntry, bool) {
+	if s == nil || s.cs == nil {
+		return nil, true
+	}
+	cs := s.cs
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if s.cursor < cs.baseSeq {
+		s.cursor = cs.baseSeq
+	}
+	if s.cursor < cs.nextSeq {
+		start := int(s.cursor - cs.baseSeq)
+		end := int(cs.nextSeq - cs.baseSeq)
+		batch := append([]logsEntry(nil), cs.entries[start:end]...)
+		s.cursor = cs.nextSeq
+		return batch, false
+	}
+	return nil, s.closed
 }
 
 // streamContainer holds one container's log ring, persisted file handle, and
@@ -53,6 +77,8 @@ type streamContainer struct {
 
 	mu      sync.Mutex
 	entries []logsEntry
+	baseSeq uint64
+	nextSeq uint64
 	bytes   int64
 	subs    map[*streamSub]struct{}
 	running bool
@@ -127,6 +153,16 @@ func (e *Engine) logsEnsureLoadedLocked(cs *streamContainer) {
 	}
 	cs.entries = append(disk, cs.entries...)
 	cs.bytes += total
+	if len(cs.subs) == 0 && cs.baseSeq == 0 {
+		cs.nextSeq = uint64(len(cs.entries))
+	} else {
+		// Preserve existing subscriber sequence coordinates if disk was prepended.
+		shift := uint64(len(disk))
+		cs.nextSeq += shift
+		for sub := range cs.subs {
+			sub.cursor += shift
+		}
+	}
 	cs.trimLocked()
 	cs.mu.Unlock()
 }
@@ -139,6 +175,7 @@ func (cs *streamContainer) trimLocked() {
 	}
 	drop := len(cs.entries) / 2
 	cs.entries = append([]logsEntry(nil), cs.entries[drop:]...)
+	cs.baseSeq += uint64(drop)
 	var total int64
 	for _, ent := range cs.entries {
 		total += ent.approxBytes()
@@ -203,7 +240,10 @@ func (cs *streamContainer) signalStateChangeLocked() {
 func (cs *streamContainer) closeAllSubsLocked() {
 	for sub := range cs.subs {
 		delete(cs.subs, sub)
-		close(sub.ch)
+		if !sub.closed {
+			sub.closed = true
+			close(sub.notify)
+		}
 	}
 }
 
@@ -225,7 +265,11 @@ func (e *Engine) streamReadAndSubscribe(id string, subscribe bool) (hist []logsE
 		hist = append([]logsEntry(nil), cs.entries...)
 	}
 	if subscribe {
-		sub = &streamSub{ch: make(chan logsEntry, streamSubBuffer)}
+		sub = &streamSub{
+			cs:     cs,
+			cursor: cs.nextSeq,
+			notify: make(chan struct{}, 1),
+		}
 		cs.subs[sub] = struct{}{}
 	}
 	cs.mu.Unlock()
@@ -274,17 +318,15 @@ func (e *Engine) onRunnerOutput(id string, o sandbox.Output) {
 	for _, ent := range entries {
 		cs.entries = append(cs.entries, ent)
 		cs.bytes += ent.approxBytes()
-		for sub := range cs.subs {
-			select {
-			case sub.ch <- ent:
-			default:
-				// Drop slow subscriber so the supervisor pump never blocks.
-				delete(cs.subs, sub)
-				close(sub.ch)
-			}
+	}
+	cs.nextSeq += uint64(len(entries))
+	cs.trimLocked()
+	for sub := range cs.subs {
+		select {
+		case sub.notify <- struct{}{}:
+		default:
 		}
 	}
-	cs.trimLocked()
 	cs.mu.Unlock()
 	cs.fileMu.Unlock()
 }

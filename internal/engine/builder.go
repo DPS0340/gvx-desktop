@@ -748,11 +748,13 @@ func pipeHalfClose(client, backend net.Conn) {
 		_ = c.Close()
 	}
 
+	clientDone := make(chan struct{})
 	backendDone := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer close(clientDone)
 		_, err := io.Copy(backend, client)
 		if err != nil {
 			_ = backend.Close()
@@ -768,8 +770,13 @@ func pipeHalfClose(client, backend net.Conn) {
 		_, _ = io.Copy(client, backend)
 		closeWrite(client)
 		close(backendDone)
-		_ = client.Close()
 		_ = backend.Close()
+		// Drain unread client bytes briefly before Close so the kernel sends
+		// a clean FIN instead of a TCP RST that could drop buffered response frames.
+		_ = client.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		<-clientDone
+		_, _ = io.Copy(io.Discard, io.LimitReader(client, 64*1024))
+		_ = client.Close()
 	}()
 	wg.Wait()
 }

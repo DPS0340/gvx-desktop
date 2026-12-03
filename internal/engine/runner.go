@@ -97,6 +97,12 @@ type ImagePushRunner interface {
 	PushImage(ctx context.Context, opts rungv.PushOptions, line func(string)) error
 }
 
+// ImagePullAuthRunner is a Runner that accepts per-request Docker
+// X-Registry-Auth credentials on image pulls.
+type ImagePullAuthRunner interface {
+	PullWithAuth(ctx context.Context, ref, platform, authPayload string, line func(string)) error
+}
+
 // rungvRunner is the real Runner: a supervisor of its own over rungv.
 type rungvRunner struct {
 	sup    *sandbox.Supervisor

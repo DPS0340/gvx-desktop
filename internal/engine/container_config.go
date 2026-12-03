@@ -857,16 +857,26 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 				return nil, errInvalid("invalid mount config for type \"bind\": field Source must not be empty")
 			}
 			statPath := m.Source
+			isSpecialSocket := false
 			if ds := effectiveDockerSocket(m.Source, opts); ds != "" {
 				statPath = ds
+				isSpecialSocket = true
 			} else if ss := effectiveSSHAuthSocket(m.Source, opts); ss != "" {
 				statPath = ss
+				isSpecialSocket = true
 			}
 			if _, err := os.Stat(statPath); err != nil {
 				if errors.Is(err, os.ErrNotExist) {
-					return nil, errInvalid("invalid mount config for type \"bind\": bind source path does not exist: %s", m.Source)
+					if !isSpecialSocket && m.BindOptions != nil && m.BindOptions.CreateMountpoint {
+						if mkErr := os.MkdirAll(m.Source, 0o755); mkErr != nil {
+							return nil, errInvalid("invalid mount config for type \"bind\": create mountpoint %s: %v", m.Source, mkErr)
+						}
+					} else {
+						return nil, errInvalid("invalid mount config for type \"bind\": bind source path does not exist: %s", m.Source)
+					}
+				} else {
+					return nil, errInvalid("invalid mount config for type \"bind\": %v", err)
 				}
-				return nil, errInvalid("invalid mount config for type \"bind\": %v", err)
 			}
 			pm := plannedMount{
 				point: MountPoint{

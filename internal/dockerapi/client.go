@@ -4,14 +4,15 @@
 package dockerapi
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -49,7 +50,7 @@ func New(host string) (*Client, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
-	return &Client{http: &http.Client{Transport: tr, Timeout: 15 * time.Second}, base: base, dial: dial}, nil
+	return &Client{http: &http.Client{Transport: tr}, base: base, dial: dial}, nil
 }
 
 func parseHost(host string) (network, addr, base string, err error) {
@@ -102,12 +103,29 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
+const defaultRequestTimeout = 15 * time.Second
+
+// withDefaultTimeout applies a 15-second fallback deadline only when the caller
+// did not already set a deadline on ctx, so explicit longer timeouts (such as
+// Restart, PruneImages, or Logs) are honored.
+func withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultRequestTimeout)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, out any) error {
-	body, err := c.send(ctx, method, path)
+	reqCtx, cancel := withDefaultTimeout(ctx)
+	defer cancel()
+	body, err := c.send(reqCtx, method, path)
 	if err != nil || body == nil {
 		return err
 	}
-	defer body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(body, 4096))
+		_ = body.Close()
+	}()
 	if out == nil {
 		_, _ = io.Copy(io.Discard, body)
 		return nil
@@ -118,27 +136,33 @@ func (c *Client) do(ctx context.Context, method, path string, out any) error {
 // send makes a request and returns the body of a successful answer, which
 // the caller closes, or nil for a 304, which has none.
 func (c *Client) send(ctx context.Context, method, path string) (io.ReadCloser, error) {
+	body, _, err := c.sendWithHeader(ctx, method, path)
+	return body, err
+}
+
+func (c *Client) sendWithHeader(ctx context.Context, method, path string) (io.ReadCloser, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if res.StatusCode < 300 {
-		return res.Body, nil
+		return res.Body, res.Header, nil
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotModified {
-		return nil, nil
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		return nil, res.Header, nil
 	}
 	var e apiError
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 64*1024))
 	if json.Unmarshal(body, &e) == nil && e.Message != "" {
-		return nil, fmt.Errorf("%s", e.Message)
+		return nil, res.Header, fmt.Errorf("%s", e.Message)
 	}
-	return nil, fmt.Errorf("%s %s: %s", method, path, res.Status)
+	return nil, res.Header, fmt.Errorf("%s %s: %s", method, path, res.Status)
 }
 
 // Ping checks that the engine answers.
@@ -364,8 +388,10 @@ const maxLogBytes = 4 << 20
 // Logs reads the last tail lines a container wrote to its standard output
 // and error, oldest first, with the time of each.
 func (c *Client) Logs(ctx context.Context, id string, tail int) ([]LogLine, error) {
+	reqCtx, cancel := withDefaultTimeout(ctx)
+	defer cancel()
 	path := fmt.Sprintf("/containers/%s/logs?stdout=1&stderr=1&timestamps=1&tail=%d", url.PathEscape(id), tail)
-	body, err := c.send(ctx, http.MethodGet, path)
+	body, hdr, err := c.sendWithHeader(reqCtx, http.MethodGet, path)
 	if err != nil || body == nil {
 		return nil, err
 	}
@@ -374,16 +400,36 @@ func (c *Client) Logs(ctx context.Context, id string, tail int) ([]LogLine, erro
 	if err != nil {
 		return nil, err
 	}
-	return parseLogs(raw), nil
+	return parseLogsWithContentType(raw, hdr.Get("Content-Type")), nil
 }
 
 // parseLogs splits what GET /containers/{id}/logs answers into lines. A
 // container without a terminal has its two streams multiplexed, each run of
-// bytes behind an eight-byte header: the stream (1 or 2), three zeros, and
+// bytes behind an eight-byte header: the stream (1, 2, or 3), three zeros, and
 // the run's length, big-endian. One with a terminal has a single stream,
-// sent as it is. With timestamps on, every line starts with an RFC 3339
-// time, which no header does.
+// sent as it is.
 func parseLogs(raw []byte) []LogLine {
+	return parseLogsWithContentType(raw, "")
+}
+
+func parseLogsWithContentType(raw []byte, contentType string) []LogLine {
+	isMux := false
+	hasExplicitType := false
+	if contentType != "" {
+		if mt, _, err := mime.ParseMediaType(contentType); err == nil {
+			switch mt {
+			case "application/vnd.docker.multiplexed-stream":
+				isMux = true
+				hasExplicitType = true
+			case "application/vnd.docker.raw-stream":
+				isMux = false
+				hasExplicitType = true
+			}
+		}
+	}
+	if !hasExplicitType {
+		isMux = multiplexed(raw)
+	}
 	var out []LogLine
 	pending := [3][]byte{}
 	emit := func(stream byte, b []byte) {
@@ -399,12 +445,17 @@ func parseLogs(raw []byte) []LogLine {
 			out = append(out, logLine(stream == 2, line))
 		}
 	}
-	if multiplexed(raw) {
+	if isMux {
 		for len(raw) >= 8 {
 			stream, n := raw[0], int(binary.BigEndian.Uint32(raw[4:8]))
 			raw = raw[8:]
 			n = min(n, len(raw))
-			if stream > 2 {
+			switch stream {
+			case 2, 3:
+				stream = 2
+			case 0, 1:
+				stream = 1
+			default:
 				stream = 1
 			}
 			emit(stream, raw[:n])
@@ -423,7 +474,7 @@ func parseLogs(raw []byte) []LogLine {
 
 // multiplexed reports whether raw starts with a stream header.
 func multiplexed(raw []byte) bool {
-	return len(raw) >= 8 && raw[0] <= 2 && raw[1] == 0 && raw[2] == 0 && raw[3] == 0
+	return len(raw) >= 8 && raw[0] <= 3 && raw[1] == 0 && raw[2] == 0 && raw[3] == 0
 }
 
 // logLine splits the time from the front of a line.
@@ -529,10 +580,11 @@ func escapeImagePath(name string) string {
 	return strings.Join(parts, "/")
 }
 
-// Images lists the engine's images.
+// Images lists the engine's images (requesting manifests for API 1.47+ so
+// Architecture() works against containerd-backed dockerd as well as GVX).
 func (c *Client) Images(ctx context.Context) ([]Image, error) {
 	var out []Image
-	err := c.do(ctx, http.MethodGet, "/images/json", &out)
+	err := c.do(ctx, http.MethodGet, "/images/json?manifests=1", &out)
 	return out, err
 }
 
@@ -703,13 +755,8 @@ func (c *Client) stream(ctx context.Context, path string, line func(string), hea
 		op, _, _ := strings.Cut(path, "?")
 		return fmt.Errorf("POST %s: %s", op, res.Status)
 	}
-	sc := bufio.NewScanner(res.Body)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		raw := strings.TrimSpace(sc.Text())
-		if raw == "" {
-			continue
-		}
+	dec := json.NewDecoder(res.Body)
+	for {
 		var ev struct {
 			Status      string `json:"status"`
 			ID          string `json:"id"`
@@ -719,8 +766,11 @@ func (c *Client) stream(ctx context.Context, path string, line func(string), hea
 				Message string `json:"message"`
 			} `json:"errorDetail"`
 		}
-		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
-			continue
+		if err := dec.Decode(&ev); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
 		if msg := ev.ErrorDetail.Message; msg != "" {
 			return fmt.Errorf("%s", msg)
@@ -745,7 +795,6 @@ func (c *Client) stream(ctx context.Context, path string, line func(string), hea
 			line(strings.Join(parts, " "))
 		}
 	}
-	return sc.Err()
 }
 
 // Network is an entry of GET /networks.

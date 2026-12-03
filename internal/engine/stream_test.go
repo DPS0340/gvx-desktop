@@ -640,19 +640,19 @@ func TestLogsSinceUntilAndAttachLegacyVersionAndSlowSub(t *testing.T) {
 		t.Fatalf("v1.41 logs=1 stdout = %q, want %q", gotOut, "early\nlate\n")
 	}
 
-	// Slow subscriber overflow drops the subscriber without blocking onRunnerOutput.
+	// Burst output (>256 lines) must not drop subscribers or block onRunnerOutput.
 	_, sub, unsub := te.streamReadAndSubscribe(id, true)
 	defer unsub()
-	for range streamSubBuffer + 50 {
+	const burstLines = 400
+	for range burstLines {
 		te.onRunnerOutput(id, sandbox.Output{Stream: sandbox.Stdout, Data: []byte("x\n")})
 	}
-	// Channel must eventually close due to overflow.
-	drained := 0
-	for range sub.ch {
-		drained++
+	batch, eof := sub.drain()
+	if eof {
+		t.Fatalf("subscriber unexpectedly reached EOF during live burst")
 	}
-	if drained != streamSubBuffer {
-		t.Fatalf("drained %d entries, want %d", drained, streamSubBuffer)
+	if len(batch) != burstLines {
+		t.Fatalf("drained %d entries, want %d", len(batch), burstLines)
 	}
 
 	// attachParseDetachKeys checks.

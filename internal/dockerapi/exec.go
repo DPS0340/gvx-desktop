@@ -69,16 +69,22 @@ func (c *Client) Exec(ctx context.Context, id string, cmd, env []string, cols, r
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
 	if err := req.Write(conn); err != nil {
+		stopCancel()
 		conn.Close()
 		return nil, err
 	}
 	br := bufio.NewReader(conn)
 	res, err := http.ReadResponse(br, req)
 	if err != nil {
+		stopCancel()
 		conn.Close()
 		return nil, err
 	}
+	stopCancel()
 	if res.StatusCode != http.StatusSwitchingProtocols && res.StatusCode != http.StatusOK {
 		defer conn.Close()
 		msg, _ := io.ReadAll(io.LimitReader(res.Body, 64*1024))
@@ -106,11 +112,13 @@ func (c *Client) ExecDetached(ctx context.Context, id string, cmd []string) erro
 
 // postJSON posts in as JSON and decodes the answer into out.
 func (c *Client) postJSON(ctx context.Context, path string, in, out any) error {
+	reqCtx, cancel := withDefaultTimeout(ctx)
+	defer cancel()
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -119,7 +127,10 @@ func (c *Client) postJSON(ctx context.Context, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		_ = res.Body.Close()
+	}()
 	if res.StatusCode >= 300 {
 		var e apiError
 		msg, _ := io.ReadAll(io.LimitReader(res.Body, 64*1024))

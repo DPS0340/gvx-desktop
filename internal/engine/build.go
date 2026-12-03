@@ -7,6 +7,7 @@ import (
 	"compress/bzip2"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,30 +39,52 @@ const (
 
 // buildOptions holds the parsed query parameters of POST /build.
 type buildOptions struct {
-	Dockerfile string
-	Tags       []string
-	BuildArgs  map[string]string
-	Labels     map[string]string
-	Target     string
-	NoCache    bool
-	Pull       bool
-	Platform   string
-	Quiet      bool
+	Dockerfile     string
+	Tags           []string
+	BuildArgs      map[string]string
+	Labels         map[string]string
+	Target         string
+	NoCache        bool
+	Pull           bool
+	Platform       string
+	NetworkMode    string
+	Quiet          bool
+	RegistryConfig []byte // normalized Docker config.json bytes from X-Registry-Config
 }
 
 func parseBuildRequest(r *http.Request) (buildOptions, error) {
 	q := r.URL.Query()
+	if strings.TrimSpace(q.Get("version")) == "2" || strings.TrimSpace(q.Get("session")) != "" {
+		return buildOptions{}, errBuildDriverNotSupported()
+	}
 	if strings.TrimSpace(q.Get("remote")) != "" {
 		return buildOptions{}, errNotSupported("Remote build contexts")
 	}
 
+	netMode := strings.ToLower(strings.TrimSpace(q.Get("networkmode")))
+	switch netMode {
+	case "", "default", "bridge":
+		netMode = ""
+	case "none", "host":
+		// Supported via BuildKit force-network-mode.
+	default:
+		return buildOptions{}, errNotSupported("Build network mode " + netMode)
+	}
+
+	regCfg, err := parseRegistryConfigHeader(r.Header.Get("X-Registry-Config"))
+	if err != nil {
+		return buildOptions{}, err
+	}
+
 	opts := buildOptions{
-		Dockerfile: strings.TrimSpace(q.Get("dockerfile")),
-		Target:     strings.TrimSpace(q.Get("target")),
-		NoCache:    queryBool(r, "nocache"),
-		Pull:       queryBool(r, "pull"),
-		Platform:   strings.TrimSpace(q.Get("platform")),
-		Quiet:      queryBool(r, "q"),
+		Dockerfile:     strings.TrimSpace(q.Get("dockerfile")),
+		Target:         strings.TrimSpace(q.Get("target")),
+		NoCache:        queryBool(r, "nocache"),
+		Pull:           queryBool(r, "pull"),
+		Platform:       strings.TrimSpace(q.Get("platform")),
+		NetworkMode:    netMode,
+		Quiet:          queryBool(r, "q"),
+		RegistryConfig: regCfg,
 	}
 
 	df, err := cleanBuildDockerfile(opts.Dockerfile)
@@ -169,6 +192,9 @@ func buildctlArgs(addr string, opts buildOptions) []string {
 	}
 	if opts.Platform != "" {
 		args = append(args, "--opt", "platform="+opts.Platform)
+	}
+	if opts.NetworkMode != "" {
+		args = append(args, "--opt", "force-network-mode="+opts.NetworkMode)
 	}
 	if opts.Pull {
 		args = append(args, "--opt", "image-resolve-mode=pull")
@@ -831,6 +857,25 @@ func (e *Engine) imageBuild(w http.ResponseWriter, r *http.Request) {
 		e.runner.Forget(jobID)
 	}()
 
+	mounts := []sandbox.Mount{
+		{Type: sandbox.MountBind, Source: ctxDir, Target: "/ctx", ReadOnly: true},
+		{Type: sandbox.MountBind, Source: outDir, Target: "/out"},
+	}
+	var env []string
+	if len(opts.RegistryConfig) > 0 {
+		authDir := filepath.Join(workDir, "auth")
+		if err := os.MkdirAll(authDir, 0o700); err != nil {
+			sw.err(1, fmt.Sprintf("prepare build auth config: %v", err))
+			return
+		}
+		if err := os.WriteFile(filepath.Join(authDir, "config.json"), opts.RegistryConfig, 0o600); err != nil {
+			sw.err(1, fmt.Sprintf("write build auth config: %v", err))
+			return
+		}
+		mounts = append(mounts, sandbox.Mount{Type: sandbox.MountBind, Source: authDir, Target: "/auth", ReadOnly: true})
+		env = append(env, "DOCKER_CONFIG=/auth")
+	}
+
 	spec := sandbox.Spec{
 		ID:            jobID,
 		Name:          "gvxd-buildctl-" + suffix,
@@ -839,11 +884,9 @@ func (e *Engine) imageBuild(w http.ResponseWriter, r *http.Request) {
 		SetEntrypoint: true,
 		Entrypoint:    "buildctl",
 		Command:       rungv.FormatArgs(args),
+		Env:           env,
 		UnixForwards:  unixForwards,
-		Mounts: []sandbox.Mount{
-			{Type: sandbox.MountBind, Source: ctxDir, Target: "/ctx", ReadOnly: true},
-			{Type: sandbox.MountBind, Source: outDir, Target: "/out"},
-		},
+		Mounts:        mounts,
 	}
 
 	if err := e.runner.Start(spec); err != nil {
@@ -884,8 +927,19 @@ func (e *Engine) imageBuild(w http.ResponseWriter, r *http.Request) {
 		sw.err(1, fmt.Sprintf("open built image archive: %v", err))
 		return
 	}
+	targetArch := parsePlatformArch(opts.Platform)
+	if targetArch == "" {
+		if arches := detectArchiveArches(f); len(arches) > 0 {
+			targetArch = arches[0]
+		}
+		_, _ = f.Seek(0, io.SeekStart)
+	}
+	if targetArch == "" {
+		targetArch = hostImageArch
+	}
+
 	var loadedRef string
-	loadErr := e.runner.LoadImages(r.Context(), f, func(line string) {
+	loadErr := e.loadImagesInArch(r.Context(), targetArch, f, func(line string) {
 		line = strings.TrimSpace(line)
 		if rest, ok := strings.CutPrefix(line, "Loaded image: "); ok {
 			loadedRef = strings.TrimSpace(rest)
@@ -908,7 +962,11 @@ func (e *Engine) imageBuild(w http.ResponseWriter, r *http.Request) {
 		sourceRef = imgID
 	}
 	if sourceRef != "" {
-		if ins, err := e.imageConfig(r.Context(), sourceRef); err == nil {
+		lookupPlatform := opts.Platform
+		if lookupPlatform == "" && targetArch != "" && targetArch != hostImageArch {
+			lookupPlatform = "linux/" + targetArch
+		}
+		if ins, _, err := e.lookupImageForPlatform(r.Context(), sourceRef, lookupPlatform); err == nil {
 			if ins.ID != "" {
 				imgID = ins.ID
 			}
@@ -918,7 +976,7 @@ func (e *Engine) imageBuild(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := e.tagBuiltImage(r.Context(), sourceRef, imgID, opts.Tags); err != nil {
+	if err := e.tagBuiltImageInArch(r.Context(), targetArch, sourceRef, imgID, opts.Tags); err != nil {
 		sw.err(1, fmt.Sprintf("tag built image: %v", err))
 		return
 	}
@@ -953,8 +1011,9 @@ func firstOrEmpty(s []string) string {
 	return s[0]
 }
 
-// tagBuiltImage ensures every requested tag points at the newly loaded image.
-func (e *Engine) tagBuiltImage(ctx context.Context, sourceRef, imgID string, tags []string) error {
+// tagBuiltImageInArch ensures every requested tag points at the newly loaded image
+// in the target architecture namespace.
+func (e *Engine) tagBuiltImageInArch(ctx context.Context, arch, sourceRef, imgID string, tags []string) error {
 	if len(tags) == 0 {
 		return nil
 	}
@@ -970,9 +1029,9 @@ func (e *Engine) tagBuiltImage(ctx context.Context, sourceRef, imgID string, tag
 		if i == 0 && src != "" && normalizeImageRef(src) == normalizeImageRef(target) {
 			continue
 		}
-		if err := e.runner.TagImage(ctx, src, target); err != nil {
+		if err := e.tagImageInArch(ctx, arch, src, target); err != nil {
 			if imgID != "" && imgID != src {
-				if err2 := e.runner.TagImage(ctx, imgID, target); err2 == nil {
+				if err2 := e.tagImageInArch(ctx, arch, imgID, target); err2 == nil {
 					continue
 				}
 			}
@@ -980,6 +1039,92 @@ func (e *Engine) tagBuiltImage(ctx context.Context, sourceRef, imgID string, tag
 		}
 	}
 	return nil
+}
+
+// parseRegistryConfigHeader decodes Docker's X-Registry-Config header (base64
+// JSON map of registry -> auth entry, optionally wrapped in {"configs": ...})
+// into a normalized Docker config.json payload ({"auths": ...}). Returns nil
+// when the header is empty or contains no credentials.
+func parseRegistryConfigHeader(raw string) ([]byte, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	var decoded []byte
+	if strings.HasPrefix(s, "{") || s == "null" {
+		decoded = []byte(s)
+	} else {
+		for _, enc := range []*base64.Encoding{
+			base64.URLEncoding,
+			base64.RawURLEncoding,
+			base64.StdEncoding,
+			base64.RawStdEncoding,
+		} {
+			if b, err := enc.DecodeString(s); err == nil {
+				trimmed := strings.TrimSpace(string(b))
+				if trimmed == "" || trimmed == "null" || strings.HasPrefix(trimmed, "{") {
+					decoded = []byte(trimmed)
+					break
+				}
+			}
+		}
+		if decoded == nil {
+			return nil, errInvalid("invalid X-Registry-Config header")
+		}
+	}
+	trimmed := strings.TrimSpace(string(decoded))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	type regEntry struct {
+		Username      string `json:"username"`
+		Password      string `json:"password"`
+		Auth          string `json:"auth"`
+		IdentityToken string `json:"identitytoken"`
+		ServerAddress string `json:"serveraddress"`
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &rawMap); err != nil {
+		return nil, errInvalid("invalid X-Registry-Config header")
+	}
+	// Docker CLI sometimes wraps entries under {"configs": {...}}.
+	if cfgRaw, ok := rawMap["configs"]; ok && len(rawMap) == 1 {
+		var inner map[string]json.RawMessage
+		if err := json.Unmarshal(cfgRaw, &inner); err == nil {
+			rawMap = inner
+		}
+	}
+	auths := map[string]map[string]string{}
+	for host, entryRaw := range rawMap {
+		var e regEntry
+		if err := json.Unmarshal(entryRaw, &e); err != nil {
+			continue
+		}
+		item := map[string]string{}
+		if e.Auth != "" {
+			item["auth"] = e.Auth
+		} else if e.Username != "" || e.Password != "" {
+			item["auth"] = base64.StdEncoding.EncodeToString([]byte(e.Username + ":" + e.Password))
+		}
+		if e.IdentityToken != "" {
+			item["identitytoken"] = e.IdentityToken
+		}
+		if len(item) == 0 {
+			continue
+		}
+		key := strings.TrimSpace(host)
+		if key == "" {
+			key = strings.TrimSpace(e.ServerAddress)
+		}
+		if key == "" {
+			continue
+		}
+		auths[key] = item
+	}
+	if len(auths) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(map[string]any{"auths": auths})
 }
 
 // extractTarImageID reads manifest.json from a Docker save tarball and returns

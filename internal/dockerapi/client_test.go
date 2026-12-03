@@ -348,7 +348,7 @@ func TestImagesInspectRemovePruneAndPull(t *testing.T) {
 		t.Errorf("pull lines: %v", lines)
 	}
 	want := []string{
-		"GET /images/json",
+		"GET /images/json?manifests=1",
 		"GET /images/ghcr.io/org/app:1.0/json",
 		"DELETE /images/ghcr.io/org/app:1.0?force=1",
 		"POST /images/prune",

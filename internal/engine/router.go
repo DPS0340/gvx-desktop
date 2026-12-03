@@ -112,10 +112,10 @@ var routes = []route{
 	{"GET", "/networks", (*Engine).networkList},
 	{"POST", "/networks/create", (*Engine).networkCreate},
 	{"POST", "/networks/prune", (*Engine).networkPrune},
-	{"GET", "/networks/{id}", (*Engine).networkInspect},
-	{"DELETE", "/networks/{id}", (*Engine).networkDelete},
-	{"POST", "/networks/{id}/connect", (*Engine).networkConnect},
-	{"POST", "/networks/{id}/disconnect", (*Engine).networkDisconnect},
+	{"GET", "/networks/{id...}", (*Engine).networkInspect},
+	{"DELETE", "/networks/{id...}", (*Engine).networkDelete},
+	{"POST", "/networks/{id...}/connect", (*Engine).networkConnect},
+	{"POST", "/networks/{id...}/disconnect", (*Engine).networkDisconnect},
 }
 
 // unsupportedPrefixes answer 501 for every endpoint under them.
@@ -139,25 +139,47 @@ var compiled = func() [][]string {
 }()
 
 func (e *Engine) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	p := stripVersion(cleanPath(r.URL.Path))
+	cleaned := cleanPath(r.URL.Path)
+	ver := pathVersion(cleaned)
+	p := stripVersion(cleaned)
+	h := w.Header()
+	h.Set("Api-Version", APIVersion)
+	h.Set("Ostype", "linux")
+	h.Set("Docker-Experimental", "true")
 	e.logf("engine: %s %s", r.Method, r.URL.RequestURI())
 	if !e.isOpen() {
 		writeError(w, r, &apiError{http.StatusServiceUnavailable, "GVX Desktop's sandbox engine is not running."})
 		return
 	}
-	segs := strings.Split(strings.Trim(p, "/"), "/")
-	for i, rt := range routes {
-		if rt.method != r.Method {
-			continue
+	if ver != "" && p != "/_ping" {
+		if !versionAtLeast(ver, MinAPIVersion) {
+			writeError(w, r, errInvalid("client version %s is too old. Minimum supported API version is %s", ver, MinAPIVersion))
+			return
 		}
+		if versionGreater(ver, APIVersion) {
+			writeError(w, r, errInvalid("client version %s is too new. Maximum supported API version is %s", ver, APIVersion))
+			return
+		}
+	}
+	segs := strings.Split(strings.Trim(p, "/"), "/")
+	var methodMismatch bool
+	for i, rt := range routes {
 		vars, ok := matchSegments(compiled[i], segs)
 		if !ok {
+			continue
+		}
+		if rt.method != r.Method {
+			methodMismatch = true
 			continue
 		}
 		for k, v := range vars {
 			r.SetPathValue(k, v)
 		}
 		rt.handle(e, w, r)
+		return
+	}
+	if methodMismatch {
+		writeError(w, r, &apiError{http.StatusMethodNotAllowed, "method not allowed"})
 		return
 	}
 	for _, u := range unsupportedPrefixes {
@@ -281,6 +303,13 @@ func versionAtLeast(v, min string) bool {
 	vMaj, vMin := splitVersion(v)
 	mMaj, mMin := splitVersion(min)
 	return vMaj > mMaj || vMaj == mMaj && vMin >= mMin
+}
+
+// versionGreater reports whether API version a is strictly newer than b.
+func versionGreater(a, b string) bool {
+	aMaj, aMin := splitVersion(a)
+	bMaj, bMin := splitVersion(b)
+	return aMaj > bMaj || aMaj == bMaj && aMin > bMin
 }
 
 func splitVersion(v string) (int, int) {

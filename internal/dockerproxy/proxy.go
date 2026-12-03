@@ -84,11 +84,22 @@ type Proxy struct {
 	tracked     map[net.Conn]struct{}
 }
 
+type dialError struct {
+	err error
+}
+
+func (e *dialError) Error() string { return e.err.Error() }
+func (e *dialError) Unwrap() error { return e.err }
+
 // New returns a Proxy forwarding to connections opened by dial.
 func New(dial func(ctx context.Context) (net.Conn, error)) *Proxy {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dial(ctx)
+			conn, err := dial(ctx)
+			if err != nil {
+				return nil, &dialError{err: err}
+			}
+			return conn, nil
 		},
 		DisableCompression:  true,
 		MaxIdleConns:        32,
@@ -121,7 +132,11 @@ func New(dial func(ctx context.Context) (net.Conn, error)) *Proxy {
 			if r.Context().Err() != nil {
 				return
 			}
-			writeDockerError(w, r, http.StatusServiceUnavailable, ErrNotRunningMessage)
+			if _, ok := errors.AsType[*dialError](err); ok {
+				writeDockerError(w, r, http.StatusServiceUnavailable, ErrNotRunningMessage)
+				return
+			}
+			writeDockerError(w, r, http.StatusBadGateway, err.Error())
 		},
 	}
 	return p
@@ -342,6 +357,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Docker streaming endpoints like POST /images/load and POST /build write
+	// response headers and progress JSON while the request tar body is still
+	// uploading, which requires HTTP/1.1 full-duplex mode in net/http.Server.
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	rec := &statusRecorder{ResponseWriter: w}
 	p.rp.ServeHTTP(rec, r)
 	if rec.status >= 200 && rec.status < 300 && isMutating(r.Method, stripped) {
@@ -386,6 +405,8 @@ func (p *Proxy) checkCreate(w http.ResponseWriter, r *http.Request) (*http.Reque
 	r.ContentLength = int64(len(buf))
 	r.TransferEncoding = nil
 	r.Trailer = nil
+	r.Header.Del("Transfer-Encoding")
+	r.Header.Set("Content-Length", strconv.Itoa(len(buf)))
 	return r, true
 }
 
@@ -436,7 +457,7 @@ func (p *Proxy) serveHijack(w http.ResponseWriter, r *http.Request, stripped str
 	}()
 
 	if err := writeRequestRaw(backendConn, r, reqBody); err != nil {
-		writeDockerError(w, r, http.StatusServiceUnavailable, ErrNotRunningMessage)
+		writeDockerError(w, r, http.StatusBadGateway, err.Error())
 		return
 	}
 
@@ -449,7 +470,7 @@ func (p *Proxy) serveHijack(w http.ResponseWriter, r *http.Request, stripped str
 	for {
 		rawHead, status, contentType, err = readRawResponseHead(backendBR)
 		if err != nil {
-			writeDockerError(w, r, http.StatusServiceUnavailable, ErrNotRunningMessage)
+			writeDockerError(w, r, http.StatusBadGateway, err.Error())
 			return
 		}
 		if status >= 100 && status <= 199 && status != http.StatusSwitchingProtocols {
@@ -495,11 +516,13 @@ func (p *Proxy) serveHijack(w http.ResponseWriter, r *http.Request, stripped str
 		return
 	}
 
+	clientDone := make(chan struct{})
 	backendDone := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer close(clientDone)
 		// Read from clientRW.Reader directly so bytes buffered past the request
 		// headers (or held by net/http's connReader) are never lost.
 		_, err := io.Copy(backendConn, clientRW.Reader)
@@ -522,12 +545,16 @@ func (p *Proxy) serveHijack(w http.ResponseWriter, r *http.Request, stripped str
 		// Read from backendBR directly so bytes buffered past the response
 		// headers are never lost. Once the backend stream ends for any reason,
 		// half-close clientConn so buffered output flushes cleanly, wake
-		// waitPeerClose, and close both conns so client->backend cannot block.
+		// waitPeerClose, close backendConn, and briefly drain unread client
+		// bytes before closing clientConn to avoid a TCP RST dropping output.
 		_, _ = io.Copy(clientConn, backendBR)
 		closeWrite(clientConn)
 		close(backendDone)
-		_ = clientConn.Close()
 		_ = backendConn.Close()
+		_ = clientConn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		<-clientDone
+		_, _ = io.Copy(io.Discard, io.LimitReader(clientConn, 64*1024))
+		_ = clientConn.Close()
 	}()
 	wg.Wait()
 }

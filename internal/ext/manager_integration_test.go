@@ -3490,6 +3490,8 @@ func dockerDo(ctx context.Context, method, p, body string) (int, string, error) 
 			return (&net.Dialer{}).DialContext(c, "unix", sock)
 		}
 		base = "http://docker"
+	} else if rest, ok := strings.CutPrefix(ep, "tcp://"); ok {
+		base = "http://" + rest
 	}
 	var r io.Reader
 	if body != "" {
@@ -3839,6 +3841,8 @@ func dockerDo(ctx context.Context, method, p, body string) (int, []byte, error) 
 			return (&net.Dialer{}).DialContext(c, "unix", sock)
 		}
 		base = "http://docker"
+	} else if rest, ok := strings.CutPrefix(ep, "tcp://"); ok {
+		base = "http://" + rest
 	}
 	var r *bytes.Buffer
 	if body != "" {

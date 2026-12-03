@@ -7,16 +7,13 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -195,10 +192,35 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	guestPath = path.Clean(guestPath)
-	if c.State.Status != StatusRunning {
-		e.containerArchiveStoppedPut(w, r, c, rawPath, guestPath)
+	if c.HostConfig.ReadonlyRootfs {
+		writeError(w, r, &apiError{http.StatusForbidden, "container rootfs is marked read-only"})
 		return
 	}
+
+	opts := rungv.CopyOptions{
+		Archive:        queryBool(r, "copyUIDGID"),
+		NoOverwriteDir: queryBool(r, "noOverwriteDirNonDir"),
+	}
+
+	if c.State.Status != StatusRunning {
+		bodyReader, decompressTrack, cleanup, err := decompressArchiveBody(r.Body)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		defer cleanup()
+		if err := e.writeStoppedArchive(r.Context(), c, rawPath, guestPath, bodyReader, opts); err != nil {
+			if decompressTrack != nil && decompressTrack.err != nil {
+				writeError(w, r, errInvalid("invalid compressed archive: %v", decompressTrack.err))
+				return
+			}
+			writeError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	ctl := e.ctrControl(c)
 	if ctl == nil {
 		writeError(w, r, errConflict("Container %s was started without a control socket; restart it to use cp", c.ID))
@@ -222,10 +244,6 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	opts := rungv.CopyOptions{
-		Archive:        queryBool(r, "copyUIDGID"),
-		NoOverwriteDir: queryBool(r, "noOverwriteDirNonDir"),
-	}
 	if err := ctl.CopyTo(r.Context(), guestPath, bodyReader, opts); err != nil {
 		if decompressTrack != nil && decompressTrack.err != nil {
 			writeError(w, r, errInvalid("invalid compressed archive: %v", decompressTrack.err))
@@ -235,175 +253,6 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
-}
-
-func (e *Engine) containerArchiveStoppedPut(w http.ResponseWriter, r *http.Request, c Container, rawPath, guestPath string) {
-	if c.State.Status == StatusRestarting {
-		writeError(w, r, errConflict("Container %s is restarting, wait until the container is running", c.ID))
-		return
-	}
-	if c.State.Status == StatusRemoving {
-		writeError(w, r, errConflict("container %s is being removed", c.ID))
-		return
-	}
-	if c.HostConfig.ReadonlyRootfs {
-		writeError(w, r, &apiError{http.StatusForbidden, "container rootfs is marked read-only"})
-		return
-	}
-
-	// Best-effort validation against the stopped container's merged rootfs
-	// when the image is inspectable on disk.
-	if fs, err := e.openStoppedFS(r.Context(), c); err == nil {
-		_, _, st, statErr := fs.resolveAndStat(c, rawPath, guestPath)
-		fs.Close()
-		if statErr != nil {
-			writeError(w, r, statErr)
-			return
-		}
-		mode := os.FileMode(st.Mode)
-		if !mode.IsDir() && mode&os.ModeSymlink == 0 {
-			writeError(w, r, errInvalid("extraction point is not a directory"))
-			return
-		}
-	}
-
-	bodyReader, decompressTrack, cleanup, err := decompressArchiveBody(r.Body)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	defer cleanup()
-
-	sa := StagedArchive{
-		Path:           guestPath,
-		CopyUIDGID:     queryBool(r, "copyUIDGID"),
-		NoOverwriteDir: queryBool(r, "noOverwriteDirNonDir"),
-	}
-
-	if e.cfg.Dir != "" {
-		stageDir := e.path("staged-cp", c.ID)
-		if err := os.MkdirAll(stageDir, 0o700); err != nil {
-			writeError(w, r, err)
-			return
-		}
-		f, err := os.CreateTemp(stageDir, "cp-*.tar")
-		if err != nil {
-			writeError(w, r, err)
-			return
-		}
-		stageFile := f.Name()
-		_, copyErr := io.Copy(f, bodyReader)
-		closeErr := f.Close()
-		if copyErr != nil || closeErr != nil {
-			_ = os.Remove(stageFile)
-			if decompressTrack != nil && decompressTrack.err != nil {
-				writeError(w, r, errInvalid("invalid compressed archive: %v", decompressTrack.err))
-				return
-			}
-			if copyErr != nil {
-				writeError(w, r, errInvalid("invalid archive: %v", copyErr))
-			} else {
-				writeError(w, r, closeErr)
-			}
-			return
-		}
-		sa.File = stageFile
-	} else {
-		data, err := io.ReadAll(bodyReader)
-		if err != nil {
-			if decompressTrack != nil && decompressTrack.err != nil {
-				writeError(w, r, errInvalid("invalid compressed archive: %v", decompressTrack.err))
-				return
-			}
-			writeError(w, r, errInvalid("invalid archive: %v", err))
-			return
-		}
-		sa.Data = data
-	}
-
-	e.ctr.mu.Lock()
-	cur := e.ctr.byID[c.ID]
-	if cur == nil || cur.State.Status == StatusRemoving {
-		e.ctr.mu.Unlock()
-		if sa.File != "" {
-			_ = os.Remove(sa.File)
-		}
-		writeError(w, r, errNotFound("No such container: %s", c.ID))
-		return
-	}
-	cur.StagedArchives = append(cur.StagedArchives, sa)
-	_ = e.saveContainersLocked()
-	e.ctr.mu.Unlock()
-
-	w.WriteHeader(http.StatusOK)
-}
-
-func (e *Engine) applyStagedArchives(c Container) {
-	if len(c.StagedArchives) == 0 {
-		return
-	}
-	ctl := e.ctrControl(c)
-	if ctl == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	applied := 0
-	for _, sa := range c.StagedArchives {
-		var (
-			r   io.Reader
-			f   *os.File
-			err error
-		)
-		if sa.File != "" {
-			f, err = os.Open(sa.File)
-			if err != nil {
-				e.logf("engine: staged cp open %s (%s): %v", shortHex(c.ID), sa.Path, err)
-				break
-			}
-			r = f
-		} else {
-			r = bytes.NewReader(sa.Data)
-		}
-		opts := rungv.CopyOptions{
-			Archive:        sa.CopyUIDGID,
-			NoOverwriteDir: sa.NoOverwriteDir,
-		}
-		err = ctl.CopyTo(ctx, sa.Path, r, opts)
-		if f != nil {
-			_ = f.Close()
-		}
-		if err != nil {
-			e.logf("engine: staged cp apply %s (%s): %v", shortHex(c.ID), sa.Path, err)
-			break
-		}
-		if sa.File != "" {
-			_ = os.Remove(sa.File)
-		}
-		applied++
-	}
-	if applied == 0 {
-		return
-	}
-	e.ctr.mu.Lock()
-	if cur := e.ctr.byID[c.ID]; cur != nil && len(cur.StagedArchives) >= applied {
-		cur.StagedArchives = append([]StagedArchive(nil), cur.StagedArchives[applied:]...)
-		_ = e.saveContainersLocked()
-	}
-	e.ctr.mu.Unlock()
-	if applied == len(c.StagedArchives) && e.cfg.Dir != "" {
-		_ = os.Remove(filepath.Join(e.cfg.Dir, "staged-cp", c.ID))
-	}
-}
-
-func (e *Engine) dropStagedArchives(id string) {
-	if e.cfg.Dir == "" {
-		return
-	}
-	if err := os.RemoveAll(e.path("staged-cp", id)); err != nil {
-		e.logf("engine: cleanup staged-cp %s: %v", shortHex(id), fmt.Errorf("%w", err))
-	}
 }
 
 type trackingReader struct {

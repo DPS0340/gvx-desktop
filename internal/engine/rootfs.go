@@ -21,6 +21,7 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/ext4lite"
 	"github.com/ironpark/gvx-desktop/internal/overlay/guestcfg"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
+	gvxext4 "z.gfire.dev/gvx/pkg/sentry/fsimpl/ext4lite"
 )
 
 // rootfsDir holds the containers' root file system volumes.
@@ -48,7 +49,7 @@ func (e *Engine) removeRootfs(c Container) {
 	if !e.ownsRootfs(c.ID, c.Spec.RootfsVolume) {
 		return
 	}
-	if err := os.Remove(c.Spec.RootfsVolume); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := gvxext4.RemoveVolumeFile(c.Spec.RootfsVolume); err != nil && !errors.Is(err, os.ErrNotExist) {
 		e.logf("engine: remove the root file system of %s: %v", c.ID[:12], err)
 	}
 }

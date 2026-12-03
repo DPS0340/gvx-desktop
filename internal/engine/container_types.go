@@ -46,10 +46,6 @@ type Container struct {
 	// Runtime is "gvx" (empty) or "microvm".
 	Runtime string `json:"runtime,omitempty"`
 
-	// StagedArchives are PUT /containers/{id}/archive uploads queued while the
-	// container is created or stopped and replayed into the container on start.
-	StagedArchives []StagedArchive `json:"stagedArchives,omitempty"`
-
 	State        ContainerState `json:"state"` // relied on
 	RestartCount int            `json:"restartCount"`
 
@@ -77,13 +73,6 @@ func (c *Container) clone() Container {
 	}
 	cp.Mounts = slices.Clone(c.Mounts)
 	cp.AnonymousVolumes = slices.Clone(c.AnonymousVolumes)
-	if len(c.StagedArchives) > 0 {
-		cp.StagedArchives = make([]StagedArchive, len(c.StagedArchives))
-		for i, sa := range c.StagedArchives {
-			sa.Data = slices.Clone(sa.Data)
-			cp.StagedArchives[i] = sa
-		}
-	}
 	cp.Spec = c.Spec.Clone()
 	if c.State.Health != nil {
 		cp.State.Health = c.State.Health.clone()
@@ -246,16 +235,6 @@ type HostConfig struct {
 type LogConfig struct {
 	Type   string            `json:"Type"`
 	Config map[string]string `json:"Config"`
-}
-
-// StagedArchive is a tar archive uploaded via PUT /containers/{id}/archive
-// while a container is created/exited, applied on next start.
-type StagedArchive struct {
-	Path           string `json:"path"`
-	File           string `json:"file,omitempty"`
-	Data           []byte `json:"-"`
-	CopyUIDGID     bool   `json:"copyUIDGID,omitempty"`
-	NoOverwriteDir bool   `json:"noOverwriteDirNonDir,omitempty"`
 }
 
 func (h HostConfig) clone() HostConfig {

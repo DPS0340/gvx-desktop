@@ -177,26 +177,10 @@ func TestArchiveHeadGetPutAndErrors(t *testing.T) {
 	}
 	_, _ = te.do(t, http.MethodPost, "/containers/"+cid+"/unpause", nil)
 
-	// Stopped container: PUT stages archive and replays into ctl.CopyTo on next start.
+	// Stopped container without cached EROFS layers returns 409 (image not in cache).
+	// Real ext4lite RW upper extraction is tested in TestStoppedArchivePutExt4LiteRoundTrip.
 	_, _ = te.do(t, http.MethodPost, "/containers/"+cid+"/stop?t=0", nil)
-	ctl.mu.Lock()
-	ctl.copyToCalls = nil
-	ctl.mu.Unlock()
-	if st, b := te.do(t, http.MethodPut, "/containers/"+cid+"/archive?path=/tmp&copyUIDGID=1", []byte("STAGED-TAR")); st != http.StatusOK {
-		t.Fatalf("archive put stopped = %d %s, want 200", st, b)
-	}
-	if st, b := te.do(t, http.MethodPost, "/containers/"+cid+"/start", nil); st != http.StatusNoContent {
-		t.Fatalf("restart after staged put = %d %s", st, b)
-	}
-	ctl.mu.Lock()
-	stagedCalls := len(ctl.copyToCalls)
-	if stagedCalls != 1 {
-		ctl.mu.Unlock()
-		t.Fatalf("staged replay calls = %d, want 1", stagedCalls)
-	}
-	gotStaged := ctl.copyToCalls[0]
-	ctl.mu.Unlock()
-	if gotStaged.Dir != "/tmp" || !gotStaged.Opts.Archive || string(gotStaged.Data) != "STAGED-TAR" {
-		t.Fatalf("staged replay call = %+v, want Dir=/tmp Archive=true Data=STAGED-TAR", gotStaged)
+	if st, b := te.do(t, http.MethodPut, "/containers/"+cid+"/archive?path=/tmp", []byte("RAW")); st != http.StatusConflict {
+		t.Fatalf("archive put stopped without cache = %d %s, want 409", st, b)
 	}
 }

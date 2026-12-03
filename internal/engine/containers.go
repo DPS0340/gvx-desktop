@@ -692,9 +692,6 @@ func (e *Engine) startContainer(id string) error {
 	if snapshot.Config.Tty && snapshot.HostConfig.ConsoleSize[0] > 0 && snapshot.HostConfig.ConsoleSize[1] > 0 {
 		_ = e.ctrResize(snapshot, uint16(snapshot.HostConfig.ConsoleSize[0]), uint16(snapshot.HostConfig.ConsoleSize[1]))
 	}
-	if len(snapshot.StagedArchives) > 0 {
-		e.applyStagedArchives(snapshot)
-	}
 
 	st := e.ctrState(snapshot)
 	var (
@@ -872,7 +869,6 @@ func (e *Engine) removeContainerCleanup(ctx context.Context, id string, stopFirs
 		e.waitNotRunning(ctx, id)
 	}
 	e.dropExecsForContainer(id)
-	e.dropStagedArchives(id)
 	e.ctrForget(id, isMicroVM)
 	e.dropLogs(id)
 	e.leaveOverlay(id)

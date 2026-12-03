@@ -192,10 +192,6 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	guestPath = path.Clean(guestPath)
-	if c.HostConfig.ReadonlyRootfs {
-		writeError(w, r, &apiError{http.StatusForbidden, "container rootfs is marked read-only"})
-		return
-	}
 
 	opts := rungv.CopyOptions{
 		Archive:        queryBool(r, "copyUIDGID"),
@@ -216,6 +212,15 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, r, err)
 			return
+		}
+		// Drain trailing compressed framing/checksums so corrupt gzip/bzip2
+		// trailers after the tar EOF block are caught as 400 Bad Request.
+		if decompressTrack != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(bodyReader, 64*1024))
+			if decompressTrack.err != nil {
+				writeError(w, r, errInvalid("invalid compressed archive: %v", decompressTrack.err))
+				return
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		return

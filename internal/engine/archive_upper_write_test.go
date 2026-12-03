@@ -326,3 +326,112 @@ func TestStoppedArchivePutExt4LiteRoundTrip(t *testing.T) {
 		t.Fatalf("readonly PUT = %d %s, want 403", st, b)
 	}
 }
+
+func TestStoppedArchivePutSecurityAndEdgeCases(t *testing.T) {
+	te, _ := newFixtureEngine(t)
+	c := createFixture(t, te, "cp-sec", false)
+
+	// 1. Mode 0000 file (e.g. /etc/shadow) must stay 0000, not 0644; unsupported
+	// macOS/SELinux xattrs must be skipped without aborting; self-hardlink must not delete file.
+	var rawBuf bytes.Buffer
+	tw := tar.NewWriter(&rawBuf)
+	shadowBody := []byte("root:!:0:0:99999:7:::\n")
+	_ = tw.WriteHeader(&tar.Header{
+		Name:     "shadow",
+		Typeflag: tar.TypeReg,
+		Mode:     0o000,
+		Size:     int64(len(shadowBody)),
+		Format:   tar.FormatPAX,
+		PAXRecords: map[string]string{
+			"SCHILY.xattr.com.apple.provenance": "mac-meta",
+			"SCHILY.xattr.security.selinux":     "system_u:object_r:shadow_t:s0",
+			"SCHILY.xattr.user.ok":              "kept",
+		},
+	})
+	_, _ = tw.Write(shadowBody)
+	// Self-referential hardlink must not unlink shadow.
+	_ = tw.WriteHeader(&tar.Header{
+		Name:     "shadow",
+		Typeflag: tar.TypeLink,
+		Linkname: "shadow",
+	})
+	_ = tw.Close()
+
+	if st, b := te.do(t, http.MethodPut, "/containers/"+c.ID+"/archive?path=/etc", rawBuf.Bytes()); st != http.StatusOK {
+		t.Fatalf("PUT shadow with mode 0000 + macOS/SELinux xattrs = %d %s", st, b)
+	}
+	v, err := ext4lite.Open(c.Spec.RootfsVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ino, err := v.Lookup("/upper/etc/shadow")
+	if err != nil {
+		_ = v.Close()
+		t.Fatalf("Lookup /upper/etc/shadow: %v", err)
+	}
+	if ino.Mode&0o7777 != 0o000 {
+		_ = v.Close()
+		t.Fatalf("shadow mode = %#o, want 0000", ino.Mode&0o7777)
+	}
+	_ = v.Close()
+
+	// 2. Parent symlink inside destination must be rejected (matches rungv control_fs.go).
+	tarParentSym := buildTestTar(t, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{hdr: tar.Header{Name: "escape", Typeflag: tar.TypeSymlink, Linkname: "/etc"}},
+		{hdr: tar.Header{Name: "escape/pwned", Typeflag: tar.TypeReg}, body: "nope"},
+	})
+	if st, _ := te.do(t, http.MethodPut, "/containers/"+c.ID+"/archive?path=/opt", tarParentSym); st != http.StatusBadRequest {
+		t.Fatalf("parent symlink escape = %d, want 400", st)
+	}
+
+	// 3. Out-of-range device number (wrapping to 0:0 if cast blindly to uint32) -> 400.
+	tarBadDev := buildTestTar(t, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{hdr: tar.Header{Name: "baddev", Typeflag: tar.TypeChar, Devmajor: 1 << 32, Devminor: 0}},
+	})
+	if st, _ := te.do(t, http.MethodPut, "/containers/"+c.ID+"/archive?path=/opt", tarBadDev); st != http.StatusBadRequest {
+		t.Fatalf("overflow device number = %d, want 400", st)
+	}
+
+	// 4. Truncated tar payload -> 400 (not 500).
+	var truncBuf bytes.Buffer
+	ttw := tar.NewWriter(&truncBuf)
+	_ = ttw.WriteHeader(&tar.Header{Name: "half.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: 100})
+	_, _ = ttw.Write([]byte("only-10-by"))
+	if st, _ := te.do(t, http.MethodPut, "/containers/"+c.ID+"/archive?path=/opt", truncBuf.Bytes()); st != http.StatusBadRequest {
+		t.Fatalf("truncated tar = %d, want 400", st)
+	}
+
+	// 5. Mounted volume path on stopped container returns 409 Conflict (never silently shadowed).
+	if st, b := te.do(t, http.MethodPost, "/volumes/create", map[string]any{"Name": "cp-vol"}); st != http.StatusCreated {
+		t.Fatalf("create vol = %d %s", st, b)
+	}
+	st, crVol, rawVol := createTestContainer(t, te, "cp-mounted", map[string]any{
+		"Image": "gvxd-fixture:1",
+		"HostConfig": map[string]any{
+			"Binds": []string{"cp-vol:/data"},
+		},
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create mounted = %d %s", st, rawVol)
+	}
+	smallTar := buildTestTar(t, []struct {
+		hdr  tar.Header
+		body string
+	}{{hdr: tar.Header{Name: "a.txt", Typeflag: tar.TypeReg}, body: "x"}})
+	if st, b := te.do(t, http.MethodPut, "/containers/"+crVol.ID+"/archive?path=/data", smallTar); st != http.StatusConflict {
+		t.Fatalf("PUT into mounted volume on stopped container = %d %s, want 409", st, b)
+	}
+	nestedTar := buildTestTar(t, []struct {
+		hdr  tar.Header
+		body string
+	}{{hdr: tar.Header{Name: "data/a.txt", Typeflag: tar.TypeReg}, body: "x"}})
+	if st, b := te.do(t, http.MethodPut, "/containers/"+crVol.ID+"/archive?path=/", nestedTar); st != http.StatusConflict {
+		t.Fatalf("PUT targeting nested mounted volume on stopped container = %d %s, want 409", st, b)
+	}
+}

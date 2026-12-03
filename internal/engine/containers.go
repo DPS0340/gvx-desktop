@@ -28,15 +28,21 @@ const (
 	defaultRestartReset = 10 * time.Second
 )
 
+type rootfsLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // containerState is what the engine keeps of its containers.
 type containerState struct {
 	// portMu serializes port probing/allocation and reservation across
 	// concurrent startContainer calls. Lock order: portMu before mu.
 	portMu sync.Mutex
 
-	mu      sync.Mutex
-	byID    map[string]*Container
-	closing bool
+	mu          sync.Mutex
+	byID        map[string]*Container
+	rootfsLocks map[string]*rootfsLock
+	closing     bool
 
 	// Restart backoff parameters; zero values use the defaults above.
 	// Tests may set shorter values on a testEngine.
@@ -859,6 +865,31 @@ func (e *Engine) waitNotRunning(ctx context.Context, id string) {
 	}
 }
 
+func (e *Engine) lockContainerRootfs(id string) func() {
+	e.ctr.mu.Lock()
+	if e.ctr.rootfsLocks == nil {
+		e.ctr.rootfsLocks = map[string]*rootfsLock{}
+	}
+	rl := e.ctr.rootfsLocks[id]
+	if rl == nil {
+		rl = &rootfsLock{}
+		e.ctr.rootfsLocks[id] = rl
+	}
+	rl.refs++
+	e.ctr.mu.Unlock()
+
+	rl.mu.Lock()
+	return func() {
+		rl.mu.Unlock()
+		e.ctr.mu.Lock()
+		rl.refs--
+		if rl.refs == 0 && e.ctr.rootfsLocks[id] == rl {
+			delete(e.ctr.rootfsLocks, id)
+		}
+		e.ctr.mu.Unlock()
+	}
+}
+
 // removeContainerCleanup finishes removing a container whose status is already
 // StatusRemoving.
 func (e *Engine) removeContainerCleanup(ctx context.Context, id string, stopFirst, removeVols bool, anonVols []string, attrs map[string]string) {
@@ -890,7 +921,9 @@ func (e *Engine) removeContainerCleanup(ctx context.Context, id string, stopFirs
 		if removed.isMicroVM() {
 			e.removeMicroVMRootfs(removed.ID)
 		} else {
+			unlockRootfs := e.lockContainerRootfs(removed.ID)
 			e.removeRootfs(*removed) // a crash before this leaves it to sweepRootfs
+			unlockRootfs()
 		}
 	}
 	if removeVols {

@@ -96,6 +96,7 @@ func openRWUpperSession(volPath string) (*rwUpperSession, error) {
 	}
 	mntns, err := vfsObj.NewMountNamespace(baseCtx, creds, "", gvxext4.Name, &mopts, nil)
 	if err != nil {
+		vfsObj.Release(baseCtx)
 		_ = vol.Close()
 		return nil, err
 	}
@@ -154,6 +155,9 @@ func (s *rwUpperSession) Close() {
 		// closes the host file, and releases the OS lock.
 		s.mntns.DecRef(s.ctx)
 	}
+	if s.vfsObj != nil {
+		s.vfsObj.Release(s.ctx)
+	}
 }
 
 func (s *rwUpperSession) pop(rel string) *vfs.PathOperation {
@@ -204,7 +208,7 @@ func (s *rwUpperSession) scanUpperIntoTree(tree *layerTree, top int) (whiteouts 
 
 func (s *rwUpperSession) scanDir(tree *layerTree, top int, dirRel string, depth int, whiteouts map[string]bool) error {
 	if depth > maxUpperScanDepth {
-		return errInvalid("upper directory tree exceeds max depth")
+		return fmt.Errorf("upper directory tree exceeds max depth %d", maxUpperScanDepth)
 	}
 	if dirRel != "" {
 		if val, err := s.vfsObj.GetXattrAt(s.ctx, s.creds, s.pop(dirRel), &vfs.GetXattrOptions{
@@ -286,8 +290,7 @@ func cleanTarRelativePath(raw string) (string, error) {
 	if strings.ContainsRune(raw, 0) {
 		return "", errInvalid("invalid archive path: contains NUL byte")
 	}
-	s := strings.ReplaceAll(raw, "\\", "/")
-	s = strings.TrimLeft(s, "/")
+	s := strings.TrimLeft(raw, "/")
 	var parts []string
 	for seg := range strings.SplitSeq(s, "/") {
 		switch seg {
@@ -305,28 +308,17 @@ func cleanTarRelativePath(raw string) (string, error) {
 	return strings.Join(parts, "/"), nil
 }
 
-// resolveParentInTree resolves parentDir (relative to container root) through
-// symlinks in tree, clamping ".." at container root. Missing tail segments are
-// preserved so the caller can create them under /upper.
-func resolveParentInTree(tree *layerTree, baseRel, relParent string) (string, error) {
-	const maxSymlinkHops = 40
+// resolveParentInDest validates parent components under baseRel against tree.
+// Matches rungv's control_fs.go by rejecting symlinks in tar entry parent
+// components so an archive extracted into destRel cannot escape destRel via a
+// symlink inside the container.
+func resolveParentInDest(tree *layerTree, baseRel, relParent string) (string, error) {
 	var cur []string
 	if baseRel != "" {
 		cur = append(cur, strings.Split(baseRel, "/")...)
 	}
-	pending := splitPathSegments(relParent)
-	hops := 0
-
-	for len(pending) > 0 {
-		seg := pending[0]
-		pending = pending[1:]
+	for seg := range strings.SplitSeq(relParent, "/") {
 		if seg == "" || seg == "." {
-			continue
-		}
-		if seg == ".." {
-			if len(cur) > 0 {
-				cur = cur[:len(cur)-1]
-			}
 			continue
 		}
 		parent := tree.lookup(strings.Join(cur, "/"), false)
@@ -337,29 +329,61 @@ func resolveParentInTree(tree *layerTree, baseRel, relParent string) (string, er
 		if parent != nil {
 			child = parent.children[seg]
 		}
-		if child != nil && child.meta.typeflag == tar.TypeSymlink {
-			hops++
-			if hops > maxSymlinkHops {
-				return "", errInvalid("too many levels of symbolic links")
+		if child != nil {
+			if child.meta.typeflag == tar.TypeSymlink {
+				return "", errInvalid("parent path %q is a symbolic link", "/"+strings.Join(append(cur, seg), "/"))
 			}
-			target := child.meta.linkname
-			if strings.HasPrefix(target, "/") {
-				cur = cur[:0]
+			if !child.isDir() {
+				return "", errInvalid("parent path %q is not a directory", "/"+strings.Join(append(cur, seg), "/"))
 			}
-			pending = append(splitPathSegments(target), pending...)
-			continue
-		}
-		if child != nil && !child.isDir() {
-			return "", errInvalid("parent path %q is not a directory", "/"+strings.Join(append(cur, seg), "/"))
 		}
 		cur = append(cur, seg)
 	}
 	return strings.Join(cur, "/"), nil
 }
 
+func containerMountPrefixes(c Container) []string {
+	var out []string
+	add := func(dst string) {
+		rel := strings.TrimPrefix(path.Clean("/"+dst), "/")
+		if rel != "" && !slices.Contains(out, rel) {
+			out = append(out, rel)
+		}
+	}
+	for _, m := range c.Mounts {
+		add(m.Destination)
+	}
+	for dst := range c.HostConfig.Tmpfs {
+		add(dst)
+	}
+	return out
+}
+
+func mountedPrefixFor(rel string, mounts []string) string {
+	for _, m := range mounts {
+		if rel == m || strings.HasPrefix(rel, m+"/") {
+			return "/" + m
+		}
+	}
+	return ""
+}
+
 func (e *Engine) writeStoppedArchive(ctx context.Context, c Container, rawPath, guestPath string, r io.Reader, opts rungv.CopyOptions) error {
+	unlockRootfs := e.lockContainerRootfs(c.ID)
+	defer unlockRootfs()
+
+	// Re-check container state under the per-container rootfs lock so a
+	// concurrent DELETE or START cannot race with O_CREATE on RootfsVolume.
+	cur, err := e.lookup(c.ID)
+	if err != nil {
+		return err
+	}
+	c = cur
 	if c.HostConfig.ReadonlyRootfs {
 		return &apiError{http.StatusForbidden, "container rootfs is marked read-only"}
+	}
+	if c.State.Status == StatusRunning {
+		return errConflict("Container %s started while copying archive; try again", c.Name)
 	}
 	if c.State.Status == StatusRestarting {
 		return errConflict("Container %s is restarting, wait until the container is running", c.ID)
@@ -418,6 +442,11 @@ func (e *Engine) writeStoppedArchive(ctx context.Context, c Container, rawPath, 
 		return errInvalid("extraction point is not a directory")
 	}
 
+	mounts := containerMountPrefixes(c)
+	if m := mountedPrefixFor(destRel, mounts); m != "" {
+		return errConflict("cannot copy into mounted path %s while container %s is stopped; start the container first", m, c.Name)
+	}
+
 	u := &upperExtractor{
 		ctx:       ctx,
 		img:       img,
@@ -425,10 +454,41 @@ func (e *Engine) writeStoppedArchive(ctx context.Context, c Container, rawPath, 
 		tree:      tree,
 		top:       top,
 		whiteouts: whiteouts,
+		mounts:    mounts,
+		ctrName:   c.Name,
 		opts:      opts,
 		destRel:   destRel,
 	}
-	return u.extractTar(r)
+	if err := u.extractTar(r); err != nil {
+		return mapUpperWriteError(err)
+	}
+	// Explicitly sync before Close so any host flush/ENOSPC error is surfaced
+	// rather than swallowed by filesystem.Release.
+	if err := sess.vfsObj.SyncAllFilesystems(sess.ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func mapUpperWriteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := errors.AsType[*apiError](err); ok {
+		return err
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return errInvalid("invalid tar archive: %v", err)
+	}
+	switch {
+	case errors.Is(err, linuxerr.ENAMETOOLONG),
+		errors.Is(err, linuxerr.EINVAL),
+		errors.Is(err, linuxerr.ELOOP),
+		errors.Is(err, linuxerr.ENOTDIR),
+		errors.Is(err, linuxerr.EISDIR):
+		return errInvalid("%v", err)
+	}
+	return err
 }
 
 type upperExtractor struct {
@@ -438,17 +498,21 @@ type upperExtractor struct {
 	tree      *layerTree
 	top       int
 	whiteouts map[string]bool
+	mounts    []string
+	ctrName   string
 	opts      rungv.CopyOptions
 	destRel   string
 }
 
 func (u *upperExtractor) extractTar(r io.Reader) error {
 	tr := tar.NewReader(r)
-	type pendingDirTime struct {
+	type pendingDirMeta struct {
 		rel     string
+		mode    uint16
+		hasMode bool
 		modTime time.Time
 	}
-	var dirTimes []pendingDirTime
+	var dirPending []pendingDirMeta
 
 	for {
 		if err := u.ctx.Err(); err != nil {
@@ -465,6 +529,9 @@ func (u *upperExtractor) extractTar(r io.Reader) error {
 		case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
 			continue
 		}
+		if u.opts.Archive && (hdr.Uid < 0 || hdr.Gid < 0) {
+			return errInvalid("invalid uid/gid (%d/%d) for %s", hdr.Uid, hdr.Gid, hdr.Name)
+		}
 		rel, err := cleanTarRelativePath(hdr.Name)
 		if err != nil {
 			return err
@@ -474,22 +541,31 @@ func (u *upperExtractor) extractTar(r io.Reader) error {
 				if err := u.ensureUpperDir(u.destRel); err != nil {
 					return err
 				}
-				if !hdr.ModTime.IsZero() {
-					dirTimes = append(dirTimes, pendingDirTime{rel: u.destRel, modTime: hdr.ModTime})
-				}
+				dirPending = append(dirPending, pendingDirMeta{
+					rel:     u.destRel,
+					mode:    uint16(hdr.Mode & 0o7777),
+					hasMode: true,
+					modTime: hdr.ModTime,
+				})
 			}
 			continue
 		}
 
 		parentPart, base := path.Split(rel)
 		parentPart = strings.TrimSuffix(parentPart, "/")
-		resolvedParent, err := resolveParentInTree(u.tree, u.destRel, parentPart)
+		resolvedParent, err := resolveParentInDest(u.tree, u.destRel, parentPart)
 		if err != nil {
 			return err
 		}
 		targetRel := base
 		if resolvedParent != "" {
 			targetRel = resolvedParent + "/" + base
+		}
+		if strings.Count(targetRel, "/")+1 > maxUpperScanDepth {
+			return errInvalid("archive path %q exceeds maximum directory depth", hdr.Name)
+		}
+		if m := mountedPrefixFor(targetRel, u.mounts); m != "" {
+			return errConflict("cannot copy into mounted path %s while container %s is stopped; start the container first", m, u.ctrName)
 		}
 		if err := u.ensureUpperDir(resolvedParent); err != nil {
 			return err
@@ -500,10 +576,13 @@ func (u *upperExtractor) extractTar(r io.Reader) error {
 			if err := u.extractDir(targetRel, hdr); err != nil {
 				return err
 			}
-			if !hdr.ModTime.IsZero() {
-				dirTimes = append(dirTimes, pendingDirTime{rel: targetRel, modTime: hdr.ModTime})
-			}
-		case tar.TypeReg, tar.TypeRegA:
+			dirPending = append(dirPending, pendingDirMeta{
+				rel:     targetRel,
+				mode:    uint16(hdr.Mode & 0o7777),
+				hasMode: true,
+				modTime: hdr.ModTime,
+			})
+		case tar.TypeReg, tar.TypeRegA, tar.TypeCont:
 			if err := u.extractRegular(targetRel, hdr, tr); err != nil {
 				return err
 			}
@@ -524,16 +603,27 @@ func (u *upperExtractor) extractTar(r io.Reader) error {
 		}
 	}
 
-	// Re-apply directory mtimes in reverse order so creating children does not
-	// clobber parent mtime.
-	for i := len(dirTimes) - 1; i >= 0; i-- {
-		dt := dirTimes[i]
-		_ = u.sess.vfsObj.SetStatAt(u.sess.ctx, u.sess.creds, u.sess.pop(dt.rel), &vfs.SetStatOptions{
-			Stat: linux.Statx{
-				Mask:  linux.STATX_MTIME,
-				Mtime: toStatxTime(dt.modTime),
-			},
-		})
+	// Re-apply directory modes (including restrictive modes like 0000/0500) and
+	// mtimes in reverse order so creating children neither fails nor clobbers
+	// parent directory timestamps.
+	for i := len(dirPending) - 1; i >= 0; i-- {
+		dp := dirPending[i]
+		var stx linux.Statx
+		if dp.hasMode {
+			stx.Mask |= linux.STATX_MODE
+			stx.Mode = dp.mode
+		}
+		if !dp.modTime.IsZero() {
+			stx.Mask |= linux.STATX_MTIME
+			stx.Mtime = toStatxTime(dp.modTime)
+		}
+		if stx.Mask != 0 {
+			if err := u.sess.vfsObj.SetStatAt(u.sess.ctx, u.sess.creds, u.sess.pop(dp.rel), &vfs.SetStatOptions{
+				Stat: stx,
+			}); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -634,15 +724,18 @@ func (u *upperExtractor) extractDir(rel string, hdr *tar.Header) error {
 	existing := u.tree.lookup(rel, false)
 	wasWh := u.whiteouts[rel]
 	needOpaque := wasWh
+	_, upperErr := u.sess.lstat(rel)
+	existsInUpper := upperErr == nil
 
 	if existing != nil && !existing.isDir() {
 		if u.opts.NoOverwriteDir {
 			return errInvalid("cannot overwrite non-directory %q with directory", "/"+rel)
 		}
-		if _, err := u.sess.lstat(rel); err == nil {
+		if existsInUpper {
 			if err := u.sess.vfsObj.UnlinkAt(u.sess.ctx, u.sess.creds, u.sess.pop(rel)); err != nil {
 				return err
 			}
+			existsInUpper = false
 		}
 		if existsBelow, _ := u.img.Exists(rel); existsBelow {
 			needOpaque = true
@@ -653,16 +746,27 @@ func (u *upperExtractor) extractDir(rel string, hdr *tar.Header) error {
 			return err
 		}
 		delete(u.whiteouts, rel)
+		existsInUpper = false
 	}
 
-	mode := linux.FileMode(hdr.Mode & 0o7777)
-	if mode == 0 {
-		mode = 0o755
-	}
-	if err := u.mkdirWithOpaque(rel, mode, needOpaque); err != nil {
+	// Create with permissive temporary mode 0755 so subsequent children in the
+	// same tar can be created; exact hdr.Mode (including 0000/0500) is applied
+	// at the end of extractTar.
+	if err := u.mkdirWithOpaque(rel, 0o755, needOpaque); err != nil {
 		return err
 	}
-	if err := u.applyMetaAndXattrs(rel, hdr, false); err != nil {
+	// If this directory already existed in a lower layer and is being copied up
+	// without copyUIDGID, preserve the lower directory's original UID/GID.
+	if !existsInUpper && !u.opts.Archive && existing != nil && existing.isDir() && existing.owner >= 0 && existing.owner < u.top {
+		_ = u.sess.vfsObj.SetStatAt(u.sess.ctx, u.sess.creds, u.sess.pop(rel), &vfs.SetStatOptions{
+			Stat: linux.Statx{
+				Mask: linux.STATX_UID | linux.STATX_GID,
+				UID:  uint32(existing.meta.uid),
+				GID:  uint32(existing.meta.gid),
+			},
+		})
+	}
+	if err := u.applyMetaAndXattrs(rel, hdr, false, true); err != nil {
 		return err
 	}
 	u.recordTreeNode(rel, headerMeta(hdr, tar.TypeDir), needOpaque)
@@ -691,13 +795,12 @@ func (u *upperExtractor) extractRegular(rel string, hdr *tar.Header, tr io.Reade
 	if err := u.prepareNonDirTarget(rel); err != nil {
 		return err
 	}
-	mode := linux.FileMode(hdr.Mode & 0o7777)
-	if mode == 0 {
-		mode = 0o644
-	}
+	// Create with temporary owner-writable mode 0600 so writing and SetXattr
+	// succeed even when hdr.Mode is 0000; applyMetaAndXattrs sets the exact
+	// requested mode (including 0000 and setuid/setgid) afterward.
 	fd, err := u.sess.vfsObj.OpenAt(u.sess.ctx, u.sess.creds, u.sess.pop(rel), &vfs.OpenOptions{
 		Flags: linux.O_WRONLY | linux.O_CREAT | linux.O_TRUNC | linux.O_NOFOLLOW,
-		Mode:  mode,
+		Mode:  0o600,
 	})
 	if err != nil {
 		return err
@@ -707,7 +810,7 @@ func (u *upperExtractor) extractRegular(rel string, hdr *tar.Header, tr io.Reade
 	if writeErr != nil {
 		return writeErr
 	}
-	if err := u.applyMetaAndXattrs(rel, hdr, false); err != nil {
+	if err := u.applyMetaAndXattrs(rel, hdr, false, false); err != nil {
 		return err
 	}
 	u.recordTreeNode(rel, headerMeta(hdr, tar.TypeReg), true)
@@ -750,7 +853,7 @@ func (u *upperExtractor) extractSymlink(rel string, hdr *tar.Header) error {
 	if err := u.sess.vfsObj.SymlinkAt(u.sess.ctx, u.sess.creds, u.sess.pop(rel), hdr.Linkname); err != nil {
 		return err
 	}
-	if err := u.applyMetaAndXattrs(rel, hdr, true); err != nil {
+	if err := u.applyMetaAndXattrs(rel, hdr, true, false); err != nil {
 		return err
 	}
 	u.recordTreeNode(rel, headerMeta(hdr, tar.TypeSymlink), true)
@@ -764,7 +867,7 @@ func (u *upperExtractor) extractHardlink(rel string, hdr *tar.Header) error {
 	}
 	parentPart, base := path.Split(linkRel)
 	parentPart = strings.TrimSuffix(parentPart, "/")
-	resolvedParent, err := resolveParentInTree(u.tree, u.destRel, parentPart)
+	resolvedParent, err := resolveParentInDest(u.tree, u.destRel, parentPart)
 	if err != nil {
 		return err
 	}
@@ -779,11 +882,13 @@ func (u *upperExtractor) extractHardlink(rel string, hdr *tar.Header) error {
 	if targetNode.isDir() {
 		return errInvalid("cannot create hardlink to directory %q", hdr.Linkname)
 	}
-	if err := u.prepareNonDirTarget(rel); err != nil {
-		return err
+	// Self-referential hardlink (e.g. "a" -> "a") is a no-op once present;
+	// never unlink the target before linking to itself.
+	if targetRel == rel {
+		return nil
 	}
 	// If the hardlink target only exists in a lower EROFS layer, copy it up to
-	// /upper first so LinkAt shares the exact same upper inode.
+	// /upper BEFORE unlinking rel so a copy-up failure cannot lose rel.
 	if _, err := u.sess.lstat(targetRel); errors.Is(err, linuxerr.ENOENT) {
 		if targetNode.owner < 0 || targetNode.owner >= u.top {
 			return errInvalid("hardlink target %q is missing from upper layer", hdr.Linkname)
@@ -792,6 +897,9 @@ func (u *upperExtractor) extractHardlink(rel string, hdr *tar.Header) error {
 			return err
 		}
 	} else if err != nil {
+		return err
+	}
+	if err := u.prepareNonDirTarget(rel); err != nil {
 		return err
 	}
 	if err := u.sess.vfsObj.LinkAt(u.sess.ctx, u.sess.creds, u.sess.pop(targetRel), u.sess.pop(rel)); err != nil {
@@ -835,8 +943,15 @@ func (u *upperExtractor) copyUpLowerEntry(targetRel string, node *treeNode) erro
 }
 
 func (u *upperExtractor) extractSpecial(rel string, hdr *tar.Header) error {
-	if hdr.Typeflag == tar.TypeChar && hdr.Devmajor == 0 && hdr.Devminor == 0 {
-		return errInvalid("cannot create overlay whiteout character device 0:0 via archive")
+	if hdr.Typeflag == tar.TypeChar || hdr.Typeflag == tar.TypeBlock {
+		// Linux/ext4 device numbers: 12-bit major (0..4095), 20-bit minor (0..1048575).
+		// Validate in int64 before narrowing to uint32 so overflow cannot wrap to 0:0.
+		if hdr.Devmajor < 0 || hdr.Devmajor > 0xfff || hdr.Devminor < 0 || hdr.Devminor > 0xfffff {
+			return errInvalid("device number %d:%d out of range for %s", hdr.Devmajor, hdr.Devminor, hdr.Name)
+		}
+		if hdr.Typeflag == tar.TypeChar && hdr.Devmajor == 0 && hdr.Devminor == 0 {
+			return errInvalid("cannot create overlay whiteout character device 0:0 via archive")
+		}
 	}
 	if err := u.prepareNonDirTarget(rel); err != nil {
 		return err
@@ -858,21 +973,42 @@ func (u *upperExtractor) extractSpecial(rel string, hdr *tar.Header) error {
 	}); err != nil {
 		return err
 	}
-	if err := u.applyMetaAndXattrs(rel, hdr, false); err != nil {
+	if err := u.applyMetaAndXattrs(rel, hdr, false, false); err != nil {
 		return err
 	}
 	u.recordTreeNode(rel, headerMeta(hdr, hdr.Typeflag), true)
 	return nil
 }
 
-func (u *upperExtractor) applyMetaAndXattrs(rel string, hdr *tar.Header, isSymlink bool) error {
-	var stx linux.Statx
+func (u *upperExtractor) applyMetaAndXattrs(rel string, hdr *tar.Header, isSymlink, deferMode bool) error {
 	if !isSymlink {
-		mode := uint16(hdr.Mode & 0o7777)
-		if mode != 0 {
-			stx.Mask |= linux.STATX_MODE
-			stx.Mode = mode
+		for k, v := range hdr.PAXRecords {
+			name, ok := strings.CutPrefix(k, "SCHILY.xattr.")
+			if !ok || name == "" {
+				continue
+			}
+			if strings.HasPrefix(name, "trusted.") || strings.HasPrefix(name, "system.") {
+				continue
+			}
+			if err := u.sess.vfsObj.SetXattrAt(u.sess.ctx, u.sess.creds, u.sess.pop(rel), &vfs.SetXattrOptions{
+				Name:  name,
+				Value: v,
+			}); err != nil {
+				// Match Docker/moby createTarFile: skip unsupported xattr
+				// namespaces (e.g. macOS com.apple.*, SELinux security.selinux,
+				// or user.* on device/fifo nodes) instead of aborting extraction.
+				if errors.Is(err, linuxerr.EOPNOTSUPP) || errors.Is(err, linuxerr.EPERM) {
+					continue
+				}
+				return err
+			}
 		}
+	}
+	var stx linux.Statx
+	if !isSymlink && !deferMode {
+		// Always apply exact mode (including 0000 for /etc/shadow and setuid/setgid).
+		stx.Mask |= linux.STATX_MODE
+		stx.Mode = uint16(hdr.Mode & 0o7777)
 	}
 	if u.opts.Archive {
 		stx.Mask |= linux.STATX_UID | linux.STATX_GID
@@ -888,23 +1024,6 @@ func (u *upperExtractor) applyMetaAndXattrs(rel string, hdr *tar.Header, isSymli
 			Stat: stx,
 		}); err != nil {
 			return err
-		}
-	}
-	if !isSymlink {
-		for k, v := range hdr.PAXRecords {
-			name, ok := strings.CutPrefix(k, "SCHILY.xattr.")
-			if !ok || name == "" {
-				continue
-			}
-			if strings.HasPrefix(name, "trusted.") || strings.HasPrefix(name, "system.") {
-				continue
-			}
-			if err := u.sess.vfsObj.SetXattrAt(u.sess.ctx, u.sess.creds, u.sess.pop(rel), &vfs.SetXattrOptions{
-				Name:  name,
-				Value: v,
-			}); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

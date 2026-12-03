@@ -18,12 +18,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 	"github.com/ironpark/gvx-desktop/pkg/extsdk"
+	"github.com/ironpark/keychain"
 )
 
 const (
@@ -57,7 +57,7 @@ type UIHost interface {
 // Config configures an extension host Manager.
 type Config struct {
 	DataDir             string
-	Keychain            keychain.Keychain
+	Keychain            keychain.Store
 	KeychainNote        string
 	DeveloperMode       func() bool
 	HostInfo            func() HostInfo

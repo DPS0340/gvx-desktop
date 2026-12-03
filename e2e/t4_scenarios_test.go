@@ -987,7 +987,7 @@ title = "Ping"
 	wantSvc := ext.KeychainService(dataDir, "t4-alpha")
 	svcFound := false
 	for _, e := range h.Keychain.Entries() {
-		if e[0] == wantSvc {
+		if e.Service == wantSvc {
 			svcFound = true
 		}
 	}
@@ -1686,7 +1686,7 @@ func main() {
 	}
 	// Keychain entries for purged t4-hung should be gone while t4-coop's remain.
 	for _, entry := range h2.Keychain.Entries() {
-		if strings.Contains(entry[0], "t4-hung") {
+		if strings.Contains(entry.Service, "t4-hung") {
 			t.Fatalf("purged extension secret leaked in keychain: %+v", entry)
 		}
 	}

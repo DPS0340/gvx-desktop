@@ -27,12 +27,12 @@ import (
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 	"github.com/ironpark/gvx-desktop/pkg/extsdk"
+	"github.com/ironpark/keychain"
 )
 
 // ---- Test Helpers -------------------------------------------------------
@@ -132,10 +132,10 @@ func (p *extUIMockPuller) Pull(_ context.Context, ref string, line func(string))
 	return nil
 }
 
-func extUINewManager(t *testing.T, devMode bool, extraOpts ...func(*ext.Config)) (*ext.Manager, string, *extUIMockHost, *keychain.Fake) {
+func extUINewManager(t *testing.T, devMode bool, extraOpts ...func(*ext.Config)) (*ext.Manager, string, *extUIMockHost, *keychain.Memory) {
 	t.Helper()
 	dataDir := t.TempDir()
-	kc := &keychain.Fake{}
+	kc := keychain.NewMemory()
 	uiHost := &extUIMockHost{}
 	cfg := ext.Config{
 		DataDir:       dataDir,
@@ -802,7 +802,7 @@ title = "Disabled: HiddenCmd"
 }
 
 func TestExtModelKeepImagesLocalProxyHostEventsAndShutdown(t *testing.T) {
-	t.Setenv(keychain.EnvVar, "file")
+	t.Setenv(ext.KeychainEnvVar, "file")
 	mgr, dataDir, _, _ := extUINewManager(t, true)
 	if err := mgr.Start(context.Background()); err != nil {
 		t.Fatalf("mgr.Start: %v", err)
@@ -1031,7 +1031,7 @@ func TestExtLabsToggleAndSidebarMenuBetweenLabsAndSettings(t *testing.T) {
 }
 
 func TestExtModelStartUsesFakeKeychainUnderTesting(t *testing.T) {
-	// Verify initExtensions selects &keychain.Fake{} under testing.Testing() and
+	// Verify initExtensions selects an in-memory keychain under testing.Testing() and
 	// uses DataDir (not ~/.gvx) without ever calling keychain.System().
 	dataDir := t.TempDir()
 	m, p := extUINewProbe(t, dataDir, nil, ggui.Sz(800, 600), nil)
@@ -1045,8 +1045,8 @@ func TestExtModelStartUsesFakeKeychainUnderTesting(t *testing.T) {
 	if mgr == nil {
 		t.Fatal("expected initExtensions to construct *ext.Manager")
 	}
-	if got := mgr.SecretStoreStatus(); got.Store != "test keychain" && got.Store != "fake" && got.Store != "file" {
-		t.Fatalf("SecretStoreStatus().Store = %q, want test keychain / fake / file under testing.Testing()", got.Store)
+	if got := mgr.SecretStoreStatus(); got.Store != "memory" && got.Store != "file" {
+		t.Fatalf("SecretStoreStatus().Store = %q, want memory / file under testing.Testing()", got.Store)
 	}
 }
 

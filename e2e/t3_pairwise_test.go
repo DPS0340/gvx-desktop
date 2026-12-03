@@ -34,7 +34,6 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/engine"
 	"github.com/ironpark/gvx-desktop/internal/ext"
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
@@ -42,6 +41,7 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/ui"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 	"github.com/ironpark/gvx-desktop/pkg/extsdk"
+	"github.com/ironpark/keychain"
 )
 
 // =============================================================================
@@ -123,14 +123,14 @@ func e2e4NewManager(t *testing.T, builder ext.ImageBuilder, opts ...ManagerOptio
 	if o.dataDir == "" {
 		o.dataDir = newShortTempDataDir(t)
 	}
-	var fakeKC *keychain.Fake
+	var fakeKC *keychain.Memory
 	kc := o.keychain
 	if !o.keychainSet {
 		fakeKC = newFakeKeychain(t)
 		kc = fakeKC
 	} else if kc == nil {
-		t.Setenv(keychain.EnvVar, "file")
-	} else if f, ok := kc.(*keychain.Fake); ok {
+		t.Setenv(ext.KeychainEnvVar, "file")
+	} else if f, ok := kc.(*keychain.Memory); ok {
 		fakeKC = f
 	}
 	if builder == nil {
@@ -1085,12 +1085,12 @@ checkDisk:
 	}
 	foundInKC := false
 	for _, entry := range h.Keychain.Entries() {
-		if entry[1] == "setting:api_token" {
+		if entry.Account == "setting:api_token" {
 			foundInKC = true
 		}
 	}
 	if !foundInKC {
-		t.Fatalf("expected setting:api_token in keychain.Fake entries, got %+v", h.Keychain.Entries())
+		t.Fatalf("expected setting:api_token in keychain.Memory entries, got %+v", h.Keychain.Entries())
 	}
 }
 

@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/pkg/extsdk"
+	"github.com/ironpark/keychain"
 )
 
 type fakeUIHost struct {
@@ -100,7 +100,7 @@ func setupTestHostAPI(t *testing.T, perms []string, uiHost UIHost) (*hostAPIServ
 	if err := gs.Approve(extID, m, ""); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
-	vault := NewVault(&keychain.Fake{}, dataDir, extID)
+	vault := NewVault(keychain.NewMemory(), dataDir, extID)
 	settings := NewSettingsStore(SettingsPath(dataDir, extID), vault)
 	_ = settings.Set(m.Settings[1], "super-secret-value")
 	storage := NewStorage(StoragePath(dataDir, extID), DefaultStorageQuota)

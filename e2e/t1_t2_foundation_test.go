@@ -24,9 +24,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/gvx-desktop/internal/keychain"
+	"github.com/ironpark/gvx-desktop/internal/ext"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 	"github.com/ironpark/gvx-desktop/pkg/extsdk"
+	"github.com/ironpark/keychain"
 )
 
 // =============================================================================
@@ -93,16 +94,15 @@ func TestF1_T1_KeyringPureGoDepsPresent(t *testing.T) {
 	}
 	modText := string(modBytes)
 	for _, dep := range []string{
-		"github.com/zalando/go-keyring",
-		"github.com/godbus/dbus/v5",
+		"github.com/ironpark/keychain",
 		"github.com/ebitengine/purego",
 	} {
 		if !strings.Contains(modText, dep) {
 			t.Fatalf("go.mod missing required pure-Go dependency %q", dep)
 		}
 	}
-	if out, err := runGo(t, root, nil, "list", "./internal/keychain"); err != nil {
-		t.Fatalf("CGO_ENABLED=0 go list ./internal/keychain failed: %v\n%s", err, out)
+	if out, err := runGo(t, root, nil, "list", "github.com/ironpark/keychain"); err != nil {
+		t.Fatalf("CGO_ENABLED=0 go list github.com/ironpark/keychain failed: %v\n%s", err, out)
 	}
 }
 
@@ -134,7 +134,7 @@ func collectExtensionGoFiles(t *testing.T, root string, includeTests bool) []str
 	var goFiles []string
 	for _, dir := range []string{
 		filepath.Join(root, "internal", "ext"),
-		filepath.Join(root, "internal", "keychain"),
+		filepath.Join(root, "internal", "ext"),
 		filepath.Join(root, "internal", "uiblock"),
 		filepath.Join(root, "pkg", "extsdk"),
 	} {
@@ -286,30 +286,31 @@ func TestF1_T2_GoModVerifyClean(t *testing.T) {
 	if out, err := runGo(t, root, nil, "mod", "verify"); err != nil {
 		t.Fatalf("go mod verify failed: %v\n%s", err, out)
 	}
-	if out, err := runGo(t, root, nil, "vet", "./internal/keychain/...", "./internal/uiblock/...", "./pkg/extsdk/...", "./internal/ext/..."); err != nil {
+	if out, err := runGo(t, root, nil, "vet", "./internal/uiblock/...", "./pkg/extsdk/...", "./internal/ext/..."); err != nil {
 		t.Fatalf("go vet failed: %v\n%s", err, out)
 	}
 }
 
 // =============================================================================
-// Feature 2: Pure-Go OS Keychain (internal/keychain)
+// Feature 2: Pure-Go OS Keychain (github.com/ironpark/keychain)
 // =============================================================================
 
 func TestF2_T1_FakeSetGetRoundtrip(t *testing.T) {
 	fk := newFakeKeychain(t)
 	if fk.Name() == "" {
-		t.Fatal("Fake.Name() returned empty string")
+		t.Fatal("Memory.Name() returned empty string")
 	}
+	ctx := context.Background()
 	cases := [][3]string{
 		{"gvx-desktop extension alpha (deadbeef)", "api_token", "tok_12345"},
 		{"gvx-desktop extension alpha (deadbeef)", "unicode_secret", "비밀번호-🔐-日本語"},
 		{"gvx-desktop extension beta (cafebabe)", "empty_val", ""},
 	}
 	for _, c := range cases {
-		if err := fk.Set(c[0], c[1], c[2]); err != nil {
+		if err := fk.Set(ctx, c[0], c[1], c[2]); err != nil {
 			t.Fatalf("Set(%q, %q): %v", c[0], c[1], err)
 		}
-		got, err := fk.Get(c[0], c[1])
+		got, err := fk.Get(ctx, c[0], c[1])
 		if err != nil {
 			t.Fatalf("Get(%q, %q): %v", c[0], c[1], err)
 		}
@@ -321,21 +322,22 @@ func TestF2_T1_FakeSetGetRoundtrip(t *testing.T) {
 
 func TestF2_T1_FakeDeleteAndEntries(t *testing.T) {
 	fk := newFakeKeychain(t)
-	_ = fk.Set("svc-b", "k2", "v2")
-	_ = fk.Set("svc-a", "k1", "v1")
-	_ = fk.Set("svc-a", "k0", "v0")
+	ctx := context.Background()
+	_ = fk.Set(ctx, "svc-b", "k2", "v2")
+	_ = fk.Set(ctx, "svc-a", "k1", "v1")
+	_ = fk.Set(ctx, "svc-a", "k0", "v0")
 
-	wantBefore := [][2]string{{"svc-a", "k0"}, {"svc-a", "k1"}, {"svc-b", "k2"}}
+	wantBefore := []keychain.Entry{{Service: "svc-a", Account: "k0"}, {Service: "svc-a", Account: "k1"}, {Service: "svc-b", Account: "k2"}}
 	if got := fk.Entries(); !slices.Equal(got, wantBefore) {
 		t.Fatalf("Entries() = %v, want %v", got, wantBefore)
 	}
-	if err := fk.Delete("svc-a", "k1"); err != nil {
+	if err := fk.Delete(ctx, "svc-a", "k1"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, err := fk.Get("svc-a", "k1"); !errors.Is(err, keychain.ErrNotFound) {
+	if _, err := fk.Get(ctx, "svc-a", "k1"); !errors.Is(err, keychain.ErrNotFound) {
 		t.Fatalf("Get after Delete err = %v, want ErrNotFound", err)
 	}
-	wantAfter := [][2]string{{"svc-a", "k0"}, {"svc-b", "k2"}}
+	wantAfter := []keychain.Entry{{Service: "svc-a", Account: "k0"}, {Service: "svc-b", Account: "k2"}}
 	if got := fk.Entries(); !slices.Equal(got, wantAfter) {
 		t.Fatalf("Entries() after Delete = %v, want %v", got, wantAfter)
 	}
@@ -343,32 +345,34 @@ func TestF2_T1_FakeDeleteAndEntries(t *testing.T) {
 
 func TestF2_T1_FakeOverwriteAndCallsCount(t *testing.T) {
 	fk := newFakeKeychain(t)
-	if fk.Calls != 0 {
-		t.Fatalf("initial Calls = %d, want 0", fk.Calls)
+	ctx := context.Background()
+	if fk.Calls() != 0 {
+		t.Fatalf("initial Calls = %d, want 0", fk.Calls())
 	}
-	if err := fk.Set("svc", "acct", "first"); err != nil {
+	if err := fk.Set(ctx, "svc", "acct", "first"); err != nil {
 		t.Fatalf("Set 1: %v", err)
 	}
-	if err := fk.Set("svc", "acct", "second"); err != nil {
+	if err := fk.Set(ctx, "svc", "acct", "second"); err != nil {
 		t.Fatalf("Set 2: %v", err)
 	}
-	got, err := fk.Get("svc", "acct")
+	got, err := fk.Get(ctx, "svc", "acct")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
 	if got != "second" {
 		t.Fatalf("Get = %q, want %q", got, "second")
 	}
-	if err := fk.Delete("svc", "acct"); err != nil {
+	if err := fk.Delete(ctx, "svc", "acct"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if fk.Calls != 4 {
-		t.Fatalf("Fake.Calls = %d, want 4", fk.Calls)
+	if fk.Calls() != 4 {
+		t.Fatalf("Memory.Calls() = %d, want 4", fk.Calls())
 	}
 }
 
 func TestF2_T1_FakeConcurrencySafety(t *testing.T) {
 	fk := newFakeKeychain(t)
+	ctx := context.Background()
 	const workers = 16
 	const ops = 40
 	var wg sync.WaitGroup
@@ -380,30 +384,30 @@ func TestF2_T1_FakeConcurrencySafety(t *testing.T) {
 			acct := fmt.Sprintf("acct-%d", id)
 			for i := 0; i < ops; i++ {
 				val := fmt.Sprintf("val-%d-%d", id, i)
-				if err := fk.Set(svc, acct, val); err != nil {
+				if err := fk.Set(ctx, svc, acct, val); err != nil {
 					t.Errorf("Set: %v", err)
 					return
 				}
-				if _, err := fk.Get(svc, acct); err != nil && !errors.Is(err, keychain.ErrNotFound) {
+				if _, err := fk.Get(ctx, svc, acct); err != nil && !errors.Is(err, keychain.ErrNotFound) {
 					t.Errorf("Get: %v", err)
 					return
 				}
 				_ = fk.Entries()
 				if i%5 == 0 {
-					_ = fk.Delete(svc, acct)
+					_ = fk.Delete(ctx, svc, acct)
 				}
 			}
 		}(w)
 	}
 	wg.Wait()
-	if fk.Calls < workers*ops*2 {
-		t.Fatalf("unexpected low Fake.Calls = %d", fk.Calls)
+	if fk.Calls() < workers*ops*2 {
+		t.Fatalf("unexpected low Memory.Calls() = %d", fk.Calls())
 	}
 }
 
 func TestF2_T1_EnvVarFileDisablesOSKeychain(t *testing.T) {
-	if keychain.EnvVar != "GVX_KEYCHAIN" {
-		t.Fatalf("keychain.EnvVar = %q, want GVX_KEYCHAIN", keychain.EnvVar)
+	if ext.KeychainEnvVar != "GVX_KEYCHAIN" {
+		t.Fatalf("ext.KeychainEnvVar = %q, want GVX_KEYCHAIN", ext.KeychainEnvVar)
 	}
 	root := repoRoot(t)
 	probeDir := t.TempDir()
@@ -411,19 +415,20 @@ func TestF2_T1_EnvVarFileDisablesOSKeychain(t *testing.T) {
 	probeSrc := `package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
-	"github.com/ironpark/gvx-desktop/internal/keychain"
+	"github.com/ironpark/gvx-desktop/internal/ext"
 )
 
 func main() {
-	kc, err := keychain.System()
-	if kc != nil || err == nil {
-		fmt.Fprintf(os.Stderr, "unexpected System() = (%v, %v)\n", kc, err)
+	kc, note := ext.OpenSystemKeychain(context.Background())
+	if kc != nil || note == "" {
+		fmt.Fprintf(os.Stderr, "unexpected OpenSystemKeychain() = (%v, %q)\n", kc, note)
 		os.Exit(1)
 	}
-	fmt.Print(err.Error())
+	fmt.Print(note)
 }
 `
 	if err := os.WriteFile(srcPath, []byte(probeSrc), 0o600); err != nil {
@@ -452,22 +457,22 @@ func main() {
 	for _, val := range []string{"file", "FILE"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		cmd := exec.CommandContext(ctx, binPath)
-		cmd.Env = append(os.Environ(), keychain.EnvVar+"="+val)
+		cmd.Env = append(os.Environ(), ext.KeychainEnvVar+"="+val)
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
-			t.Fatalf("keychainprobe (%s=%s) failed: %v\n%s", keychain.EnvVar, val, err, string(out))
+			t.Fatalf("keychainprobe (%s=%s) failed: %v\n%s", ext.KeychainEnvVar, val, err, string(out))
 		}
 		if !strings.Contains(string(out), "GVX_KEYCHAIN=file") {
-			t.Fatalf("keychainprobe (%s=%s) output = %q, want substring %q", keychain.EnvVar, val, string(out), "GVX_KEYCHAIN=file")
+			t.Fatalf("keychainprobe (%s=%s) output = %q, want substring %q", ext.KeychainEnvVar, val, string(out), "GVX_KEYCHAIN=file")
 		}
 	}
 }
 
 func TestF2_T2_SystemRefusesTestingBinary(t *testing.T) {
-	t.Setenv(keychain.EnvVar, "")
+	t.Setenv(ext.KeychainEnvVar, "")
 	start := time.Now()
-	kc, err := keychain.System()
+	kc, err := keychain.System(context.Background())
 	elapsed := time.Since(start)
 	if err == nil || kc != nil {
 		t.Fatalf("System() inside go test = (%v, %v), want (nil, error)", kc, err)
@@ -479,7 +484,7 @@ func TestF2_T2_SystemRefusesTestingBinary(t *testing.T) {
 
 func TestF2_T2_GetMissingReturnsErrNotFound(t *testing.T) {
 	fk := newFakeKeychain(t)
-	_, err := fk.Get("missing-svc", "missing-acct")
+	_, err := fk.Get(context.Background(), "missing-svc", "missing-acct")
 	if !errors.Is(err, keychain.ErrNotFound) {
 		t.Fatalf("Get missing err = %v, want ErrNotFound", err)
 	}
@@ -487,7 +492,7 @@ func TestF2_T2_GetMissingReturnsErrNotFound(t *testing.T) {
 
 func TestF2_T2_DeleteMissingReturnsErrNotFound(t *testing.T) {
 	fk := newFakeKeychain(t)
-	err := fk.Delete("missing-svc", "missing-acct")
+	err := fk.Delete(context.Background(), "missing-svc", "missing-acct")
 	if !errors.Is(err, keychain.ErrNotFound) {
 		t.Fatalf("Delete missing err = %v, want ErrNotFound", err)
 	}
@@ -496,14 +501,15 @@ func TestF2_T2_DeleteMissingReturnsErrNotFound(t *testing.T) {
 func TestF2_T2_FakeFailPropagatesError(t *testing.T) {
 	sentinel := errors.New("keychain locked")
 	fk := newFakeKeychain(t)
-	fk.Fail = sentinel
-	if err := fk.Set("s", "a", "v"); !errors.Is(err, sentinel) {
+	ctx := context.Background()
+	fk.SetFail(sentinel)
+	if err := fk.Set(ctx, "s", "a", "v"); !errors.Is(err, sentinel) {
 		t.Fatalf("Set err = %v, want %v", err, sentinel)
 	}
-	if _, err := fk.Get("s", "a"); !errors.Is(err, sentinel) {
+	if _, err := fk.Get(ctx, "s", "a"); !errors.Is(err, sentinel) {
 		t.Fatalf("Get err = %v, want %v", err, sentinel)
 	}
-	if err := fk.Delete("s", "a"); !errors.Is(err, sentinel) {
+	if err := fk.Delete(ctx, "s", "a"); !errors.Is(err, sentinel) {
 		t.Fatalf("Delete err = %v, want %v", err, sentinel)
 	}
 }
@@ -515,8 +521,8 @@ func TestF2_T2_ErrTimeoutSentinelContract(t *testing.T) {
 	if errors.Is(keychain.ErrTimeout, keychain.ErrNotFound) {
 		t.Fatal("ErrTimeout must be distinct from ErrNotFound")
 	}
-	if !strings.Contains(keychain.ErrTimeout.Error(), "20s") {
-		t.Fatalf("ErrTimeout.Error() = %q, expected 20s timeout notice", keychain.ErrTimeout.Error())
+	if keychain.DefaultTimeout != 20*time.Second {
+		t.Fatalf("DefaultTimeout = %v, want 20s", keychain.DefaultTimeout)
 	}
 }
 

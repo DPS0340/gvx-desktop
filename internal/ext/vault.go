@@ -1,6 +1,7 @@
 package ext
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,10 +18,14 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ironpark/gvx-desktop/internal/keychain"
+	"github.com/ironpark/keychain"
 )
 
 const (
+	// KeychainEnvVar, when set to "file", forces the extension vault to store
+	// secrets in a 0600 secrets.json file even when an OS keychain is available.
+	KeychainEnvVar = "GVX_KEYCHAIN"
+
 	// MaxSecretBytes bounds a secret value (compatible with Windows Credential Manager).
 	MaxSecretBytes = 2048
 	// MaxSecrets bounds the number of extension-managed secrets ("secret:" namespace).
@@ -108,10 +113,27 @@ func (r *RateLimiter) Allow() bool {
 	return true
 }
 
-// Vault stores secrets for a single extension using keychain.Keychain when
+// OpenSystemKeychain opens the OS credential store unless GVX_KEYCHAIN=file
+// is set. When unavailable, it returns (nil, reason) so callers can fall back
+// to the 0600 secrets.json file store and surface the reason in settings UI.
+func OpenSystemKeychain(ctx context.Context) (keychain.Store, string) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(KeychainEnvVar)), "file") {
+		return nil, KeychainEnvVar + "=file"
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	store, err := keychain.System(ctx)
+	if err != nil {
+		return nil, err.Error()
+	}
+	return store, ""
+}
+
+// Vault stores secrets for a single extension using keychain.Store when
 // available, or a 0600 secrets.json file fallback when kc == nil.
 type Vault struct {
-	kc      keychain.Keychain
+	kc      *keychain.Scoped
 	dataDir string
 	service string
 	index   string
@@ -127,16 +149,21 @@ type Vault struct {
 
 // NewVault constructs a Vault for extension id under dataDir.
 // Pass kc == nil to use the 0600 secrets.json file fallback.
-func NewVault(kc keychain.Keychain, dataDir, id string) *Vault {
+func NewVault(kc keychain.Store, dataDir, id string) *Vault {
 	return NewVaultWithClock(kc, dataDir, id, nil)
 }
 
 // NewVaultWithClock constructs a Vault with an injectable clock for rate-limit testing.
-func NewVaultWithClock(kc keychain.Keychain, dataDir, id string, now func() time.Time) *Vault {
+func NewVaultWithClock(kc keychain.Store, dataDir, id string, now func() time.Time) *Vault {
+	service := KeychainService(dataDir, id)
+	var scoped *keychain.Scoped
+	if kc != nil {
+		scoped = keychain.Scope(kc, service)
+	}
 	return &Vault{
-		kc:      kc,
+		kc:      scoped,
 		dataDir: dataDir,
-		service: KeychainService(dataDir, id),
+		service: service,
 		index:   SecretsIndexPath(dataDir, id),
 		file:    SecretsFilePath(dataDir, id),
 		rate:    NewRateLimiter(SecretsPerMinute, time.Minute, now),
@@ -199,7 +226,7 @@ func (v *Vault) loadLocked() {
 	// Lazily migrate secrets from the 0600 fallback file into the keychain.
 	left := map[string]string{}
 	for k, val := range fileData {
-		if err := v.kc.Set(v.service, k, val); err != nil {
+		if err := v.kc.Set(context.Background(), k, val); err != nil {
 			left[k] = val
 			continue
 		}
@@ -276,7 +303,7 @@ func (v *Vault) Get(name string) (string, bool, error) {
 	if v.kc == nil {
 		return "", false, nil
 	}
-	val, err := v.kc.Get(v.service, name)
+	val, err := v.kc.Get(context.Background(), name)
 	if errors.Is(err, keychain.ErrNotFound) {
 		delete(v.names, name)
 		_ = v.saveIndexLocked()
@@ -321,7 +348,7 @@ func (v *Vault) setLocked(name, value string) error {
 		}
 		return err
 	}
-	if err := v.kc.Set(v.service, name, value); err != nil {
+	if err := v.kc.Set(context.Background(), name, value); err != nil {
 		if !had {
 			delete(v.names, name)
 			_ = v.saveIndexLocked()
@@ -361,7 +388,7 @@ func (v *Vault) Delete(name string) (bool, error) {
 		return true, nil
 	}
 	if inNames {
-		if err := v.kc.Delete(v.service, name); err != nil && !errors.Is(err, keychain.ErrNotFound) {
+		if err := v.kc.Delete(context.Background(), name); err != nil && !errors.Is(err, keychain.ErrNotFound) {
 			return false, err
 		}
 		delete(v.names, name)
@@ -418,7 +445,7 @@ func (v *Vault) Purge() error {
 	var firstErr error
 	if v.kc != nil {
 		for n := range v.names {
-			if err := v.kc.Delete(v.service, n); err != nil && !errors.Is(err, keychain.ErrNotFound) {
+			if err := v.kc.Delete(context.Background(), n); err != nil && !errors.Is(err, keychain.ErrNotFound) {
 				if firstErr == nil {
 					firstErr = err
 				}
@@ -523,7 +550,7 @@ func (v *Vault) ListSecrets() ([]string, error) {
 }
 
 // SecretStoreStatusFor returns where secrets are stored ("file" or keychain backend name).
-func SecretStoreStatusFor(kc keychain.Keychain, note string) SecretStoreStatus {
+func SecretStoreStatusFor(kc keychain.Store, note string) SecretStoreStatus {
 	if kc != nil {
 		return SecretStoreStatus{Store: kc.Name()}
 	}

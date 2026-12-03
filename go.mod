@@ -6,16 +6,15 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.3
-	github.com/godbus/dbus/v5 v5.2.4
 	github.com/ironpark/ggfx v0.3.2
-	github.com/ironpark/ggui v0.12.0
-	github.com/ironpark/ggui/icons/lucide v0.0.0-20261201155933-5bfc7ab01d57
-	github.com/ironpark/ggui/icons/tabler v0.0.0-20261201155933-5bfc7ab01d57
+	github.com/ironpark/ggui v0.13.0
+	github.com/ironpark/ggui/icons/lucide v0.0.0-20261203121658-acf56e79f9bf
+	github.com/ironpark/ggui/icons/tabler v0.0.0-20261203121658-acf56e79f9bf
 	github.com/ironpark/ggwd v0.0.0-20261123092851-969c1988e18d
 	github.com/ironpark/gostty v0.0.0-20261108124048-de82fbcca291
 	github.com/ironpark/gvx-desktop-vm v0.2.0
+	github.com/ironpark/keychain v0.1.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
@@ -23,7 +22,6 @@ require (
 )
 
 require (
-	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/ebitengine/hideconsole v1.0.0 // indirect
 	github.com/gogpu/naga v0.21.10 // indirect
 	github.com/google/btree v1.1.2 // indirect

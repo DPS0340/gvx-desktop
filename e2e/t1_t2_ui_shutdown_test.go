@@ -30,7 +30,6 @@ import (
 	uitheme "github.com/ironpark/ggui/ui/theme"
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
@@ -2374,7 +2373,7 @@ title = "Waiting: HiddenCmd"
 }
 
 func TestF23_T2_KeychainFileFallbackNoticeShown(t *testing.T) {
-	t.Setenv(keychain.EnvVar, "file")
+	t.Setenv(ext.KeychainEnvVar, "file")
 	mgr, h := newTestManager(t, WithKeychain(nil, "Secret Service unavailable"), WithDeveloperMode(true))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -2543,7 +2542,7 @@ title = "Seed"
 	}
 	purgeSvc := ext.KeychainService(h.DataDir, "f23-purge")
 	for _, entry := range h.Keychain.Entries() {
-		if strings.HasPrefix(entry[0], purgeSvc) {
+		if strings.HasPrefix(entry.Service, purgeSvc) {
 			t.Fatalf("keychain entry %v survived Uninstall(purge=true)", entry)
 		}
 	}

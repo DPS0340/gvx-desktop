@@ -26,10 +26,10 @@ import (
 	"time"
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
+	"github.com/ironpark/keychain"
 )
 
 // --- Repo & Toolchain Helpers ---
@@ -119,7 +119,7 @@ func registerNoDotGVXCleanup(t *testing.T) {
 // GVX_KEYCHAIN=file for defense-in-depth, and verifies ~/.gvx is untouched.
 func newTempDataDir(t *testing.T) string {
 	t.Helper()
-	t.Setenv(keychain.EnvVar, "file")
+	t.Setenv(ext.KeychainEnvVar, "file")
 	dir := t.TempDir()
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
@@ -132,7 +132,7 @@ func newTempDataDir(t *testing.T) string {
 // domain socket tests that must stay below sun_path limits.
 func newShortTempDataDir(t *testing.T) string {
 	t.Helper()
-	t.Setenv(keychain.EnvVar, "file")
+	t.Setenv(ext.KeychainEnvVar, "file")
 	dir, err := os.MkdirTemp("", "gvx-e2e-*")
 	if err != nil {
 		t.Fatalf("os.MkdirTemp: %v", err)
@@ -156,12 +156,12 @@ func newShortTempDataDir(t *testing.T) string {
 	return dir
 }
 
-// newFakeKeychain returns an in-memory *keychain.Fake and enforces
+// newFakeKeychain returns an in-memory *keychain.Memory and enforces
 // GVX_KEYCHAIN=file so tests never reach the OS keychain.
-func newFakeKeychain(t *testing.T) *keychain.Fake {
+func newFakeKeychain(t *testing.T) *keychain.Memory {
 	t.Helper()
-	t.Setenv(keychain.EnvVar, "file")
-	return &keychain.Fake{}
+	t.Setenv(ext.KeychainEnvVar, "file")
+	return keychain.NewMemory()
 }
 
 // newTestStore returns a store.Store backed by dataDir.
@@ -1122,7 +1122,7 @@ func (b *MockDockerBackend) SnapshotRequests() []DockerRequest {
 
 type testManagerOptions struct {
 	dataDir       string
-	keychain      keychain.Keychain
+	keychain      keychain.Store
 	keychainNote  string
 	keychainSet   bool
 	developerMode bool
@@ -1140,7 +1140,7 @@ func WithDataDir(dir string) ManagerOption {
 
 // WithKeychain injects a custom keychain implementation. Passing nil preserves
 // cfg.Keychain = nil to simulate an unavailable OS keychain.
-func WithKeychain(kc keychain.Keychain, note string) ManagerOption {
+func WithKeychain(kc keychain.Store, note string) ManagerOption {
 	return func(o *testManagerOptions) {
 		o.keychain = kc
 		o.keychainNote = note
@@ -1166,7 +1166,7 @@ func WithSupervisor(sup *sandbox.Supervisor) ManagerOption {
 // TestHarness bundles an ext.Manager and its isolated doubles for E2E tests.
 type TestHarness struct {
 	DataDir       string
-	Keychain      *keychain.Fake
+	Keychain      *keychain.Memory
 	UIHost        *MockUIHost
 	ImageBuilder  *MockImageBuilder
 	ImagePuller   *MockImagePuller
@@ -1197,7 +1197,7 @@ func newTestManager(t *testing.T, opts ...ManagerOption) (*ext.Manager, *TestHar
 	if o.dataDir == "" {
 		o.dataDir = newTempDataDir(t)
 	}
-	var fakeKC *keychain.Fake
+	var fakeKC *keychain.Memory
 	kc := o.keychain
 	if !o.keychainSet {
 		fakeKC = newFakeKeychain(t)
@@ -1205,8 +1205,8 @@ func newTestManager(t *testing.T, opts ...ManagerOption) (*ext.Manager, *TestHar
 	} else if kc == nil {
 		// Preserve explicit nil keychain (simulating unavailable/file fallback)
 		// while still forcing GVX_KEYCHAIN=file for defense-in-depth.
-		t.Setenv(keychain.EnvVar, "file")
-	} else if f, ok := kc.(*keychain.Fake); ok {
+		t.Setenv(ext.KeychainEnvVar, "file")
+	} else if f, ok := kc.(*keychain.Memory); ok {
 		fakeKC = f
 	}
 	h := &TestHarness{

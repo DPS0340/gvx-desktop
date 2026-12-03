@@ -20,11 +20,11 @@ import (
 	"github.com/ironpark/ggui/ui"
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
+	"github.com/ironpark/keychain"
 )
 
 type extViewSession struct {
@@ -337,21 +337,23 @@ func (m *Model) initExtensions() {
 	}
 
 	var (
-		kc     keychain.Keychain
+		kc     keychain.Store
 		kcNote string
 	)
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(keychain.EnvVar)), "file") {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(ext.KeychainEnvVar)), "file") {
 		kc = nil
-		kcNote = "GVX_KEYCHAIN=file"
+		kcNote = ext.KeychainEnvVar + "=file"
 	} else if testing.Testing() {
-		kc = &keychain.Fake{}
-	} else {
-		var err error
-		kc, err = keychain.System()
-		if err != nil {
-			kc = nil
-			kcNote = err.Error()
+		// Inside a ggui.Probe frame/Setup, CurrentKeychain() returns the
+		// probe's isolated in-memory store; outside a probe fall back to a
+		// fresh in-memory store so tests never touch the OS keychain.
+		if cur := ggui.CurrentKeychain(); cur != nil && cur.Name() == "memory" {
+			kc = cur
+		} else {
+			kc = keychain.NewMemory()
 		}
+	} else {
+		kc, kcNote = ext.OpenSystemKeychain(context.Background())
 	}
 
 	mgr, err := ext.NewManager(ext.Config{

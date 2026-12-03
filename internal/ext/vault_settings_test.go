@@ -1,6 +1,7 @@
 package ext
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/gvx-desktop/internal/keychain"
+	"github.com/ironpark/keychain"
 )
 
 func TestVaultKeychainMigrationLimitsAndPurge(t *testing.T) {
@@ -50,8 +51,8 @@ func TestVaultKeychainMigrationLimitsAndPurge(t *testing.T) {
 		}
 	}
 
-	// 2. Re-opening with keychain.Fake lazily migrates secrets.json and deletes it.
-	fakeKC := &keychain.Fake{}
+	// 2. Re-opening with keychain.Memory lazily migrates secrets.json and deletes it.
+	fakeKC := keychain.NewMemory()
 	if st := SecretStoreStatusFor(fakeKC, ""); st.Store != fakeKC.Name() {
 		t.Fatalf("SecretStoreStatusFor(fake) = %+v", st)
 	}
@@ -65,17 +66,17 @@ func TestVaultKeychainMigrationLimitsAndPurge(t *testing.T) {
 	}
 
 	// 3. Keychain failure on new key rolls back index (no phantom index entry).
-	fakeKC.Fail = errors.New("keychain locked")
+	fakeKC.SetFail(errors.New("keychain locked"))
 	if err := vKC.SetSecret("should_not_persist", "val"); err == nil {
-		t.Fatal("expected SetSecret error when kc.Fail is set")
+		t.Fatal("expected SetSecret error when kc.SetFail is set")
 	}
 	if vKC.Has(VaultSecretPrefix + "should_not_persist") {
 		t.Fatal("phantom index entry left behind after kc.Set failure")
 	}
-	fakeKC.Fail = nil
+	fakeKC.SetFail(nil)
 
 	// 4. Stale index entry when secret removed externally from keychain is pruned on Get.
-	if err := fakeKC.Delete(vKC.Service(), VaultSecretPrefix+"api_key"); err != nil {
+	if err := fakeKC.Delete(context.Background(), vKC.Service(), VaultSecretPrefix+"api_key"); err != nil {
 		t.Fatal(err)
 	}
 	vKC.Reset()
@@ -116,7 +117,7 @@ func TestVaultKeychainMigrationLimitsAndPurge(t *testing.T) {
 		t.Fatalf("other-ext secret affected by demo-ext Purge: (%q, %v)", got, ok)
 	}
 	for _, entry := range fakeKC.Entries() {
-		if entry[0] == vKC.Service() {
+		if entry.Service == vKC.Service() {
 			t.Fatalf("demo-ext entry %v remained in keychain after Purge", entry)
 		}
 	}
@@ -124,7 +125,7 @@ func TestVaultKeychainMigrationLimitsAndPurge(t *testing.T) {
 
 func TestVaultRateLimiterWithClock(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	fakeKC := &keychain.Fake{}
+	fakeKC := keychain.NewMemory()
 	v := NewVaultWithClock(fakeKC, t.TempDir(), "rate-ext", func() time.Time { return now })
 
 	for i := range SecretsPerMinute {
@@ -144,7 +145,7 @@ func TestVaultRateLimiterWithClock(t *testing.T) {
 
 func TestSettingsStoreMaskingTypesAndLegacyMigration(t *testing.T) {
 	dataDir := t.TempDir()
-	fakeKC := &keychain.Fake{}
+	fakeKC := keychain.NewMemory()
 	vault := NewVault(fakeKC, dataDir, "settings-ext")
 	settingsPath := SettingsPath(dataDir, "settings-ext")
 	ss := NewSettingsStore(settingsPath, vault)
@@ -232,7 +233,7 @@ api_token = { type = "secret", label = "API Token" }
 
 	// Legacy secret migration out of settings.json into Vault.
 	legacyDir := t.TempDir()
-	legacyVault := NewVault(&keychain.Fake{}, legacyDir, "settings-ext")
+	legacyVault := NewVault(keychain.NewMemory(), legacyDir, "settings-ext")
 	legacyPath := SettingsPath(legacyDir, "settings-ext")
 	if err := WriteFileAtomic(legacyPath, []byte(`{"endpoint":"x","api_token":"legacy-pat"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -254,24 +255,24 @@ api_token = { type = "secret", label = "API Token" }
 }
 
 type selectiveFailKeychain struct {
-	inner   keychain.Fake
+	inner   keychain.Memory
 	failSet func(service, account string) error
 }
 
 func (s *selectiveFailKeychain) Name() string { return s.inner.Name() }
-func (s *selectiveFailKeychain) Get(service, account string) (string, error) {
-	return s.inner.Get(service, account)
+func (s *selectiveFailKeychain) Get(ctx context.Context, service, account string) (string, error) {
+	return s.inner.Get(ctx, service, account)
 }
-func (s *selectiveFailKeychain) Set(service, account, value string) error {
+func (s *selectiveFailKeychain) Set(ctx context.Context, service, account, value string) error {
 	if s.failSet != nil {
 		if err := s.failSet(service, account); err != nil {
 			return err
 		}
 	}
-	return s.inner.Set(service, account, value)
+	return s.inner.Set(ctx, service, account, value)
 }
-func (s *selectiveFailKeychain) Delete(service, account string) error {
-	return s.inner.Delete(service, account)
+func (s *selectiveFailKeychain) Delete(ctx context.Context, service, account string) error {
+	return s.inner.Delete(ctx, service, account)
 }
 
 func TestVaultPartialMigrationSameSessionVisibility(t *testing.T) {
@@ -348,7 +349,7 @@ func TestVaultPartialMigrationSameSessionVisibility(t *testing.T) {
 
 func TestVaultSetSecretMaxSecretsConcurrency(t *testing.T) {
 	for iter := range 5 {
-		fakeKC := &keychain.Fake{}
+		fakeKC := keychain.NewMemory()
 		now := time.Unix(1_700_000_000, 0)
 		// Use a fresh rate-limiter-friendly clock or enough headroom: 31 + 10 = 41 < 60/min.
 		v := NewVaultWithClock(fakeKC, t.TempDir(), fmt.Sprintf("race-ext-%d", iter), func() time.Time { return now })
@@ -390,7 +391,7 @@ func TestVaultSetSecretMaxSecretsConcurrency(t *testing.T) {
 
 func TestVaultGetSettingSecret(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	fakeKC := &keychain.Fake{}
+	fakeKC := keychain.NewMemory()
 	v := NewVaultWithClock(fakeKC, t.TempDir(), "setting-secret-ext", func() time.Time { return now })
 
 	if err := v.Set(VaultSettingPrefix+"api_token", "pat-123"); err != nil {
@@ -466,7 +467,7 @@ func TestVaultPurge_RejectsSymlinkEscape(t *testing.T) {
 	}
 
 	// Case 2: symlinked extension-data/<id> with keychain backend must not unlink outside files.
-	vKC := NewVault(&keychain.Fake{}, dataDir, "sym-vault")
+	vKC := NewVault(keychain.NewMemory(), dataDir, "sym-vault")
 	if err := vKC.Purge(); err == nil {
 		t.Fatal("Vault.Purge(kc!=nil) succeeded through symlinked extension-data/<id>")
 	}
@@ -503,26 +504,26 @@ func TestVaultPurge_RejectsSymlinkEscape(t *testing.T) {
 }
 
 type failingVaultKeychain struct {
-	inner      keychain.Fake
+	inner      keychain.Memory
 	failSet    bool
 	failDelete bool
 }
 
 func (f *failingVaultKeychain) Name() string { return f.inner.Name() }
-func (f *failingVaultKeychain) Get(service, account string) (string, error) {
-	return f.inner.Get(service, account)
+func (f *failingVaultKeychain) Get(ctx context.Context, service, account string) (string, error) {
+	return f.inner.Get(ctx, service, account)
 }
-func (f *failingVaultKeychain) Set(service, account, value string) error {
+func (f *failingVaultKeychain) Set(ctx context.Context, service, account, value string) error {
 	if f.failSet {
 		return errors.New("simulated keychain write failure")
 	}
-	return f.inner.Set(service, account, value)
+	return f.inner.Set(ctx, service, account, value)
 }
-func (f *failingVaultKeychain) Delete(service, account string) error {
+func (f *failingVaultKeychain) Delete(ctx context.Context, service, account string) error {
 	if f.failDelete {
 		return errors.New("simulated keychain delete failure")
 	}
-	return f.inner.Delete(service, account)
+	return f.inner.Delete(ctx, service, account)
 }
 
 func TestSettingsStore_LegacySecretPreservedOnVaultFailure(t *testing.T) {

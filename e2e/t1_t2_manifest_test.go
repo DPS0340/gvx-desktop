@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 )
@@ -269,7 +268,7 @@ func main() {
 		t.Fatalf("read fixture binary: %v", err)
 	}
 
-	t.Setenv(keychain.EnvVar, "file")
+	t.Setenv(ext.KeychainEnvVar, "file")
 	mgr, h := newTestManager(t, WithKeychain(nil, "unavailable"), WithDeveloperMode(true))
 	if h.Keychain != nil {
 		t.Fatalf("expected TestHarness.Keychain == nil when WithKeychain(nil, ...) is passed")

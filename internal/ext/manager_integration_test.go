@@ -23,12 +23,12 @@ import (
 	"time"
 
 	"github.com/ironpark/gvx-desktop/internal/engine"
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 	"github.com/ironpark/gvx-desktop/pkg/extsdk"
+	"github.com/ironpark/keychain"
 )
 
 func buildTestSDKFixture(t *testing.T, dir, goCode string, goos, goarch string) string {
@@ -231,7 +231,7 @@ title = "Web UI"
 	}
 
 	ui := &fakeUIHost{pickPath: pickedDir, pickOK: true}
-	kc := &keychain.Fake{}
+	kc := keychain.NewMemory()
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
 		Keychain:      kc,
@@ -461,7 +461,7 @@ title = "Wake"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -780,7 +780,7 @@ title = "Pick"
 	ui := &fakeUIHost{pickPath: allowedDir, pickOK: true}
 	mgr, err := NewManager(Config{
 		DataDir:             dataDir,
-		Keychain:            &keychain.Fake{},
+		Keychain:            keychain.NewMemory(),
 		DeveloperMode:       func() bool { return false },
 		Supervisor:          sup,
 		DockerEngineHandler: eng.Handler,
@@ -950,7 +950,7 @@ title = "Main"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -1047,7 +1047,7 @@ path = "/ui"
 	// Seed approved extension on disk with manager 1, then close it.
 	mgr1, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -1065,7 +1065,7 @@ path = "/ui"
 	// Start manager 2 while concurrently calling KeepImages, LocalProxyRoutes, and List.
 	mgr2, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -1175,7 +1175,7 @@ title = "Crash"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -1296,7 +1296,7 @@ dockerfile = "Dockerfile"
 
 	mgr, err := NewManager(Config{
 		DataDir:      dataDir,
-		Keychain:     &keychain.Fake{},
+		Keychain:     keychain.NewMemory(),
 		ImageBuilder: stubKeepBuilder{},
 		ImagePuller:  stubKeepPuller{},
 		UIHost:       &fakeUIHost{},
@@ -1414,7 +1414,7 @@ title = "Main"
 	seedDir := t.TempDir()
 	seedMgr, err := NewManager(Config{
 		DataDir:       seedDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -1432,7 +1432,7 @@ title = "Main"
 	for iter := range 40 {
 		mgr, err := NewManager(Config{
 			DataDir:       seedDir,
-			Keychain:      &keychain.Fake{},
+			Keychain:      keychain.NewMemory(),
 			DeveloperMode: func() bool { return true },
 			UIHost:        &fakeUIHost{},
 		})
@@ -1487,7 +1487,7 @@ title = "Main"
 		dataDir := t.TempDir()
 		mgr, err := NewManager(Config{
 			DataDir:       dataDir,
-			Keychain:      &keychain.Fake{},
+			Keychain:      keychain.NewMemory(),
 			DeveloperMode: func() bool { return true },
 			UIHost:        &fakeUIHost{},
 		})
@@ -1614,7 +1614,7 @@ label = "API Token"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -1759,7 +1759,7 @@ title = "Main"
 		dataDir := t.TempDir()
 		mgr, err := NewManager(Config{
 			DataDir:       dataDir,
-			Keychain:      &keychain.Fake{},
+			Keychain:      keychain.NewMemory(),
 			DeveloperMode: func() bool { return true },
 			UIHost:        &fakeUIHost{},
 		})
@@ -1900,7 +1900,7 @@ label = "API Token"
 
 	for iter := range 25 {
 		dataDir := t.TempDir()
-		kc := &keychain.Fake{}
+		kc := keychain.NewMemory()
 		mgr, err := NewManager(Config{
 			DataDir:       dataDir,
 			Keychain:      kc,
@@ -1997,7 +1997,7 @@ title = "Main"
 		dataDir := t.TempDir()
 		mgr, err := NewManager(Config{
 			DataDir:  dataDir,
-			Keychain: &keychain.Fake{},
+			Keychain: keychain.NewMemory(),
 			UIHost:   &fakeUIHost{},
 		})
 		if err != nil {
@@ -2091,7 +2091,7 @@ title = "Main"
 		// Reload from disk with a fresh Manager and verify 100% consistency with mgr.List().
 		mgr2, err := NewManager(Config{
 			DataDir:  dataDir,
-			Keychain: &keychain.Fake{},
+			Keychain: keychain.NewMemory(),
 			UIHost:   &fakeUIHost{},
 		})
 		if err != nil {
@@ -2138,7 +2138,7 @@ image = "alpine:3.20"
 		dataDir := t.TempDir()
 		mgr, err := NewManager(Config{
 			DataDir:  dataDir,
-			Keychain: &keychain.Fake{},
+			Keychain: keychain.NewMemory(),
 			UIHost:   &fakeUIHost{},
 		})
 		if err != nil {
@@ -2260,7 +2260,7 @@ dockerfile = "Dockerfile"
 		uiHost := &fakeUIHost{}
 		mgr, err := NewManager(Config{
 			DataDir:      dataDir,
-			Keychain:     &keychain.Fake{},
+			Keychain:     keychain.NewMemory(),
 			ImageBuilder: builder,
 			UIHost:       uiHost,
 		})
@@ -2350,7 +2350,7 @@ dockerfile = "Dockerfile"
 		uiHost := &fakeUIHost{}
 		mgr, err := NewManager(Config{
 			DataDir:     dataDir,
-			Keychain:    &keychain.Fake{},
+			Keychain:    keychain.NewMemory(),
 			ImagePuller: puller,
 			UIHost:      uiHost,
 		})
@@ -2770,7 +2770,7 @@ title = "Main"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -2883,7 +2883,7 @@ title = "Main"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -2988,7 +2988,7 @@ title = "Ping"
 	ui := &fakeUIHost{}
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        ui,
 	})
@@ -3244,7 +3244,7 @@ title = "Main"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		UIHost:        &fakeUIHost{},
 	})
@@ -3616,7 +3616,7 @@ description = "Probe"
 	ui := &fakeUIHost{pickPath: allowedDir, pickOK: true}
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		Supervisor:    sup,
 		DockerBackendDial: func(ctx context.Context) (net.Conn, error) {
@@ -3910,7 +3910,7 @@ description = "Start owned docker container"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		DockerBackendDial: func(ctx context.Context) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(dockerSrv.URL, "http://"))
@@ -4127,7 +4127,7 @@ dev_entrypoint = %q
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		DockerBackendDial: func(ctx context.Context) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(dockerSrv.URL, "http://"))
@@ -4338,7 +4338,7 @@ dev_entrypoint = %q
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		Supervisor:    sup,
 		UIHost:        &fakeUIHost{},
@@ -4603,7 +4603,7 @@ description = "Spawn slow ephemeral sandbox"
 
 	mgr, err := NewManager(Config{
 		DataDir:       dataDir,
-		Keychain:      &keychain.Fake{},
+		Keychain:      keychain.NewMemory(),
 		DeveloperMode: func() bool { return true },
 		Supervisor:    sup,
 		UIHost:        &fakeUIHost{},

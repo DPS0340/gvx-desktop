@@ -25,9 +25,9 @@ import (
 	"time"
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
-	"github.com/ironpark/gvx-desktop/internal/keychain"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
+	"github.com/ironpark/keychain"
 )
 
 const e2e2CoreSDKSourceMinimal = `package main
@@ -1342,16 +1342,16 @@ func main() {
 	}
 	svc := ext.KeychainService(h.DataDir, id)
 	entries := h.Keychain.Entries()
-	if !slices.Contains(entries, [2]string{svc, "secret:api_key"}) {
-		t.Fatalf("Fake keychain entries %v missing (%q, %q)", entries, svc, "secret:api_key")
+	if !slices.Contains(entries, keychain.Entry{Service: svc, Account: "secret:api_key"}) {
+		t.Fatalf("Memory keychain entries %v missing (%q, %q)", entries, svc, "secret:api_key")
 	}
-	if got, err := h.Keychain.Get(svc, "secret:api_key"); err != nil || got != "s3cr3t-value-1" {
-		t.Fatalf("Fake keychain entry = (%q, %v), want s3cr3t-value-1", got, err)
+	if got, err := h.Keychain.Get(context.Background(), svc, "secret:api_key"); err != nil || got != "s3cr3t-value-1" {
+		t.Fatalf("Memory keychain entry = (%q, %v), want s3cr3t-value-1", got, err)
 	}
-	if slices.Contains(entries, [2]string{svc, "secret:other_tok"}) {
-		t.Fatalf("deleted secret still present in Fake keychain entries: %v", entries)
+	if slices.Contains(entries, keychain.Entry{Service: svc, Account: "secret:other_tok"}) {
+		t.Fatalf("deleted secret still present in Memory keychain entries: %v", entries)
 	}
-	if _, err := h.Keychain.Get(svc, "secret:other_tok"); !errors.Is(err, keychain.ErrNotFound) {
+	if _, err := h.Keychain.Get(context.Background(), svc, "secret:other_tok"); !errors.Is(err, keychain.ErrNotFound) {
 		t.Fatalf("deleted secret Get err = %v, want keychain.ErrNotFound", err)
 	}
 
@@ -1470,11 +1470,11 @@ func main() {
 	}
 	svc := ext.KeychainService(h1.DataDir, id)
 	entries := fakeKC.Entries()
-	if !slices.Contains(entries, [2]string{svc, "secret:api_tok"}) {
-		t.Fatalf("expected migrated secret in Fake keychain entries, got %v", entries)
+	if !slices.Contains(entries, keychain.Entry{Service: svc, Account: "secret:api_tok"}) {
+		t.Fatalf("expected migrated secret in Memory keychain entries, got %v", entries)
 	}
-	if got, err := fakeKC.Get(svc, "secret:api_tok"); err != nil || got != "migrated-val-123" {
-		t.Fatalf("expected migrated secret in Fake keychain, got (%q, %v)", got, err)
+	if got, err := fakeKC.Get(context.Background(), svc, "secret:api_tok"); err != nil || got != "migrated-val-123" {
+		t.Fatalf("expected migrated secret in Memory keychain, got (%q, %v)", got, err)
 	}
 	if _, err := os.Stat(secFile); !os.IsNotExist(err) {
 		t.Fatalf("expected fallback secrets.json to be removed after migration (err=%v)", err)
@@ -1526,14 +1526,14 @@ func main() {
 	svcB := ext.KeychainService(dataDir, "purge-b")
 	entries := fakeKC.Entries()
 	for _, e := range entries {
-		if e[0] == svcA {
+		if e.Service == svcA {
 			t.Fatalf("expected purge-a keychain entries purged, got %v", entries)
 		}
 	}
-	if !slices.Contains(entries, [2]string{svcB, "secret:tok"}) {
+	if !slices.Contains(entries, keychain.Entry{Service: svcB, Account: "secret:tok"}) {
 		t.Fatalf("purge-b keychain entry missing from %v", entries)
 	}
-	if got, err := fakeKC.Get(svcB, "secret:tok"); err != nil || got != "secret-for-purge-b" {
+	if got, err := fakeKC.Get(context.Background(), svcB, "secret:tok"); err != nil || got != "secret-for-purge-b" {
 		t.Fatalf("purge-b keychain entry affected: (%q, %v)", got, err)
 	}
 	if _, err := os.Stat(ext.ExtensionDataDir(dataDir, "purge-a")); !os.IsNotExist(err) {

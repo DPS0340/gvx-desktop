@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -103,10 +104,10 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-const defaultRequestTimeout = 15 * time.Second
+var defaultRequestTimeout = 15 * time.Second
 
-// withDefaultTimeout applies a 15-second fallback deadline only when the caller
-// did not already set a deadline on ctx, so explicit longer timeouts (such as
+// withDefaultTimeout applies defaultRequestTimeout only when the caller did
+// not already set a deadline on ctx, so explicit longer timeouts (such as
 // Restart, PruneImages, or Logs) are honored.
 func withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	if _, ok := ctx.Deadline(); ok {
@@ -115,10 +116,20 @@ func withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFun
 	return context.WithTimeout(ctx, defaultRequestTimeout)
 }
 
+type cancelOnCloseReadCloser struct {
+	io.ReadCloser
+	cancelOnce sync.Once
+	cancel     context.CancelFunc
+}
+
+func (r *cancelOnCloseReadCloser) Close() error {
+	err := r.ReadCloser.Close()
+	r.cancelOnce.Do(r.cancel)
+	return err
+}
+
 func (c *Client) do(ctx context.Context, method, path string, out any) error {
-	reqCtx, cancel := withDefaultTimeout(ctx)
-	defer cancel()
-	body, err := c.send(reqCtx, method, path)
+	body, err := c.send(ctx, method, path)
 	if err != nil || body == nil {
 		return err
 	}
@@ -141,17 +152,21 @@ func (c *Client) send(ctx context.Context, method, path string) (io.ReadCloser, 
 }
 
 func (c *Client) sendWithHeader(ctx context.Context, method, path string) (io.ReadCloser, http.Header, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, nil)
+	reqCtx, cancel := withDefaultTimeout(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, method, c.base+path, nil)
 	if err != nil {
+		cancel()
 		return nil, nil, err
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		cancel()
 		return nil, nil, err
 	}
 	if res.StatusCode < 300 {
-		return res.Body, res.Header, nil
+		return &cancelOnCloseReadCloser{ReadCloser: res.Body, cancel: cancel}, res.Header, nil
 	}
+	defer cancel()
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotModified {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
@@ -388,10 +403,8 @@ const maxLogBytes = 4 << 20
 // Logs reads the last tail lines a container wrote to its standard output
 // and error, oldest first, with the time of each.
 func (c *Client) Logs(ctx context.Context, id string, tail int) ([]LogLine, error) {
-	reqCtx, cancel := withDefaultTimeout(ctx)
-	defer cancel()
 	path := fmt.Sprintf("/containers/%s/logs?stdout=1&stderr=1&timestamps=1&tail=%d", url.PathEscape(id), tail)
-	body, hdr, err := c.sendWithHeader(reqCtx, http.MethodGet, path)
+	body, hdr, err := c.sendWithHeader(ctx, http.MethodGet, path)
 	if err != nil || body == nil {
 		return nil, err
 	}

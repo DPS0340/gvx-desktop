@@ -53,7 +53,12 @@ func (c *Client) Exec(ctx context.Context, id string, cmd, env []string, cols, r
 
 	// The start is answered by taking the connection over: what follows the
 	// answer is the terminal's stream, both ways, raw as a terminal's is.
-	conn, err := c.dial(ctx)
+	// Apply the default timeout to the handshake phase only, then clear it
+	// once the interactive stream is upgraded.
+	hsCtx, cancelHS := withDefaultTimeout(ctx)
+	defer cancelHS()
+
+	conn, err := c.dial(hsCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -66,10 +71,10 @@ func (c *Client) Exec(ctx context.Context, id string, cmd, env []string, cols, r
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "tcp")
-	if dl, ok := ctx.Deadline(); ok {
+	if dl, ok := hsCtx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
-	stopCancel := context.AfterFunc(ctx, func() {
+	stopCancel := context.AfterFunc(hsCtx, func() {
 		_ = conn.SetDeadline(time.Now())
 	})
 	if err := req.Write(conn); err != nil {
@@ -84,8 +89,8 @@ func (c *Client) Exec(ctx context.Context, id string, cmd, env []string, cols, r
 		conn.Close()
 		return nil, err
 	}
-	stopCancel()
 	if res.StatusCode != http.StatusSwitchingProtocols && res.StatusCode != http.StatusOK {
+		defer stopCancel()
 		defer conn.Close()
 		msg, _ := io.ReadAll(io.LimitReader(res.Body, 64*1024))
 		var e apiError
@@ -94,6 +99,11 @@ func (c *Client) Exec(ctx context.Context, id string, cmd, env []string, cols, r
 		}
 		return nil, fmt.Errorf("starting the exec: %s", res.Status)
 	}
+	if !stopCancel() && hsCtx.Err() != nil {
+		conn.Close()
+		return nil, hsCtx.Err()
+	}
+	cancelHS()
 	_ = conn.SetDeadline(time.Time{})
 	return &Exec{c: c, id: created.ID, conn: conn, r: br, ended: make(chan struct{})}, nil
 }

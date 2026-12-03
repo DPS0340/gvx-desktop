@@ -882,6 +882,9 @@ func (s *hostAPIServer) closingOrCancelled(r *http.Request) bool {
 }
 
 func hasDockerSocketForwarding(spec sandbox.Spec) bool {
+	if spec.Labels != nil && spec.Labels[labelMountDockerSock] == "true" {
+		return true
+	}
 	if len(spec.UnixForwards) > 0 {
 		return true
 	}
@@ -893,25 +896,129 @@ func hasDockerSocketForwarding(spec sandbox.Spec) bool {
 	return false
 }
 
-func (s *hostAPIServer) validateSandboxSpecCapabilitiesLocked(spec *sandbox.Spec) error {
+func stripDockerForwardingFromSpec(spec *sandbox.Spec) {
+	if len(spec.UnixForwards) > 0 {
+		kept := spec.UnixForwards[:0]
+		for _, uf := range spec.UnixForwards {
+			guest, _, _ := strings.Cut(strings.TrimSpace(uf), "=")
+			if strings.TrimSpace(guest) == "/var/run/docker.sock" {
+				continue
+			}
+			kept = append(kept, uf)
+		}
+		spec.UnixForwards = kept
+	}
+	if len(spec.Env) > 0 {
+		kept := spec.Env[:0]
+		for _, e := range spec.Env {
+			if k, _, ok := strings.Cut(e, "="); ok && strings.TrimSpace(k) == "DOCKER_HOST" {
+				continue
+			}
+			kept = append(kept, e)
+		}
+		spec.Env = kept
+	}
+}
+
+func hasManagedDockerMount(spec sandbox.Spec) bool {
+	if spec.Labels != nil && spec.Labels[labelMountDockerSock] == "true" {
+		return true
+	}
+	for _, uf := range spec.UnixForwards {
+		guest, _, _ := strings.Cut(strings.TrimSpace(uf), "=")
+		if strings.TrimSpace(guest) == "/var/run/docker.sock" {
+			return true
+		}
+	}
+	for _, e := range spec.Env {
+		if k, v, ok := strings.Cut(e, "="); ok && strings.TrimSpace(k) == "DOCKER_HOST" {
+			v = strings.TrimSpace(v)
+			if v == "unix:///var/run/docker.sock" || strings.HasPrefix(v, "tcp://10.0.2.2:") || strings.HasPrefix(v, "http://10.0.2.2:") {
+				return true
+			}
+			if _, isLoopback := parseLoopbackTCPPort(v); isLoopback {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// applySandboxNetworkAndDockerPolicyLocked validates mount, network, and Docker
+// permissions on spec, dynamically re-injects the latest scoped Docker proxy
+// endpoint (Unix socket or Windows loopback TCP -> 10.0.2.2:<port>), and writes
+// a host-gateway-only NAT policy when a TCP Docker proxy is required without
+// PermNetwork. Called identically on create, start, and restore.
+func (s *hostAPIServer) applySandboxNetworkAndDockerPolicyLocked(spec *sandbox.Spec, creating bool) (int, string, error) {
 	if spec == nil {
-		return errors.New("missing sandbox spec")
+		return http.StatusInternalServerError, "internal_error", errors.New("missing sandbox spec")
 	}
 	if err := validateSandboxSpecAllowedMounts(*spec, s.cfg.extID, s.cfg.dataDir, s.cfg.grants); err != nil {
-		return err
+		return http.StatusForbidden, "permission_denied", err
 	}
+
+	wantsDocker := hasDockerSocketForwarding(*spec)
+	shouldReinjectDocker := (!creating && hasManagedDockerMount(*spec)) ||
+		(spec.Labels != nil && spec.Labels[labelMountDockerSock] == "true")
+	dockerTCPPort := 0
+	if wantsDocker {
+		if !s.hasPermission(PermDocker) {
+			return http.StatusForbidden, "permission_denied", fmt.Errorf("sandbox %q requires %q permission for Docker socket forwarding", spec.ID, PermDocker)
+		}
+	}
+	if shouldReinjectDocker {
+		var dEndpoint string
+		if s.cfg.dockerSockFn != nil {
+			dEndpoint = strings.TrimSpace(s.cfg.dockerSockFn())
+		}
+		if dEndpoint == "" {
+			return http.StatusServiceUnavailable, "unavailable", errors.New("scoped docker proxy is not available")
+		}
+		stripDockerForwardingFromSpec(spec)
+		if hostSock, ok := strings.CutPrefix(dEndpoint, "unix://"); ok {
+			spec.UnixForwards = append(spec.UnixForwards, "/var/run/docker.sock="+hostSock+",mode=0600")
+			spec.Env = append(spec.Env, "DOCKER_HOST=unix:///var/run/docker.sock")
+		} else if guestEndpoint, port, ok := guestGatewayDockerEndpoint(dEndpoint); ok {
+			spec.Env = append(spec.Env, "DOCKER_HOST="+guestEndpoint)
+			dockerTCPPort = port
+		} else {
+			spec.Env = append(spec.Env, "DOCKER_HOST="+dEndpoint)
+		}
+	}
+
+	hasNet := s.hasPermission(PermNetwork)
 	netMode := strings.TrimSpace(spec.Network)
-	if netMode != "" && netMode != "none" && !s.hasPermission(PermNetwork) {
-		return fmt.Errorf("sandbox %q requires %q permission for network %q", spec.ID, PermNetwork, netMode)
+	managedPolicy := isManagedSandboxNATPolicyPath(s.cfg.dataDir, s.cfg.extID, spec.ID, spec.NATPolicyFile)
+	if hasNet {
+		if netMode == "" {
+			spec.Network = "nat"
+		}
+		if managedPolicy {
+			spec.NATPolicyFile = ""
+			spec.IsolateLAN = false
+		}
+		return 0, "", nil
 	}
-	if netMode == "" && !s.hasPermission(PermNetwork) {
-		// Force explicit -net none so rungv does not default to NAT without PermNetwork.
+
+	if !creating && netMode != "" && netMode != "none" && !managedPolicy {
+		return http.StatusForbidden, "permission_denied", fmt.Errorf("sandbox %q requires %q permission for network %q", spec.ID, PermNetwork, netMode)
+	}
+	if dockerTCPPort > 0 {
+		polPath, err := writeHostGatewayOnlyNATPolicy(s.cfg.dataDir, s.cfg.extID, "sbx-"+spec.ID+"-nat-policy.json", []int{dockerTCPPort})
+		if err != nil {
+			return http.StatusInternalServerError, "internal_error", err
+		}
+		spec.Network = "nat"
+		spec.IsolateLAN = false
+		spec.NATPolicyFile = polPath
+		return 0, "", nil
+	}
+	if netMode == "" || managedPolicy {
 		spec.Network = "none"
+		spec.IsolateLAN = false
+		spec.NATPolicyFile = ""
 	}
-	if hasDockerSocketForwarding(*spec) && !s.hasPermission(PermDocker) {
-		return fmt.Errorf("sandbox %q requires %q permission for Docker socket forwarding", spec.ID, PermDocker)
-	}
-	return nil
+	return 0, "", nil
 }
 
 func (s *hostAPIServer) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
@@ -1020,39 +1127,9 @@ func (s *hostAPIServer) handleSandboxCreate(w http.ResponseWriter, r *http.Reque
 		workspace = mapped
 	}
 
-	network := "none"
-	if s.hasPermission(PermNetwork) {
-		network = "nat"
-	}
-
 	checkpoint := true
 	if req.Checkpoint != nil {
 		checkpoint = *req.Checkpoint
-	}
-
-	var unixForwards []string
-	if req.MountDockerSock {
-		var dEndpoint string
-		if s.cfg.dockerSockFn != nil {
-			dEndpoint = s.cfg.dockerSockFn()
-		}
-		if dEndpoint == "" {
-			writeHostError(w, http.StatusServiceUnavailable, "unavailable", "scoped docker proxy is not available")
-			return
-		}
-		if after, ok := strings.CutPrefix(dEndpoint, "unix://"); ok {
-			hostSock := after
-			unixForwards = append(unixForwards, "/var/run/docker.sock="+hostSock+",mode=0600")
-			env = append(env, "DOCKER_HOST=unix:///var/run/docker.sock")
-		} else {
-			guestEndpoint := dEndpoint
-			if rest, ok := strings.CutPrefix(guestEndpoint, "tcp://127.0.0.1:"); ok {
-				guestEndpoint = "tcp://10.0.2.2:" + rest
-			} else if rest, ok := strings.CutPrefix(guestEndpoint, "http://127.0.0.1:"); ok {
-				guestEndpoint = "tcp://10.0.2.2:" + rest
-			}
-			env = append(env, "DOCKER_HOST="+guestEndpoint)
-		}
 	}
 
 	labels := map[string]string{
@@ -1061,23 +1138,28 @@ func (s *hostAPIServer) handleSandboxCreate(w http.ResponseWriter, r *http.Reque
 	if req.Ephemeral {
 		labels["io.gvx.ephemeral"] = "true"
 	}
+	if req.MountDockerSock {
+		labels[labelMountDockerSock] = "true"
+	}
 
 	spec := sandbox.Spec{
-		ID:           sandbox.NewID(),
-		Name:         name,
-		Image:        req.Image,
-		Command:      req.Command,
-		Env:          env,
-		Ports:        append([]string(nil), req.Ports...),
-		UnixForwards: unixForwards,
-		Mounts:       mounts,
-		Workspace:    workspace,
-		Memory:       req.Memory,
-		CPUs:         req.CPUs,
-		Network:      network,
-		Checkpoint:   checkpoint,
-		CreatedAt:    time.Now(),
-		Labels:       labels,
+		ID:         sandbox.NewID(),
+		Name:       name,
+		Image:      req.Image,
+		Command:    req.Command,
+		Env:        env,
+		Ports:      append([]string(nil), req.Ports...),
+		Mounts:     mounts,
+		Workspace:  workspace,
+		Memory:     req.Memory,
+		CPUs:       req.CPUs,
+		Checkpoint: checkpoint,
+		CreatedAt:  time.Now(),
+		Labels:     labels,
+	}
+	if status, code, err := s.applySandboxNetworkAndDockerPolicyLocked(&spec, true); status != 0 {
+		writeHostError(w, status, code, err.Error())
+		return
 	}
 	if err := spec.Validate(); err != nil {
 		writeHostError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -1226,8 +1308,8 @@ func (s *hostAPIServer) handleSandboxStart(w http.ResponseWriter, r *http.Reques
 		writeHostError(w, http.StatusForbidden, "permission_denied", fmt.Sprintf("sandbox %q is not owned by this extension", id))
 		return
 	}
-	if err := s.validateSandboxSpecCapabilitiesLocked(&spec); err != nil {
-		writeHostError(w, http.StatusForbidden, "permission_denied", err.Error())
+	if status, code, err := s.applySandboxNetworkAndDockerPolicyLocked(&spec, false); status != 0 {
+		writeHostError(w, status, code, err.Error())
 		return
 	}
 	if s.cfg.supervisor == nil {
@@ -1316,6 +1398,7 @@ func (s *hostAPIServer) handleSandboxDelete(w http.ResponseWriter, r *http.Reque
 		writeHostError(w, http.StatusInternalServerError, "delete_failed", err.Error())
 		return
 	}
+	_ = removeFileNoSymlinkWithin(s.cfg.dataDir, managedSandboxNATPolicyPath(s.cfg.dataDir, s.cfg.extID, id))
 	s.removeStoredSandbox(id)
 	writeHostJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -1776,10 +1859,10 @@ func (s *hostAPIServer) handleSandboxRestore(w http.ResponseWriter, r *http.Requ
 		writeHostError(w, http.StatusForbidden, "permission_denied", fmt.Sprintf("sandbox %q is not owned by this extension", id))
 		return
 	}
-	if err := s.validateSandboxSpecCapabilitiesLocked(&spec); err != nil {
+	if status, code, err := s.applySandboxNetworkAndDockerPolicyLocked(&spec, false); status != 0 {
 		s.policyRUnlock()
 		unlockSnap()
-		writeHostError(w, http.StatusForbidden, "permission_denied", err.Error())
+		writeHostError(w, status, code, err.Error())
 		return
 	}
 	if s.cfg.supervisor == nil {

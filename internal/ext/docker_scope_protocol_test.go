@@ -376,3 +376,91 @@ func TestScopedDockerProxyEngineHandlerStreamingFlush(t *testing.T) {
 		t.Fatal("scoped engineHandler logs chunk was not flushed promptly")
 	}
 }
+
+func TestScopedDockerProxySlashedNetworkAndStartNetworkReverify(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := stripDockerVersion(r.URL.Path)
+		switch {
+		case r.Method == http.MethodGet && p == "/containers/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"Id":"ctr-owned","Labels":{"io.gvx.extension":"acme-demo"}}]`))
+		case r.Method == http.MethodGet && p == "/networks/org/net":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"net-owned-id","Name":"org/net","Driver":"bridge","Labels":{"io.gvx.extension":"acme-demo"},"Containers":{}}`))
+		case r.Method == http.MethodGet && p == "/networks/net-owned-id":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"net-owned-id","Name":"org/net","Driver":"bridge","Labels":{"io.gvx.extension":"acme-demo"},"Containers":{}}`))
+		case r.Method == http.MethodGet && (p == "/networks/org/foreign" || p == "/networks/net-foreign-id"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"net-foreign-id","Name":"org/foreign","Driver":"bridge","Labels":{"io.gvx.extension":"other-ext"},"Containers":{}}`))
+		case r.Method == http.MethodPost && (p == "/networks/org/net/connect" || p == "/networks/org/net/disconnect"):
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && p == "/networks/org/net":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && p == "/containers/ctr-owned/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"ctr-owned","Config":{"Labels":{"io.gvx.extension":"acme-demo"}},"HostConfig":{"NetworkMode":"org/net"},"NetworkSettings":{"Networks":{"org/net":{"NetworkID":"net-owned-id"}}}}`))
+		case r.Method == http.MethodGet && p == "/containers/ctr-foreign-mode/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"ctr-foreign-mode","Config":{"Labels":{"io.gvx.extension":"acme-demo"}},"HostConfig":{"NetworkMode":"org/foreign"},"NetworkSettings":{"Networks":{}}}`))
+		case r.Method == http.MethodGet && p == "/containers/ctr-foreign-attached/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"ctr-foreign-attached","Config":{"Labels":{"io.gvx.extension":"acme-demo"}},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Networks":{"org/foreign":{"NetworkID":"net-foreign-id"}}}}`))
+		case r.Method == http.MethodGet && p == "/containers/ctr-host-mode/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"ctr-host-mode","Config":{"Labels":{"io.gvx.extension":"acme-demo"}},"HostConfig":{"NetworkMode":"host"},"NetworkSettings":{"Networks":{}}}`))
+		case r.Method == http.MethodPost && (p == "/containers/ctr-owned/start" || p == "/containers/ctr-owned/restart" || p == "/containers/ctr-owned/unpause"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer backend.Close()
+
+	dataDir := t.TempDir()
+	grants := newTestGrantStoreWithDocker(t, dataDir, "acme-demo", nil)
+	dp := newScopedDockerProxy(
+		"acme-demo",
+		dataDir,
+		grants,
+		[]string{PermDocker},
+		nil,
+		dockerproxy.DialAddress("tcp", backend.Listener.Addr().String()),
+		nil,
+	)
+
+	// 1. Slashed network names ("org/net") work for inspect, connect, disconnect, delete.
+	if st, out := doScopedDockerReq(t, dp, http.MethodGet, "/v1.52/networks/org/net", nil); st != http.StatusOK {
+		t.Fatalf("GET /networks/org/net = %d %s, want 200", st, out)
+	}
+	if st, out := doScopedDockerReq(t, dp, http.MethodGet, "/v1.52/networks/org/foreign", nil); st != http.StatusForbidden {
+		t.Fatalf("GET /networks/org/foreign = %d %s, want 403", st, out)
+	}
+	if st, out := doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/networks/org/net/connect", []byte(`{"Container":"ctr-owned"}`)); st != http.StatusOK {
+		t.Fatalf("POST /networks/org/net/connect = %d %s, want 200", st, out)
+	}
+	if st, out := doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/networks/org/net/disconnect", []byte(`{"Container":"ctr-owned"}`)); st != http.StatusOK {
+		t.Fatalf("POST /networks/org/net/disconnect = %d %s, want 200", st, out)
+	}
+	if st, out := doScopedDockerReq(t, dp, http.MethodDelete, "/v1.52/networks/org/foreign", nil); st != http.StatusForbidden {
+		t.Fatalf("DELETE /networks/org/foreign = %d %s, want 403", st, out)
+	}
+	if st, out := doScopedDockerReq(t, dp, http.MethodDelete, "/v1.52/networks/org/net", nil); st != http.StatusNoContent {
+		t.Fatalf("DELETE /networks/org/net = %d %s, want 204", st, out)
+	}
+	if st, _ := doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/networks/org/net/unknown", nil); st != http.StatusForbidden {
+		t.Fatalf("POST /networks/org/net/unknown = %d, want 403", st)
+	}
+
+	// 2. Start/restart/unpause re-verifies container NetworkMode and attached Networks.
+	for _, action := range []string{"start", "restart", "unpause"} {
+		if st, out := doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/containers/ctr-owned/"+action, nil); st != http.StatusNoContent {
+			t.Fatalf("owned container %s = %d %s, want 204", action, st, out)
+		}
+		for _, cid := range []string{"ctr-foreign-mode", "ctr-foreign-attached", "ctr-host-mode"} {
+			if st, out := doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/containers/"+cid+"/"+action, nil); st != http.StatusForbidden {
+				t.Fatalf("%s %s = %d %s, want 403", cid, action, st, out)
+			}
+		}
+	}
+}

@@ -143,10 +143,7 @@ func (s *scopedDockerProxy) Listen() (string, error) {
 		return "", net.ErrClosed
 	}
 	if s.ln != nil {
-		if s.sockPath != "" {
-			return "unix://" + s.sockPath, nil
-		}
-		return "http://" + s.ln.Addr().String(), nil
+		return formatScopedDockerEndpoint(s.sockPath, s.ln.Addr()), nil
 	}
 
 	var (
@@ -357,7 +354,7 @@ func (s *scopedDockerProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeDockerJSONError(w, http.StatusForbidden, "docker permission denied for extension "+s.extID)
 				return
 			}
-			if status, msg := s.verifyContainerOwnershipAndMounts(r.Context(), cid); status != 0 {
+			if status, msg := s.verifyContainerStartAllowed(r.Context(), cid); status != 0 {
 				writeDockerJSONError(w, status, msg)
 				return
 			}
@@ -431,12 +428,12 @@ func (s *scopedDockerProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(stripped, "/networks/"):
 		rest := strings.TrimPrefix(stripped, "/networks/")
-		netID, action, hasAction := strings.Cut(rest, "/")
-		if netID == "" || netID == "." || netID == ".." {
+		netID, action, ok := parseScopedNetworkRoute(rest)
+		if !ok {
 			writeDockerJSONError(w, http.StatusBadRequest, "invalid network identifier")
 			return
 		}
-		if hasAction {
+		if action != "" {
 			if r.Method == http.MethodPost && (action == "connect" || action == "disconnect") {
 				if isHostNetworkName(netID) {
 					writeDockerJSONError(w, http.StatusForbidden, fmt.Sprintf("host network %q is not allowed for extension %q", netID, s.extID))
@@ -1215,8 +1212,9 @@ type containerInspectMeta struct {
 		Labels map[string]string `json:"Labels"`
 	} `json:"Config"`
 	HostConfig struct {
-		Binds  []string `json:"Binds"`
-		Mounts []struct {
+		NetworkMode string   `json:"NetworkMode"`
+		Binds       []string `json:"Binds"`
+		Mounts      []struct {
 			Type   string `json:"Type"`
 			Source string `json:"Source"`
 		} `json:"Mounts"`
@@ -1225,6 +1223,11 @@ type containerInspectMeta struct {
 		Type   string `json:"Type"`
 		Source string `json:"Source"`
 	} `json:"Mounts"`
+	NetworkSettings struct {
+		Networks map[string]struct {
+			NetworkID string `json:"NetworkID"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
 }
 
 func (s *scopedDockerProxy) verifyContainerOwnership(ctx context.Context, containerID string) (int, string) {
@@ -1244,13 +1247,51 @@ func (s *scopedDockerProxy) verifyContainerOwnershipWithImage(ctx context.Contex
 	return 0, imgRef, ""
 }
 
-func (s *scopedDockerProxy) verifyContainerOwnershipAndMounts(ctx context.Context, containerID string) (int, string) {
+// verifyContainerStartAllowed re-verifies container ownership, bind mounts,
+// and attached network ownership right before start/restart/unpause.
+func (s *scopedDockerProxy) verifyContainerStartAllowed(ctx context.Context, containerID string) (int, string) {
 	inspect, status, msg := s.inspectOwnedContainer(ctx, containerID)
 	if status != 0 {
 		return status, msg
 	}
 	if err := validateContainerInspectAllowedMounts(inspect, s.extID, s.dataDir, s.grants); err != nil {
 		return http.StatusForbidden, err.Error()
+	}
+	if status, msg := s.verifyContainerInspectAllowedNetworks(ctx, inspect); status != 0 {
+		return status, msg
+	}
+	return 0, ""
+}
+
+func (s *scopedDockerProxy) verifyContainerInspectAllowedNetworks(ctx context.Context, inspect containerInspectMeta) (int, string) {
+	if nm := strings.TrimSpace(inspect.HostConfig.NetworkMode); nm != "" && nm != "default" && nm != "nat" {
+		if isHostNetworkName(nm) || strings.HasPrefix(strings.ToLower(nm), "container:") {
+			return http.StatusForbidden, fmt.Sprintf("HostConfig.NetworkMode %q is not allowed for extension %q", nm, s.extID)
+		}
+		if !isBuiltinWritableNetworkName(nm) {
+			if status, msg := s.verifyNetworkWritableOrBuiltin(ctx, nm); status != 0 {
+				return status, msg
+			}
+		}
+	}
+	for netName, ep := range inspect.NetworkSettings.Networks {
+		nm := strings.TrimSpace(netName)
+		if nm != "" && isHostNetworkName(nm) {
+			return http.StatusForbidden, fmt.Sprintf("network %q is not allowed for extension %q", netName, s.extID)
+		}
+		if nm == "default" || nm == "nat" || isBuiltinWritableNetworkName(nm) {
+			continue
+		}
+		ref := strings.TrimSpace(ep.NetworkID)
+		if ref == "" {
+			ref = nm
+		}
+		if ref == "" {
+			continue
+		}
+		if status, msg := s.verifyNetworkWritableOrBuiltin(ctx, ref); status != 0 {
+			return status, msg
+		}
 	}
 	return 0, ""
 }
@@ -2161,15 +2202,52 @@ func (s *scopedDockerProxy) serveScopedNetworkInspect(w http.ResponseWriter, r *
 	_, _ = w.Write(out)
 }
 
+// parseScopedNetworkRoute splits the suffix after "/networks/" into network ID
+// (which may contain "/" segments such as "org/net") and optional action
+// ("connect" or "disconnect").
+func parseScopedNetworkRoute(rest string) (netID, action string, ok bool) {
+	if id, isConnect := strings.CutSuffix(rest, "/connect"); isConnect {
+		netID, action = id, "connect"
+	} else if id, isDisconnect := strings.CutSuffix(rest, "/disconnect"); isDisconnect {
+		netID, action = id, "disconnect"
+	} else {
+		netID = rest
+	}
+	if !isValidNetworkIdentifier(netID) {
+		return "", "", false
+	}
+	return netID, action, true
+}
+
+func isValidNetworkIdentifier(nid string) bool {
+	if nid == "" || strings.ContainsRune(nid, 0) || strings.ContainsRune(nid, '\\') {
+		return false
+	}
+	for seg := range strings.SplitSeq(nid, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func escapePathSegments(id string) string {
+	parts := strings.Split(id, "/")
+	for i, seg := range parts {
+		parts[i] = url.PathEscape(seg)
+	}
+	return strings.Join(parts, "/")
+}
+
 func (s *scopedDockerProxy) verifyNetworkOwnedCustom(ctx context.Context, netID string) (int, string) {
 	if s.engineHandler == nil && !s.hasDial {
 		return http.StatusServiceUnavailable, dockerproxy.ErrNotRunningMessage
 	}
 	nid := strings.TrimSpace(netID)
-	if nid == "" || nid == "." || nid == ".." || strings.ContainsAny(nid, `/\`) || strings.ContainsRune(nid, 0) {
+	if !isValidNetworkIdentifier(nid) {
 		return http.StatusBadRequest, "invalid network identifier"
 	}
-	status, body := s.backendGet(ctx, "/networks/"+url.PathEscape(nid))
+	status, body := s.backendGet(ctx, "/networks/"+escapePathSegments(nid))
 	if status == http.StatusServiceUnavailable {
 		return http.StatusServiceUnavailable, dockerproxy.ErrNotRunningMessage
 	}
@@ -2214,7 +2292,7 @@ func (s *scopedDockerProxy) verifyNetworkWritableOrBuiltin(ctx context.Context, 
 		return http.StatusServiceUnavailable, dockerproxy.ErrNotRunningMessage
 	}
 	nid := strings.TrimSpace(netID)
-	if nid == "" || nid == "." || nid == ".." || strings.ContainsAny(nid, `/\`) || strings.ContainsRune(nid, 0) {
+	if !isValidNetworkIdentifier(nid) {
 		return http.StatusBadRequest, "invalid network identifier"
 	}
 	if isHostNetworkName(nid) {
@@ -2223,7 +2301,7 @@ func (s *scopedDockerProxy) verifyNetworkWritableOrBuiltin(ctx context.Context, 
 	if isBuiltinWritableNetworkName(nid) {
 		return 0, ""
 	}
-	status, body := s.backendGet(ctx, "/networks/"+url.PathEscape(nid))
+	status, body := s.backendGet(ctx, "/networks/"+escapePathSegments(nid))
 	if status == http.StatusServiceUnavailable {
 		return http.StatusServiceUnavailable, dockerproxy.ErrNotRunningMessage
 	}

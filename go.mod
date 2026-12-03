@@ -26,6 +26,7 @@ require (
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/ebitengine/hideconsole v1.0.0 // indirect
 	github.com/gogpu/naga v0.21.10 // indirect
+	github.com/google/btree v1.1.2 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/ironpark/svgx v0.1.1 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect

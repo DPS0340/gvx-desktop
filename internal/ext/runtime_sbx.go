@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -105,6 +104,8 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 	}
 
 	hasNetwork := r.cfg.grants != nil && r.cfg.grants.HasPermission(r.cfg.extID, PermNetwork, r.cfg.manifest.Permissions)
+	hasDocker := r.cfg.grants != nil && r.cfg.grants.HasPermission(r.cfg.extID, PermDocker, r.cfg.manifest.Permissions)
+	hasWebUI := r.cfg.manifest.WebUI != nil && r.cfg.grants != nil && r.cfg.grants.HasPermission(r.cfg.extID, PermLocalProxy, r.cfg.manifest.Permissions)
 
 	var feat rungv.Features
 	if r.cfg.supervisor.Client != nil {
@@ -113,22 +114,35 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 		}
 	}
 
+	useUnix := runtime.GOOS != "windows" && feat.UnixForward && r.cfg.hostSockPath != ""
+
 	network := "nat"
 	isolateLAN := false
 	natPolicyFile := ""
 	if !hasNetwork {
 		if feat.NATPolicy {
-			// rungv rejects `-net none` when `-p unix:...` is passed ("port forwards
-			// need network mode nat"); enforce deny-all egress via NAT firewall policy
-			// + IsolateLAN so the sandbox still gets -p unix:... with zero egress.
-			polPath := filepath.Join(ExtensionDataDir(r.cfg.dataDir, r.cfg.extID), "no-egress-nat-policy.json")
-			const denyAllEgressPolicy = "{\"egress\":{\"default\":\"deny\"},\"ingress\":{\"default\":\"allow\"}}\n"
-			if werr := WriteFileAtomicWithin(r.cfg.dataDir, polPath, []byte(denyAllEgressPolicy), 0o600); werr != nil {
+			var allowedPorts []int
+			if !useUnix {
+				if r.cfg.hostPort > 0 {
+					allowedPorts = append(allowedPorts, r.cfg.hostPort)
+				}
+				if hasDocker && r.cfg.dockerPort > 0 {
+					allowedPorts = append(allowedPorts, r.cfg.dockerPort)
+				}
+			}
+			polFile := "no-egress-nat-policy.json"
+			if len(allowedPorts) > 0 {
+				polFile = "host-gateway-nat-policy.json"
+			}
+			polPath, werr := writeHostGatewayOnlyNATPolicy(r.cfg.dataDir, r.cfg.extID, polFile, allowedPorts)
+			if werr != nil {
 				logWriter.Close()
-				return fmt.Errorf("write no-egress NAT policy: %w", werr)
+				return fmt.Errorf("write NAT policy: %w", werr)
 			}
 			network = "nat"
-			isolateLAN = true
+			// IsolateLAN blocks 10.0.2.2 unconditionally before NAT policy runs,
+			// so only enable it when no host-gateway TCP ports are needed.
+			isolateLAN = len(allowedPorts) == 0
 			natPolicyFile = polPath
 		} else {
 			network = "none"
@@ -154,8 +168,6 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 		}
 	}
 
-	useUnix := runtime.GOOS != "windows" && feat.UnixForward && r.cfg.hostSockPath != ""
-
 	var (
 		ports        []string
 		unixForwards []string
@@ -167,9 +179,6 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 		webTarget    string
 		bridge       *tcpUnixBridge
 	)
-
-	hasDocker := r.cfg.grants != nil && r.cfg.grants.HasPermission(r.cfg.extID, PermDocker, r.cfg.manifest.Permissions)
-	hasWebUI := r.cfg.manifest.WebUI != nil && r.cfg.grants != nil && r.cfg.grants.HasPermission(r.cfg.extID, PermLocalProxy, r.cfg.manifest.Permissions)
 
 	if useUnix {
 		p := NewPaths(r.cfg.dataDir)
@@ -245,9 +254,13 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 		}
 		if hasDocker {
 			if r.cfg.dockerPort > 0 {
-				dockerEnv = fmt.Sprintf("http://10.0.2.2:%d", r.cfg.dockerPort)
+				dockerEnv = fmt.Sprintf("tcp://%s:%d", hostGatewayIPv4, r.cfg.dockerPort)
 			} else if r.cfg.dockerEndpoint != "" {
-				dockerEnv = r.cfg.dockerEndpoint
+				if ge, _, ok := guestGatewayDockerEndpoint(r.cfg.dockerEndpoint); ok {
+					dockerEnv = ge
+				} else {
+					dockerEnv = r.cfg.dockerEndpoint
+				}
 			}
 		}
 		if hasWebUI {

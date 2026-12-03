@@ -4,6 +4,7 @@ package netx
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
@@ -12,25 +13,31 @@ import (
 
 const wsaeconnrefused = syscall.Errno(10061)
 
-// IsSocketMode reports whether m represents a Unix domain socket on Windows
-// (NTFS AF_UNIX sockets report fs.ModeIrregular via os.Lstat).
-func IsSocketMode(m fs.FileMode) bool {
-	return !m.IsDir() && m&fs.ModeSymlink == 0 && m&(fs.ModeSocket|fs.ModeIrregular) != 0
-}
-
 // IsConnRefused reports whether err is WSAECONNREFUSED.
 func IsConnRefused(err error) bool {
 	return errors.Is(err, wsaeconnrefused)
 }
 
-// ValidateUnixSocketListenPath is a no-op on Windows where atomic staging
-// renames are not used.
-func ValidateUnixSocketListenPath(_ string) error { return nil }
+// ValidateUnixSocketPathMargin checks sockPath against Windows's 107-byte
+// sockaddr_un.sun_path limit (atomic staging directories are not used on Windows).
+func ValidateUnixSocketPathMargin(sockPath string, _ int) error {
+	if len(sockPath) > MaxSunPathLen {
+		return fmt.Errorf("unix socket path %q exceeds %d-byte sun_path limit", sockPath, MaxSunPathLen)
+	}
+	return nil
+}
 
-func bindUnixSocket(sockPath string, _ fs.FileMode, stale bool) (net.Listener, error) {
-	if stale {
-		if err := os.Remove(sockPath); err != nil {
-			return nil, err
+func shutdownConn(_ net.Conn) {}
+
+func bindUnixSocket(sockPath string, _ fs.FileMode, staleInfo fs.FileInfo) (net.Listener, error) {
+	if staleInfo != nil {
+		if cur, err := os.Lstat(sockPath); err == nil {
+			if !os.SameFile(staleInfo, cur) {
+				return nil, fmt.Errorf("%s changed while replacing stale socket", sockPath)
+			}
+			if err := os.Remove(sockPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
 		}
 	}
 	return net.Listen("unix", sockPath)

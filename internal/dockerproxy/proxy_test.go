@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ironpark/gvx-desktop/internal/netx"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
@@ -1565,5 +1566,124 @@ func TestSetLocalHijackClosedOnProxyClose(t *testing.T) {
 	}
 	if got := p.ActiveConns(); got != 0 {
 		t.Fatalf("ActiveConns after Close = %d, want 0", got)
+	}
+}
+
+func TestSetLocalStreamingFlush(t *testing.T) {
+	be := startFakeBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	p, _, client := startProxy(t, be, nil)
+
+	release := make(chan struct{})
+	defer close(release)
+	p.SetLocal(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{\"status\":\"ready\"}\n"))
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			t.Error("SetLocal ResponseWriter does not implement http.Flusher")
+			return
+		}
+		fl.Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+
+	respCh := make(chan *http.Response, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		resp, err := client.Get("http://docker/v1.52/events")
+		if err != nil {
+			errCh <- err
+			return
+		}
+		respCh <- resp
+	}()
+
+	var resp *http.Response
+	select {
+	case err := <-errCh:
+		t.Fatal(err)
+	case resp = <-respCh:
+	case <-time.After(time.Second):
+		t.Fatal("SetLocal streaming response headers were not flushed promptly")
+	}
+	defer resp.Body.Close()
+
+	lineCh := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(resp.Body).ReadString('\n')
+		lineCh <- line
+	}()
+	select {
+	case line := <-lineCh:
+		if line != "{\"status\":\"ready\"}\n" {
+			t.Fatalf("flushed line = %q, want ready JSON", line)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetLocal streaming body chunk was not flushed promptly")
+	}
+}
+
+func TestSetLocalHijackWaitPeerCloseTerminatedOnClose(t *testing.T) {
+	be := startFakeBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	p, frontSock, _ := startProxy(t, be, nil)
+	handlerDone := make(chan struct{})
+	stop := make(chan struct{})
+	defer close(stop)
+	p.SetLocal(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		_ = rw.Flush()
+		// Mimic silent no-stdin container attach waiting on WaitPeerClose (dupFD).
+		netx.WaitPeerClose(conn, stop)
+	}))
+
+	conn, err := net.Dial("unix", frontSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	req := "POST /v1.52/containers/c1/attach?stdout=1&stream=1 HTTP/1.1\r\n" +
+		"Host: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+	if _, err := conn.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade resp=%v err=%v", resp, err)
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(br)
+		readDone <- err
+	}()
+
+	if err := p.Close(); err != nil {
+		t.Fatalf("Proxy.Close: %v", err)
+	}
+	select {
+	case <-readDone:
+	case <-time.After(time.Second):
+		t.Fatal("silent WaitPeerClose hijack client did not receive EOF on Proxy.Close()")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(time.Second):
+		t.Fatal("silent WaitPeerClose hijack handler did not exit on Proxy.Close()")
 	}
 }

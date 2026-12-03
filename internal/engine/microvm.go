@@ -1408,7 +1408,8 @@ func makeMicroVMSockDir(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if netx.ValidateUnixSocketListenPath(filepath.Join(dir, vmhelper.SocketName)) != nil {
+	const vmhelperStagingMargin = len("/.vh0123456789/s")
+	if netx.ValidateUnixSocketPathMargin(filepath.Join(dir, vmhelper.SocketName), vmhelperStagingMargin) != nil {
 		_ = os.RemoveAll(dir)
 		shortPrefix := "gvxd-c-" + shortHex(id)[:min(8, len(shortHex(id)))] + "-"
 		dir, err = os.MkdirTemp("/tmp", shortPrefix)

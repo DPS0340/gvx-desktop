@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -57,6 +58,7 @@ func PipeHalfClose(client net.Conn, clientReader io.Reader, backend net.Conn, ba
 
 	clientDone := make(chan struct{})
 	backendDone := make(chan struct{})
+	var clientEOF atomic.Bool
 	var n1, n2 int64
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -69,6 +71,7 @@ func PipeHalfClose(client net.Conn, clientReader io.Reader, backend net.Conn, ba
 			_ = backend.Close()
 			return
 		}
+		clientEOF.Store(true)
 		CloseWrite(backend)
 		if WaitPeerClose(client, backendDone) {
 			_ = backend.Close()
@@ -80,9 +83,15 @@ func PipeHalfClose(client net.Conn, clientReader io.Reader, backend net.Conn, ba
 		CloseWrite(client)
 		close(backendDone)
 		_ = backend.Close()
-		_ = client.SetReadDeadline(time.Now().Add(DefaultDrainTimeout))
+		// Unblock clientReader.Read() immediately so goroutine 1 exits cleanly,
+		// then drain any unread client bytes with a fresh bounded deadline if
+		// client has not already reached EOF.
+		_ = client.SetReadDeadline(time.Now())
 		<-clientDone
-		_, _ = io.Copy(io.Discard, io.LimitReader(clientReader, DefaultDrainMaxBytes))
+		if !clientEOF.Load() {
+			_ = client.SetReadDeadline(time.Now().Add(DefaultDrainTimeout))
+			_, _ = io.Copy(io.Discard, io.LimitReader(clientReader, DefaultDrainMaxBytes))
+		}
 		_ = client.Close()
 	}()
 	wg.Wait()

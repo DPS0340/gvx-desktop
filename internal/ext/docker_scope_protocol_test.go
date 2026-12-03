@@ -283,3 +283,96 @@ func TestScopedDockerProxyCloseTerminatesActiveHijack(t *testing.T) {
 		t.Fatal("engine hijack handler did not exit after scopedDockerProxy.Close()")
 	}
 }
+
+func TestScopedDockerProxyEngineHandlerStreamingFlush(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	engineHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/owned-ctr/json"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"owned-ctr","Config":{"Labels":{"io.gvx.extension":"acme-demo"}}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/owned-ctr/logs"):
+			w.Header().Set("Content-Type", "application/vnd.docker.raw-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("log-line-1\n"))
+			fl, ok := w.(http.Flusher)
+			if !ok {
+				t.Error("scoped engineHandler ResponseWriter does not implement http.Flusher")
+				return
+			}
+			fl.Flush()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	dataDir := t.TempDir()
+	grants := newTestGrantStoreWithDocker(t, dataDir, "acme-demo", nil)
+	dp := newScopedDockerProxy(
+		"acme-demo",
+		dataDir,
+		grants,
+		[]string{PermDocker},
+		nil,
+		nil,
+		func() http.Handler { return engineHandler },
+	)
+	endpoint, err := dp.Listen()
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer dp.Close()
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				if sock, ok := strings.CutPrefix(endpoint, "unix://"); ok {
+					return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+				}
+				addr := strings.TrimPrefix(strings.TrimPrefix(endpoint, "tcp://"), "http://")
+				return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+			},
+		},
+	}
+	defer client.CloseIdleConnections()
+
+	respCh := make(chan *http.Response, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		resp, err := client.Get("http://docker/v1.52/containers/owned-ctr/logs?follow=1&stdout=1")
+		if err != nil {
+			errCh <- err
+			return
+		}
+		respCh <- resp
+	}()
+
+	var resp *http.Response
+	select {
+	case err := <-errCh:
+		t.Fatal(err)
+	case resp = <-respCh:
+	case <-time.After(time.Second):
+		t.Fatal("scoped engineHandler logs headers were not flushed promptly")
+	}
+	defer resp.Body.Close()
+
+	lineCh := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(resp.Body).ReadString('\n')
+		lineCh <- line
+	}()
+	select {
+	case line := <-lineCh:
+		if line != "log-line-1\n" {
+			t.Fatalf("flushed log line = %q, want log-line-1\\n", line)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("scoped engineHandler logs chunk was not flushed promptly")
+	}
+}

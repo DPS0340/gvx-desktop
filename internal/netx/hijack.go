@@ -8,6 +8,31 @@ import (
 	"syscall"
 )
 
+type localCloseNotifier interface {
+	Closed() <-chan struct{}
+}
+
+func localClosedChan(c net.Conn) <-chan struct{} {
+	if cn, ok := c.(localCloseNotifier); ok {
+		return cn.Closed()
+	}
+	return nil
+}
+
+func waitDoneOrClosed(c net.Conn, done <-chan struct{}) bool {
+	closedCh := localClosedChan(c)
+	if closedCh == nil {
+		<-done
+		return false
+	}
+	select {
+	case <-done:
+		return false
+	case <-closedCh:
+		return true
+	}
+}
+
 // HijackTracker tracks active net.Conn instances (both hijacked ResponseWriter
 // connections and explicitly tracked backend connections) so a server or proxy
 // Close() can terminate every open bidirectional stream immediately, including
@@ -32,10 +57,15 @@ func (t *HijackTracker) Track(c net.Conn) (net.Conn, bool) {
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
+		shutdownConn(c)
 		_ = c.Close()
 		return nil, false
 	}
-	tc := &trackedConn{Conn: c, tracker: t}
+	tc := &trackedConn{
+		Conn:     c,
+		tracker:  t,
+		closedCh: make(chan struct{}),
+	}
 	t.conns[tc] = struct{}{}
 	t.mu.Unlock()
 	return tc, true
@@ -63,13 +93,6 @@ func (t *HijackTracker) CloseAll() {
 	}
 }
 
-// Reset re-opens a closed tracker (for proxies that restart listeners).
-func (t *HijackTracker) Reset() {
-	t.mu.Lock()
-	t.closed = false
-	t.mu.Unlock()
-}
-
 func (t *HijackTracker) untrack(c net.Conn) {
 	t.mu.Lock()
 	delete(t.conns, c)
@@ -77,7 +100,8 @@ func (t *HijackTracker) untrack(c net.Conn) {
 }
 
 // Wrap wraps w so any Hijack() (direct or via http.NewResponseController)
-// registers the returned net.Conn with t.
+// registers the returned net.Conn with t while preserving http.Flusher and
+// ResponseController delegation.
 func (t *HijackTracker) Wrap(w http.ResponseWriter) http.ResponseWriter {
 	if t == nil || w == nil {
 		return w
@@ -90,10 +114,21 @@ type hijackTrackingWriter struct {
 	tracker *HijackTracker
 }
 
-// Unwrap lets http.ResponseController delegate Flush, EnableFullDuplex, and
-// deadlines to the underlying ResponseWriter while still calling our Hijack.
+// Unwrap lets http.ResponseController delegate EnableFullDuplex and deadlines
+// to the underlying ResponseWriter while keeping our Hijack and Flush.
 func (w *hijackTrackingWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+// Flush preserves http.Flusher for streaming Docker endpoints (events, logs -f,
+// stats, wait, pull/push/build progress).
+func (w *hijackTrackingWriter) Flush() {
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// FlushError preserves http.ResponseController.Flush error propagation.
+func (w *hijackTrackingWriter) FlushError() error {
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 // Hijack intercepts connection hijacking and wraps the returned net.Conn in a
@@ -113,13 +148,24 @@ func (w *hijackTrackingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 type trackedConn struct {
 	net.Conn
 	tracker   *HijackTracker
+	closedCh  chan struct{}
 	closeOnce sync.Once
 	closeErr  error
+}
+
+// Closed returns a channel closed when this tracked connection is closed locally.
+func (c *trackedConn) Closed() <-chan struct{} {
+	return c.closedCh
 }
 
 func (c *trackedConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.tracker.untrack(c)
+		close(c.closedCh)
+		// SHUT_RDWR operates on the underlying open file description so peer
+		// EOF and kqueue/epoll EV_EOF/EPOLLHUP fire immediately even while
+		// WaitPeerClose holds a dup'd FD.
+		shutdownConn(c.Conn)
 		c.closeErr = c.Conn.Close()
 	})
 	return c.closeErr

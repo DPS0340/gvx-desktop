@@ -4,6 +4,7 @@ package netx
 
 import (
 	"net"
+	"sync/atomic"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -30,9 +31,11 @@ func dupSocketCloexec(c net.Conn) (int, bool) {
 	return dupFD, true
 }
 
-// WaitPeerClose blocks until c's remote peer closes its read end (distinguishing
-// a full close or process death from a write-only CloseWrite half-close) or until
-// done is closed. Returns true iff the peer closed before done.
+// WaitPeerClose blocks until c's remote peer closes its read end (or c is
+// closed locally via trackedConn) or until done is closed. On Unix domain
+// sockets EVFILT_WRITE EV_EOF distinguishes a full peer close from a write-only
+// CloseWrite half-close. Returns true iff the peer or local socket closed
+// before done.
 //
 // All kernel FDs are created with FD_CLOEXEC under syscall.ForkLock and wakeup
 // uses EVFILT_USER (zero extra pipe FDs), so concurrent child fork/exec cannot
@@ -40,10 +43,8 @@ func dupSocketCloexec(c net.Conn) (int, bool) {
 func WaitPeerClose(c net.Conn, done <-chan struct{}) bool {
 	dupFD, ok := dupSocketCloexec(c)
 	if !ok {
-		<-done
-		return false
+		return waitDoneOrClosed(c, done)
 	}
-	defer unix.Close(dupFD)
 
 	syscall.ForkLock.RLock()
 	kq, err := unix.Kqueue()
@@ -52,10 +53,9 @@ func WaitPeerClose(c net.Conn, done <-chan struct{}) bool {
 	}
 	syscall.ForkLock.RUnlock()
 	if err != nil {
-		<-done
-		return false
+		_ = unix.Close(dupFD)
+		return waitDoneOrClosed(c, done)
 	}
-	defer unix.Close(kq)
 
 	const userWakeIdent = 1
 	reg := []unix.Kevent_t{
@@ -71,22 +71,34 @@ func WaitPeerClose(c net.Conn, done <-chan struct{}) bool {
 		},
 	}
 	if _, err := unix.Kevent(kq, reg, nil, nil); err != nil {
-		<-done
-		return false
+		_ = unix.Close(kq)
+		_ = unix.Close(dupFD)
+		return waitDoneOrClosed(c, done)
 	}
 
+	defer unix.Close(dupFD)
+	defer unix.Close(kq)
+
+	closedCh := localClosedChan(c)
+	var localClosed atomic.Bool
 	wakeDone := make(chan struct{})
 	watcherDone := make(chan struct{})
 	go func() {
 		defer close(watcherDone)
-		select {
-		case <-done:
+		triggerWake := func() {
 			trigger := []unix.Kevent_t{{
 				Ident:  userWakeIdent,
 				Filter: unix.EVFILT_USER,
 				Fflags: unix.NOTE_TRIGGER,
 			}}
 			_, _ = unix.Kevent(kq, trigger, nil, nil)
+		}
+		select {
+		case <-done:
+			triggerWake()
+		case <-closedCh:
+			localClosed.Store(true)
+			triggerWake()
 		case <-wakeDone:
 		}
 	}()
@@ -103,12 +115,12 @@ func WaitPeerClose(c net.Conn, done <-chan struct{}) bool {
 			if err == unix.EINTR {
 				continue
 			}
-			return false
+			return localClosed.Load()
 		}
 		for i := range n {
 			ev := events[i]
 			if ev.Filter == unix.EVFILT_USER && ev.Ident == userWakeIdent {
-				return false
+				return localClosed.Load()
 			}
 			if int(ev.Ident) == dupFD && ev.Flags&unix.EV_EOF != 0 {
 				return true

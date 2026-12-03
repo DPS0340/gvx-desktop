@@ -11,10 +11,6 @@ import (
 )
 
 const (
-	// MaxSunPathLen is the maximum non-NUL Unix domain socket path length
-	// supported by macOS sockaddr_un.sun_path (104 bytes including NUL).
-	MaxSunPathLen = 103
-
 	// StaleDialTimeout bounds the probe used to distinguish a live Unix socket
 	// from a stale one left behind by a crashed process.
 	StaleDialTimeout = 500 * time.Millisecond
@@ -23,6 +19,19 @@ const (
 	// for the temporary staging path "<dir>/.s<10-digit>/s".
 	atomicStagingMargin = len("/.s0123456789/s")
 )
+
+// IsSocketMode reports whether m represents a Unix domain socket file.
+// Go 1.23+ maps Windows IO_REPARSE_TAG_AF_UNIX directly to fs.ModeSocket,
+// keeping non-socket reparse points (fs.ModeIrregular) excluded.
+func IsSocketMode(m fs.FileMode) bool {
+	return m&fs.ModeSocket != 0
+}
+
+// ValidateUnixSocketListenPath checks that sockPath and its atomic staging path
+// ("<dir>/.s<10-digit>/s" on Unix) fit within MaxSunPathLen.
+func ValidateUnixSocketListenPath(sockPath string) error {
+	return ValidateUnixSocketPathMargin(sockPath, atomicStagingMargin)
+}
 
 // RemoveStaleUnixSocket removes sockPath only if Lstat confirms it is a socket
 // file and dialing it fails with connection refused. Live sockets, symlinks,
@@ -72,7 +81,7 @@ func ListenUnixSocket(sockPath string, perm fs.FileMode) (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
 		return nil, err
 	}
-	stale := false
+	var staleInfo fs.FileInfo
 	if fi, err := os.Lstat(sockPath); err == nil {
 		if !IsSocketMode(fi.Mode()) {
 			return nil, fmt.Errorf("%s already exists and is not a socket", sockPath)
@@ -85,9 +94,9 @@ func ListenUnixSocket(sockPath string, perm fs.FileMode) (net.Listener, error) {
 		if !IsConnRefused(derr) {
 			return nil, fmt.Errorf("cannot check existing socket %s: %w", sockPath, derr)
 		}
-		stale = true
+		staleInfo = fi
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	return bindUnixSocket(sockPath, perm, stale)
+	return bindUnixSocket(sockPath, perm, staleInfo)
 }

@@ -10,35 +10,52 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-)
 
-// IsSocketMode reports whether m represents a Unix domain socket file.
-func IsSocketMode(m fs.FileMode) bool {
-	return m&fs.ModeSocket != 0
-}
+	"golang.org/x/sys/unix"
+)
 
 // IsConnRefused reports whether err is ECONNREFUSED.
 func IsConnRefused(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
-// ValidateUnixSocketListenPath checks that both sockPath and its atomic staging
-// path (<dir>/.s<rand>/s) fit within MaxSunPathLen (103 bytes on macOS).
-func ValidateUnixSocketListenPath(sockPath string) error {
+// ValidateUnixSocketPathMargin checks that both sockPath and a staging path
+// requiring stagingMargin extra bytes beside sockPath's directory fit within
+// MaxSunPathLen.
+func ValidateUnixSocketPathMargin(sockPath string, stagingMargin int) error {
 	if len(sockPath) > MaxSunPathLen {
 		return fmt.Errorf("unix socket path %q exceeds %d-byte sun_path limit", sockPath, MaxSunPathLen)
 	}
-	dir := filepath.Dir(sockPath)
-	if len(dir)+atomicStagingMargin > MaxSunPathLen {
-		return fmt.Errorf("unix socket staging directory %q exceeds %d-byte sun_path limit", dir, MaxSunPathLen)
+	if stagingMargin > 0 {
+		dir := filepath.Dir(sockPath)
+		if len(dir)+stagingMargin > MaxSunPathLen {
+			return fmt.Errorf("unix socket staging directory %q exceeds %d-byte sun_path limit", dir, MaxSunPathLen)
+		}
 	}
 	return nil
 }
 
+func shutdownConn(c net.Conn) {
+	sc, ok := c.(syscall.Conn)
+	if !ok {
+		return
+	}
+	rc, err := sc.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = rc.Control(func(fd uintptr) {
+		_ = unix.Shutdown(int(fd), unix.SHUT_RDWR)
+	})
+}
+
 // bindUnixSocket creates a Unix socket inside a fresh 0700 directory beside
-// path, sets it to perm, and atomically renames it onto path so the socket is
-// never visible with wider permissions.
-func bindUnixSocket(sockPath string, perm fs.FileMode, _ bool) (net.Listener, error) {
+// sockPath, sets it to perm, and publishes it at sockPath so the socket is
+// never visible with wider permissions. When staleInfo is nil, POSIX link(2)
+// enforces atomic no-replace publication so a concurrent listener cannot be
+// clobbered; when replacing a verified stale socket, identity is re-checked
+// immediately before rename.
+func bindUnixSocket(sockPath string, perm fs.FileMode, staleInfo fs.FileInfo) (net.Listener, error) {
 	tmpDir, err := os.MkdirTemp(filepath.Dir(sockPath), ".s*")
 	if err != nil {
 		return nil, err
@@ -61,10 +78,45 @@ func bindUnixSocket(sockPath string, perm fs.FileMode, _ bool) (net.Listener, er
 		_ = os.RemoveAll(tmpDir)
 		return nil, err
 	}
-	if err := os.Rename(tmpSock, sockPath); err != nil {
-		_ = ln.Close()
-		_ = os.RemoveAll(tmpDir)
-		return nil, err
+
+	publishExclusive := func() error {
+		if err := os.Link(tmpSock, sockPath); err != nil {
+			return err
+		}
+		_ = os.Remove(tmpSock)
+		return nil
+	}
+
+	if staleInfo == nil {
+		if err := publishExclusive(); err != nil {
+			_ = ln.Close()
+			_ = os.RemoveAll(tmpDir)
+			return nil, err
+		}
+	} else {
+		cur, lerr := os.Lstat(sockPath)
+		switch {
+		case errors.Is(lerr, fs.ErrNotExist):
+			if err := publishExclusive(); err != nil {
+				_ = ln.Close()
+				_ = os.RemoveAll(tmpDir)
+				return nil, err
+			}
+		case lerr != nil:
+			_ = ln.Close()
+			_ = os.RemoveAll(tmpDir)
+			return nil, lerr
+		case !os.SameFile(staleInfo, cur):
+			_ = ln.Close()
+			_ = os.RemoveAll(tmpDir)
+			return nil, fmt.Errorf("%s changed while replacing stale socket", sockPath)
+		default:
+			if err := os.Rename(tmpSock, sockPath); err != nil {
+				_ = ln.Close()
+				_ = os.RemoveAll(tmpDir)
+				return nil, err
+			}
+		}
 	}
 	_ = os.Remove(tmpDir)
 	return ln, nil

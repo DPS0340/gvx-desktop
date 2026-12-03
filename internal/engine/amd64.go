@@ -969,10 +969,11 @@ func (e *Engine) ensureAmd64HelperDirLocked() (string, error) {
 		return existing, nil
 	}
 
+	const vmhelperStagingMargin = len("/.vh0123456789/s")
 	var dir, tempDir string
 	if e.cfg.Dir != "" {
 		cand := filepath.Join(e.cfg.Dir, amd64DirName)
-		if netx.ValidateUnixSocketListenPath(filepath.Join(cand, vmhelper.SocketName)) == nil {
+		if netx.ValidateUnixSocketPathMargin(filepath.Join(cand, vmhelper.SocketName), vmhelperStagingMargin) == nil {
 			dir = cand
 		}
 	}
@@ -981,7 +982,7 @@ func (e *Engine) ensureAmd64HelperDirLocked() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if netx.ValidateUnixSocketListenPath(filepath.Join(short, vmhelper.SocketName)) != nil {
+		if netx.ValidateUnixSocketPathMargin(filepath.Join(short, vmhelper.SocketName), vmhelperStagingMargin) != nil {
 			_ = os.RemoveAll(short)
 			short, err = os.MkdirTemp("/tmp", "gvxd-vmh-")
 			if err != nil {

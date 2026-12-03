@@ -2414,11 +2414,12 @@ func (m *Manager) cleanupOwnedSandboxes(extID string, ephemeralOnly bool) {
 	}
 	m.sandboxesMu.Unlock()
 
-	if m.cfg.Supervisor != nil {
-		for _, sbxID := range toStop {
+	for _, sbxID := range toStop {
+		if m.cfg.Supervisor != nil {
 			_ = m.cfg.Supervisor.Stop(sbxID, 3*time.Second)
 			m.cfg.Supervisor.Forget(sbxID)
 		}
+		_ = removeFileNoSymlinkWithin(m.cfg.DataDir, managedSandboxNATPolicyPath(m.cfg.DataDir, extID, sbxID))
 	}
 }
 

@@ -314,7 +314,7 @@ func TestDockerScope_503WhenStoppedAndDynamicRevokeAndSocketPerms(t *testing.T) 
 				if after, ok := strings.CutPrefix(ep, "unix://"); ok {
 					return (&net.Dialer{}).DialContext(ctx, "unix", after)
 				}
-				return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(ep, "http://"))
+				return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(strings.TrimPrefix(ep, "tcp://"), "http://"))
 			},
 		},
 	}

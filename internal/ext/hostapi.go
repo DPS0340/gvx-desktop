@@ -1003,8 +1003,13 @@ func (s *hostAPIServer) applySandboxNetworkAndDockerPolicyLocked(spec *sandbox.S
 	if !creating && netMode != "" && netMode != "none" && !managedPolicy {
 		return http.StatusForbidden, "permission_denied", fmt.Errorf("sandbox %q requires %q permission for network %q", spec.ID, PermNetwork, netMode)
 	}
+	if len(spec.Ports) > 0 {
+		return http.StatusForbidden, "permission_denied", fmt.Errorf("sandbox %q requires %q permission to publish ports", spec.ID, PermNetwork)
+	}
 	if dockerTCPPort > 0 {
-		polPath, err := writeHostGatewayOnlyNATPolicy(s.cfg.dataDir, s.cfg.extID, "sbx-"+spec.ID+"-nat-policy.json", []int{dockerTCPPort})
+		// Child sandboxes without PermNetwork get deny-all ingress and egress
+		// limited strictly to the scoped Docker TCP proxy on 10.0.2.2/127.0.0.1.
+		polPath, err := writeHostGatewayOnlyNATPolicy(s.cfg.dataDir, s.cfg.extID, "sbx-"+spec.ID+"-nat-policy.json", []int{dockerTCPPort}, false)
 		if err != nil {
 			return http.StatusInternalServerError, "internal_error", err
 		}
@@ -1157,17 +1162,24 @@ func (s *hostAPIServer) handleSandboxCreate(w http.ResponseWriter, r *http.Reque
 		CreatedAt:  time.Now(),
 		Labels:     labels,
 	}
+	cleanupPolicy := func() {
+		if isManagedSandboxNATPolicyPath(s.cfg.dataDir, s.cfg.extID, spec.ID, spec.NATPolicyFile) {
+			_ = removeFileNoSymlinkWithin(s.cfg.dataDir, spec.NATPolicyFile)
+		}
+	}
 	if status, code, err := s.applySandboxNetworkAndDockerPolicyLocked(&spec, true); status != 0 {
 		writeHostError(w, status, code, err.Error())
 		return
 	}
 	if err := spec.Validate(); err != nil {
+		cleanupPolicy()
 		writeHostError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 
 	shouldStart := req.Start == nil || *req.Start
 	if shouldStart && s.cfg.supervisor == nil {
+		cleanupPolicy()
 		writeHostError(w, http.StatusServiceUnavailable, "unavailable", "sandbox supervisor is unavailable")
 		return
 	}
@@ -1180,6 +1192,7 @@ func (s *hostAPIServer) handleSandboxCreate(w http.ResponseWriter, r *http.Reque
 	}
 	s.unlockSandboxes()
 	if err != nil {
+		cleanupPolicy()
 		writeHostError(w, http.StatusInternalServerError, "store_error", err.Error())
 		return
 	}
@@ -1187,11 +1200,13 @@ func (s *hostAPIServer) handleSandboxCreate(w http.ResponseWriter, r *http.Reque
 	if shouldStart {
 		if s.closingOrCancelled(r) {
 			s.removeStoredSandbox(spec.ID)
+			cleanupPolicy()
 			writeHostError(w, http.StatusServiceUnavailable, "unavailable", "host API server is closing")
 			return
 		}
 		if err := s.cfg.supervisor.Start(spec); err != nil {
 			s.removeStoredSandbox(spec.ID)
+			cleanupPolicy()
 			writeHostError(w, http.StatusInternalServerError, "sandbox_start_failed", err.Error())
 			return
 		}

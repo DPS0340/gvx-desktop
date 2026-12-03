@@ -428,7 +428,7 @@ func (s *scopedDockerProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(stripped, "/networks/"):
 		rest := strings.TrimPrefix(stripped, "/networks/")
-		netID, action, ok := parseScopedNetworkRoute(rest)
+		netID, action, ok := parseScopedNetworkRoute(r.Method, rest)
 		if !ok {
 			writeDockerJSONError(w, http.StatusBadRequest, "invalid network identifier")
 			return
@@ -1264,7 +1264,7 @@ func (s *scopedDockerProxy) verifyContainerStartAllowed(ctx context.Context, con
 }
 
 func (s *scopedDockerProxy) verifyContainerInspectAllowedNetworks(ctx context.Context, inspect containerInspectMeta) (int, string) {
-	if nm := strings.TrimSpace(inspect.HostConfig.NetworkMode); nm != "" && nm != "default" && nm != "nat" {
+	if nm := strings.TrimSpace(inspect.HostConfig.NetworkMode); nm != "" && nm != "default" {
 		if isHostNetworkName(nm) || strings.HasPrefix(strings.ToLower(nm), "container:") {
 			return http.StatusForbidden, fmt.Sprintf("HostConfig.NetworkMode %q is not allowed for extension %q", nm, s.extID)
 		}
@@ -1279,7 +1279,7 @@ func (s *scopedDockerProxy) verifyContainerInspectAllowedNetworks(ctx context.Co
 		if nm != "" && isHostNetworkName(nm) {
 			return http.StatusForbidden, fmt.Sprintf("network %q is not allowed for extension %q", netName, s.extID)
 		}
-		if nm == "default" || nm == "nat" || isBuiltinWritableNetworkName(nm) {
+		if isBuiltinWritableNetworkName(nm) {
 			continue
 		}
 		ref := strings.TrimSpace(ep.NetworkID)
@@ -2203,13 +2203,18 @@ func (s *scopedDockerProxy) serveScopedNetworkInspect(w http.ResponseWriter, r *
 }
 
 // parseScopedNetworkRoute splits the suffix after "/networks/" into network ID
-// (which may contain "/" segments such as "org/net") and optional action
-// ("connect" or "disconnect").
-func parseScopedNetworkRoute(rest string) (netID, action string, ok bool) {
-	if id, isConnect := strings.CutSuffix(rest, "/connect"); isConnect {
-		netID, action = id, "connect"
-	} else if id, isDisconnect := strings.CutSuffix(rest, "/disconnect"); isDisconnect {
-		netID, action = id, "disconnect"
+// (which may contain "/" segments such as "org/net") and optional POST action
+// ("connect" or "disconnect"). Only POST recognizes /connect and /disconnect so
+// GET/DELETE on a network literally named "a/b/connect" still inspects/deletes it.
+func parseScopedNetworkRoute(method, rest string) (netID, action string, ok bool) {
+	if method == http.MethodPost {
+		if id, isConnect := strings.CutSuffix(rest, "/connect"); isConnect {
+			netID, action = id, "connect"
+		} else if id, isDisconnect := strings.CutSuffix(rest, "/disconnect"); isDisconnect {
+			netID, action = id, "disconnect"
+		} else {
+			netID = rest
+		}
 	} else {
 		netID = rest
 	}
@@ -2808,8 +2813,8 @@ func (s *scopedDockerProxy) verifyContainerCreateCrossResourceRefs(ctx context.C
 			}
 		}
 	}
-	if nm := strings.TrimSpace(payload.HostConfig.NetworkMode); nm != "" && nm != "default" && nm != "nat" {
-		if isHostNetworkName(nm) {
+	if nm := strings.TrimSpace(payload.HostConfig.NetworkMode); nm != "" && nm != "default" {
+		if isHostNetworkName(nm) || strings.HasPrefix(strings.ToLower(nm), "container:") {
 			return http.StatusForbidden, fmt.Errorf("HostConfig.NetworkMode %q is not allowed for extensions", nm)
 		}
 		if !isBuiltinWritableNetworkName(nm) {
@@ -2820,7 +2825,7 @@ func (s *scopedDockerProxy) verifyContainerCreateCrossResourceRefs(ctx context.C
 	}
 	for netName := range payload.NetworkingConfig.EndpointsConfig {
 		nm := strings.TrimSpace(netName)
-		if nm == "" || nm == "default" || nm == "nat" {
+		if nm == "" {
 			continue
 		}
 		if isHostNetworkName(nm) {

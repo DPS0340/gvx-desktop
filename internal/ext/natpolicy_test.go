@@ -35,7 +35,7 @@ func TestHostGatewayOnlyNATPolicyVerifiedByGVX(t *testing.T) {
 	gw := netip.MustParseAddr("10.0.2.2")
 	lo := netip.MustParseAddr("127.0.0.1")
 
-	pol := compileTestNATPolicy(t, buildHostGatewayOnlyNATPolicy([]int{41111, 42222, 41111, 0, -1}))
+	pol := compileTestNATPolicy(t, buildHostGatewayOnlyNATPolicy([]int{41111, 42222, 41111, 0, -1}, false))
 
 	// Allowed TCP gateway flows (both Remote=10.0.2.2 and RemoteAlias=127.0.0.1).
 	for _, port := range []uint16{41111, 42222} {
@@ -50,6 +50,43 @@ func TestHostGatewayOnlyNATPolicyVerifiedByGVX(t *testing.T) {
 		}) {
 			t.Fatalf("expected gateway TCP port %d to be allowed", port)
 		}
+	}
+
+	// Child sandbox policy (allowLoopbackIngress=false) denies ALL ingress.
+	for _, src := range []netip.Addr{lo, netip.MustParseAddr("192.168.1.5")} {
+		if pol.Allows(netbackend.NATPolicyFlow{
+			Direction: netbackend.NATPolicyIngress,
+			Protocol:  tcpProto,
+			Guest:     guest,
+			Remote:    src,
+			Port:      8080,
+			PortKnown: true,
+		}) {
+			t.Fatalf("child policy unexpectedly allowed ingress from %s", src)
+		}
+	}
+
+	// Parent runtime policy (allowLoopbackIngress=true) allows ONLY 127.0.0.1 TCP ingress.
+	parentPol := compileTestNATPolicy(t, buildHostGatewayOnlyNATPolicy([]int{41111}, true))
+	if !parentPol.Allows(netbackend.NATPolicyFlow{
+		Direction: netbackend.NATPolicyIngress,
+		Protocol:  tcpProto,
+		Guest:     guest,
+		Remote:    lo,
+		Port:      8080,
+		PortKnown: true,
+	}) {
+		t.Fatal("parent policy denied loopback TCP ingress")
+	}
+	if parentPol.Allows(netbackend.NATPolicyFlow{
+		Direction: netbackend.NATPolicyIngress,
+		Protocol:  tcpProto,
+		Guest:     guest,
+		Remote:    netip.MustParseAddr("192.168.1.5"),
+		Port:      8080,
+		PortKnown: true,
+	}) {
+		t.Fatal("parent policy unexpectedly allowed LAN ingress")
 	}
 
 	// Denied egress flows: other host port, UDP to allowed port, LAN, DNS, internet.
@@ -85,7 +122,7 @@ func TestHostGatewayOnlyNATPolicyVerifiedByGVX(t *testing.T) {
 	}
 
 	// Empty ports list produces strict deny-all egress.
-	denyAll := compileTestNATPolicy(t, buildHostGatewayOnlyNATPolicy(nil))
+	denyAll := compileTestNATPolicy(t, buildHostGatewayOnlyNATPolicy(nil, false))
 	if denyAll.Allows(netbackend.NATPolicyFlow{
 		Direction:   netbackend.NATPolicyEgress,
 		Protocol:    tcpProto,
@@ -145,6 +182,13 @@ func TestHostAPIDynamicDockerPortReinjectionAndNATPolicy(t *testing.T) {
 		Name:   "win-dyn",
 		Image:  "alpine:3.20",
 		Labels: map[string]string{"io.gvx.extension": "host-test-ext", labelMountDockerSock: "true"},
+	}
+
+	// 0. Child sandbox without PermNetwork must reject published Ports even when MountDockerSock is true.
+	specWithPort := spec
+	specWithPort.Ports = []string{"0.0.0.0:4444:4444"}
+	if st, c, err := srv.applySandboxNetworkAndDockerPolicyLocked(&specWithPort, true); st != http.StatusForbidden || c != "permission_denied" || err == nil {
+		t.Fatalf("expected 403 permission_denied for published port without PermNetwork, got st=%d code=%s err=%v", st, c, err)
 	}
 
 	// 1. Create path without PermNetwork + TCP docker endpoint -> gateway-only NAT policy on 41111.

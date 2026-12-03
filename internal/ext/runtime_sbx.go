@@ -116,6 +116,21 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 
 	useUnix := runtime.GOOS != "windows" && feat.UnixForward && r.cfg.hostSockPath != ""
 
+	resolvedDockerPort := r.cfg.dockerPort
+	resolvedDockerGatewayEnv := ""
+	if hasDocker {
+		if resolvedDockerPort > 0 {
+			resolvedDockerGatewayEnv = fmt.Sprintf("tcp://%s:%d", hostGatewayIPv4, resolvedDockerPort)
+		} else if r.cfg.dockerEndpoint != "" {
+			if ge, p, ok := guestGatewayDockerEndpoint(r.cfg.dockerEndpoint); ok {
+				resolvedDockerGatewayEnv = ge
+				resolvedDockerPort = p
+			} else {
+				resolvedDockerGatewayEnv = r.cfg.dockerEndpoint
+			}
+		}
+	}
+
 	network := "nat"
 	isolateLAN := false
 	natPolicyFile := ""
@@ -126,15 +141,17 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 				if r.cfg.hostPort > 0 {
 					allowedPorts = append(allowedPorts, r.cfg.hostPort)
 				}
-				if hasDocker && r.cfg.dockerPort > 0 {
-					allowedPorts = append(allowedPorts, r.cfg.dockerPort)
+				if hasDocker && resolvedDockerPort > 0 {
+					allowedPorts = append(allowedPorts, resolvedDockerPort)
 				}
 			}
 			polFile := "no-egress-nat-policy.json"
 			if len(allowedPorts) > 0 {
 				polFile = "host-gateway-nat-policy.json"
 			}
-			polPath, werr := writeHostGatewayOnlyNATPolicy(r.cfg.dataDir, r.cfg.extID, polFile, allowedPorts)
+			// Parent extension runtime publishes its own 127.0.0.1 Extension/WebUI
+			// ports, so allow loopback-only TCP ingress while denying LAN/internet.
+			polPath, werr := writeHostGatewayOnlyNATPolicy(r.cfg.dataDir, r.cfg.extID, polFile, allowedPorts, true)
 			if werr != nil {
 				logWriter.Close()
 				return fmt.Errorf("write NAT policy: %w", werr)
@@ -252,16 +269,8 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 		} else {
 			hostAPIEnv = r.cfg.hostEndpoint
 		}
-		if hasDocker {
-			if r.cfg.dockerPort > 0 {
-				dockerEnv = fmt.Sprintf("tcp://%s:%d", hostGatewayIPv4, r.cfg.dockerPort)
-			} else if r.cfg.dockerEndpoint != "" {
-				if ge, _, ok := guestGatewayDockerEndpoint(r.cfg.dockerEndpoint); ok {
-					dockerEnv = ge
-				} else {
-					dockerEnv = r.cfg.dockerEndpoint
-				}
-			}
+		if hasDocker && resolvedDockerGatewayEnv != "" {
+			dockerEnv = resolvedDockerGatewayEnv
 		}
 		if hasWebUI {
 			wHostPort, werr := pickFreeLoopbackPort()

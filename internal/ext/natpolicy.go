@@ -50,7 +50,7 @@ func parseLoopbackTCPPort(endpoint string) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	if host != hostLoopbackIPv4 && host != "localhost" && host != "::1" {
+	if host != hostLoopbackIPv4 {
 		return 0, false
 	}
 	p, err := strconv.Atoi(portStr)
@@ -93,11 +93,16 @@ type natPolicyRule struct {
 // host ports) and allows only TCP traffic to the host gateway (10.0.2.2/32)
 // and its post-NAT loopback alias (127.0.0.1/32) on allowedTCPPorts.
 //
+// Ingress also defaults to "deny": when allowLoopbackIngress is true (for the
+// parent extension runtime publishing its own 127.0.0.1 Extension/WebUI ports),
+// only TCP from host loopback 127.0.0.1/32 is allowed; child sandboxes pass
+// allowLoopbackIngress=false so no inbound connections are accepted at all.
+//
 // Per z.gfire.dev/gvx/pkg/netbackend/nat_policy.go, NATPolicyEgress evaluates
 // both flow.Remote (10.0.2.2) and flow.RemoteAlias (127.0.0.1), so both CIDRs
 // must be explicitly permitted for each port, and IsolateLAN must be false when
 // allowedTCPPorts is non-empty.
-func buildHostGatewayOnlyNATPolicy(allowedTCPPorts []int) []byte {
+func buildHostGatewayOnlyNATPolicy(allowedTCPPorts []int, allowLoopbackIngress bool) []byte {
 	ports := make([]int, 0, len(allowedTCPPorts))
 	for _, p := range allowedTCPPorts {
 		if p > 0 && p <= 65535 && !slices.Contains(ports, p) {
@@ -108,13 +113,18 @@ func buildHostGatewayOnlyNATPolicy(allowedTCPPorts []int) []byte {
 
 	doc := natPolicyDoc{
 		Egress:  natPolicyDir{Default: "deny"},
-		Ingress: natPolicyDir{Default: "allow"},
+		Ingress: natPolicyDir{Default: "deny"},
 	}
 	for _, p := range ports {
 		ps := strconv.Itoa(p)
 		doc.Egress.Rules = append(doc.Egress.Rules,
 			natPolicyRule{Action: "allow", CIDR: hostGatewayIPv4 + "/32", Protocol: "tcp", Ports: ps},
 			natPolicyRule{Action: "allow", CIDR: hostLoopbackIPv4 + "/32", Protocol: "tcp", Ports: ps},
+		)
+	}
+	if allowLoopbackIngress {
+		doc.Ingress.Rules = append(doc.Ingress.Rules,
+			natPolicyRule{Action: "allow", CIDR: hostLoopbackIPv4 + "/32", Protocol: "tcp"},
 		)
 	}
 	raw, _ := json.Marshal(doc)
@@ -132,9 +142,9 @@ func isManagedSandboxNATPolicyPath(dataDir, extID, sbxID, curPath string) bool {
 	return filepath.Clean(curPath) == filepath.Clean(managedSandboxNATPolicyPath(dataDir, extID, sbxID))
 }
 
-func writeHostGatewayOnlyNATPolicy(dataDir, extID, fileName string, allowedTCPPorts []int) (string, error) {
+func writeHostGatewayOnlyNATPolicy(dataDir, extID, fileName string, allowedTCPPorts []int, allowLoopbackIngress bool) (string, error) {
 	polPath := filepath.Join(ExtensionDataDir(dataDir, extID), fileName)
-	data := buildHostGatewayOnlyNATPolicy(allowedTCPPorts)
+	data := buildHostGatewayOnlyNATPolicy(allowedTCPPorts, allowLoopbackIngress)
 	if err := WriteFileAtomicWithin(dataDir, polPath, data, 0o600); err != nil {
 		return "", fmt.Errorf("write NAT policy %s: %w", fileName, err)
 	}

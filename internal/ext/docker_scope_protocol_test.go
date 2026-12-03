@@ -393,6 +393,12 @@ func TestScopedDockerProxySlashedNetworkAndStartNetworkReverify(t *testing.T) {
 		case r.Method == http.MethodGet && (p == "/networks/org/foreign" || p == "/networks/net-foreign-id"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"Id":"net-foreign-id","Name":"org/foreign","Driver":"bridge","Labels":{"io.gvx.extension":"other-ext"},"Containers":{}}`))
+		case r.Method == http.MethodGet && p == "/networks/nat":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"net-nat-foreign","Name":"nat","Driver":"bridge","Labels":{"io.gvx.extension":"other-ext"},"Containers":{}}`))
+		case r.Method == http.MethodGet && p == "/networks/org/net/connect":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"net-connect-named","Name":"org/net/connect","Driver":"bridge","Labels":{"io.gvx.extension":"acme-demo"},"Containers":{}}`))
 		case r.Method == http.MethodPost && (p == "/networks/org/net/connect" || p == "/networks/org/net/disconnect"):
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodDelete && p == "/networks/org/net":
@@ -403,6 +409,9 @@ func TestScopedDockerProxySlashedNetworkAndStartNetworkReverify(t *testing.T) {
 		case r.Method == http.MethodGet && p == "/containers/ctr-foreign-mode/json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"Id":"ctr-foreign-mode","Config":{"Labels":{"io.gvx.extension":"acme-demo"}},"HostConfig":{"NetworkMode":"org/foreign"},"NetworkSettings":{"Networks":{}}}`))
+		case r.Method == http.MethodGet && p == "/containers/ctr-foreign-nat/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"ctr-foreign-nat","Config":{"Labels":{"io.gvx.extension":"acme-demo"}},"HostConfig":{"NetworkMode":"nat"},"NetworkSettings":{"Networks":{}}}`))
 		case r.Method == http.MethodGet && p == "/containers/ctr-foreign-attached/json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"Id":"ctr-foreign-attached","Config":{"Labels":{"io.gvx.extension":"acme-demo"}},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Networks":{"org/foreign":{"NetworkID":"net-foreign-id"}}}}`))
@@ -448,16 +457,19 @@ func TestScopedDockerProxySlashedNetworkAndStartNetworkReverify(t *testing.T) {
 	if st, out := doScopedDockerReq(t, dp, http.MethodDelete, "/v1.52/networks/org/net", nil); st != http.StatusNoContent {
 		t.Fatalf("DELETE /networks/org/net = %d %s, want 204", st, out)
 	}
+	if st, out := doScopedDockerReq(t, dp, http.MethodGet, "/v1.52/networks/org/net/connect", nil); st != http.StatusOK {
+		t.Fatalf("GET /networks/org/net/connect = %d %s, want 200", st, out)
+	}
 	if st, _ := doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/networks/org/net/unknown", nil); st != http.StatusForbidden {
 		t.Fatalf("POST /networks/org/net/unknown = %d, want 403", st)
 	}
 
-	// 2. Start/restart/unpause re-verifies container NetworkMode and attached Networks.
+	// 2. Start/restart/unpause re-verifies container NetworkMode (including custom "nat") and attached Networks.
 	for _, action := range []string{"start", "restart", "unpause"} {
 		if st, out := doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/containers/ctr-owned/"+action, nil); st != http.StatusNoContent {
 			t.Fatalf("owned container %s = %d %s, want 204", action, st, out)
 		}
-		for _, cid := range []string{"ctr-foreign-mode", "ctr-foreign-attached", "ctr-host-mode"} {
+		for _, cid := range []string{"ctr-foreign-mode", "ctr-foreign-nat", "ctr-foreign-attached", "ctr-host-mode"} {
 			if st, out := doScopedDockerReq(t, dp, http.MethodPost, "/v1.52/containers/"+cid+"/"+action, nil); st != http.StatusForbidden {
 				t.Fatalf("%s %s = %d %s, want 403", cid, action, st, out)
 			}

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ironpark/gvx-desktop/internal/netx"
 	"github.com/ironpark/gvx-desktop/internal/overlay/guestcfg"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
@@ -603,7 +604,7 @@ func (e *Engine) serveAttachedExec(
 		// the final ExitCode.
 		e.finishExec(rec, c, exitCode)
 		if !detached.Load() {
-			attachCloseWriteConn(conn)
+			netx.CloseWrite(conn)
 		}
 	}()
 
@@ -613,7 +614,7 @@ func (e *Engine) serveAttachedExec(
 			e.execCopyStdin(proc, conn, rw.Reader, detachSeq, clientDone, &detached, stopClient)
 			return
 		}
-		if attachWaitPeerClose(conn, clientDone) {
+		if netx.WaitPeerClose(conn, clientDone) {
 			// Treat peer disconnect like detach: leave the rungv exec client
 			// running and draining until the guest command exits.
 			detached.Store(true)
@@ -625,10 +626,10 @@ func (e *Engine) serveAttachedExec(
 	case <-execDone:
 		stopClient()
 		<-inDone
-		_ = conn.Close()
+		netx.GracefulCloseConn(conn, rw.Reader)
 	case <-clientDone:
 		<-inDone
-		_ = conn.Close()
+		netx.GracefulCloseConn(conn, rw.Reader)
 	}
 }
 
@@ -693,7 +694,7 @@ func (e *Engine) execCopyStdin(
 				// Client half-closed stdin; keep output flowing unless the
 				// peer also closed its read side, in which case detach cleanly
 				// without interrupting the guest command.
-				if attachWaitPeerClose(conn, clientDone) {
+				if netx.WaitPeerClose(conn, clientDone) {
 					detached.Store(true)
 					stopClient()
 				}

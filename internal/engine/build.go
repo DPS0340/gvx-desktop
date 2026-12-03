@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ironpark/gvx-desktop/internal/netx"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
@@ -1235,7 +1236,7 @@ func (e *Engine) openBuilderTCPBridge(ctx context.Context, backendSock string) (
 					untrack(backend)
 					_ = backend.Close()
 				}()
-				pipeHalfClose(c, backend)
+				netx.PipeHalfClose(c, nil, backend, nil)
 			}(client)
 		}
 	}()

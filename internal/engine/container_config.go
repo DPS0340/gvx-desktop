@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ironpark/gvx-desktop/internal/netx"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
@@ -698,7 +699,7 @@ func isUnixSocket(p string) bool {
 		return false
 	}
 	fi, err := os.Stat(p)
-	return err == nil && fi.Mode()&os.ModeSocket != 0
+	return err == nil && netx.IsSocketMode(fi.Mode())
 }
 
 // effectiveDockerSocket returns the expanded host Docker API Unix socket path

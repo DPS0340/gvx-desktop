@@ -193,3 +193,93 @@ func TestScopedDockerProxyProtocolRegressions(t *testing.T) {
 		t.Fatalf("expected X-Keep=yes and empty 204 body, got hdr=%v body=%q", rec.Header(), rec.Body.String())
 	}
 }
+
+func TestScopedDockerProxyCloseTerminatesActiveHijack(t *testing.T) {
+	handlerDone := make(chan struct{})
+	engineHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/owned-ctr/json"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"owned-ctr","Config":{"Labels":{"io.gvx.extension":"acme-demo"}}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/containers/owned-ctr/attach"):
+			defer close(handlerDone)
+			conn, rw, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			_ = rw.Flush()
+			_, _ = io.Copy(io.Discard, rw.Reader)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	dataDir := t.TempDir()
+	grants := newTestGrantStoreWithDocker(t, dataDir, "acme-demo", nil)
+	dp := newScopedDockerProxy(
+		"acme-demo",
+		dataDir,
+		grants,
+		[]string{PermDocker},
+		nil,
+		nil,
+		func() http.Handler { return engineHandler },
+	)
+	endpoint, err := dp.Listen()
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+
+	var conn net.Conn
+	if sock, ok := strings.CutPrefix(endpoint, "unix://"); ok {
+		conn, err = net.DialTimeout("unix", sock, 2*time.Second)
+	} else {
+		addr := strings.TrimPrefix(strings.TrimPrefix(endpoint, "tcp://"), "http://")
+		conn, err = net.DialTimeout("tcp", addr, 2*time.Second)
+	}
+	if err != nil {
+		t.Fatalf("dial %s: %v", endpoint, err)
+	}
+	defer conn.Close()
+
+	rawReq := "POST /v1.52/containers/owned-ctr/attach?stdin=1&stdout=1&stream=1 HTTP/1.1\r\n" +
+		"Host: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+	if _, err := conn.Write([]byte(rawReq)); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("ReadResponse: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(br)
+		readDone <- err
+	}()
+
+	start := time.Now()
+	if err := dp.Close(); err != nil {
+		t.Fatalf("scopedDockerProxy.Close: %v", err)
+	}
+	select {
+	case <-readDone:
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("client hijack took %v to close, want < 500ms", elapsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("scopedDockerProxy.Close() did not terminate active hijacked stream")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(time.Second):
+		t.Fatal("engine hijack handler did not exit after scopedDockerProxy.Close()")
+	}
+}

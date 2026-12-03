@@ -1502,3 +1502,68 @@ func TestCreateRejectsOversizedBodyInsteadOfBypassingCheck(t *testing.T) {
 		t.Fatal("oversized /containers/create bypassed Check and reached backend")
 	}
 }
+
+func TestSetLocalHijackClosedOnProxyClose(t *testing.T) {
+	be := startFakeBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	p, frontSock, _ := startProxy(t, be, nil)
+	handlerDone := make(chan struct{})
+	p.SetLocal(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		_ = rw.Flush()
+		_, _ = io.Copy(io.Discard, rw.Reader)
+	}))
+
+	conn, err := net.Dial("unix", frontSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	req := "POST /v1.52/containers/c1/attach?stdin=1&stdout=1&stream=1 HTTP/1.1\r\n" +
+		"Host: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+	if _, err := conn.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+	if got := p.ActiveConns(); got != 1 {
+		t.Fatalf("ActiveConns = %d, want 1", got)
+	}
+
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(br)
+		readDone <- err
+	}()
+
+	if err := p.Close(); err != nil {
+		t.Fatalf("Proxy.Close: %v", err)
+	}
+	select {
+	case <-readDone:
+	case <-time.After(time.Second):
+		t.Fatal("local hijacked client stream was not terminated on Proxy.Close()")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(time.Second):
+		t.Fatal("local hijack handler did not exit on Proxy.Close()")
+	}
+	if got := p.ActiveConns(); got != 0 {
+		t.Fatalf("ActiveConns after Close = %d, want 0", got)
+	}
+}

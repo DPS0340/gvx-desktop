@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ironpark/gvx-desktop/internal/netx"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
@@ -37,7 +37,6 @@ const (
 	builderReadyTimeout       = 60 * time.Second
 	builderDialRetryTimeout   = 10 * time.Second
 	builderStopTimeout        = 10 * time.Second
-	builderMaxUnixSockPath    = 100
 )
 
 // Builder status values reported by Engine.BuilderState.
@@ -159,12 +158,20 @@ func (e *Engine) openBuilder() error {
 	tempDir := ""
 	if dir == "" {
 		dir = strings.TrimSpace(e.cfg.Dir)
-		if dir != "" && len(filepath.Join(dir, "buildkitd.sock")) > builderMaxUnixSockPath {
-			// Unix socket paths are limited to ~104 bytes on macOS; fall back to
-			// a short temp directory when cfg.Dir is long (e.g. Go test TempDir).
+		if dir != "" && netx.ValidateUnixSocketListenPath(filepath.Join(dir, "buildkitd.sock")) != nil {
+			// Unix socket paths (including atomic staging paths) are limited to
+			// 103 bytes on macOS; fall back to a short temp directory when cfg.Dir
+			// is long (e.g. Go test TempDir).
 			short, err := os.MkdirTemp("", "gvxd-bk-")
 			if err != nil {
 				return err
+			}
+			if netx.ValidateUnixSocketListenPath(filepath.Join(short, "buildkitd.sock")) != nil {
+				_ = os.RemoveAll(short)
+				short, err = os.MkdirTemp("/tmp", "gvxd-bk-")
+				if err != nil {
+					return err
+				}
 			}
 			dir = short
 			tempDir = short
@@ -357,7 +364,7 @@ func (e *Engine) serveBuilderConn(clientConn net.Conn) {
 		_ = backendConn.Close()
 	}()
 
-	pipeHalfClose(clientConn, backendConn)
+	netx.PipeHalfClose(clientConn, nil, backendConn, nil)
 }
 
 // acquireBuilder holds a reference on the builder so it stays running, lazily
@@ -735,48 +742,4 @@ func (e *Engine) unregisterBuildJob(id string) {
 	e.bld.mu.Lock()
 	delete(e.bld.jobs, id)
 	e.bld.mu.Unlock()
-}
-
-// pipeHalfClose copies bytes bidirectionally between client and backend,
-// propagating half-closes cleanly and waking if the client disconnects.
-func pipeHalfClose(client, backend net.Conn) {
-	closeWrite := func(c net.Conn) {
-		if cw, ok := c.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-			return
-		}
-		_ = c.Close()
-	}
-
-	clientDone := make(chan struct{})
-	backendDone := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer close(clientDone)
-		_, err := io.Copy(backend, client)
-		if err != nil {
-			_ = backend.Close()
-			return
-		}
-		closeWrite(backend)
-		if attachWaitPeerClose(client, backendDone) {
-			_ = backend.Close()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(client, backend)
-		closeWrite(client)
-		close(backendDone)
-		_ = backend.Close()
-		// Drain unread client bytes briefly before Close so the kernel sends
-		// a clean FIN instead of a TCP RST that could drop buffered response frames.
-		_ = client.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
-		<-clientDone
-		_, _ = io.Copy(io.Discard, io.LimitReader(client, 64*1024))
-		_ = client.Close()
-	}()
-	wg.Wait()
 }

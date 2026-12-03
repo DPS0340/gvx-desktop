@@ -6,10 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"io/fs"
 	"net"
 	"os"
 	"os/exec"
+
+	"github.com/ironpark/gvx-desktop/internal/netx"
 )
 
 func listenPrivateUnixSocket(sockPath string) (net.Listener, error) {
@@ -17,12 +18,7 @@ func listenPrivateUnixSocket(sockPath string) (net.Listener, error) {
 }
 
 func removeSocketIfSocket(sockPath string) {
-	if sockPath == "" {
-		return
-	}
-	if fi, err := os.Lstat(sockPath); err == nil && fi.Mode()&fs.ModeSocket != 0 {
-		_ = os.Remove(sockPath)
-	}
+	netx.RemoveSocketIfSocket(sockPath)
 }
 
 func setProcessGroup(_ *exec.Cmd) {}

@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerproxy"
+	"github.com/ironpark/gvx-desktop/internal/netx"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 )
@@ -46,6 +47,7 @@ type scopedDockerProxy struct {
 	engineHandler func() http.Handler
 	hasDial       bool
 	dp            *dockerproxy.Proxy
+	hijacks       *netx.HijackTracker
 	policyMu      *sync.RWMutex
 
 	ownedMu         sync.Mutex
@@ -104,6 +106,7 @@ func newScopedDockerProxyWithPolicyMu(
 		engineHandler:   engineHandler,
 		hasDial:         hasDial,
 		dp:              dp,
+		hijacks:         netx.NewHijackTracker(),
 		policyMu:        policyMu,
 		ownedContainers: make(map[string]struct{}),
 		ownedVolumes:    make(map[string]struct{}),
@@ -229,6 +232,9 @@ func (s *scopedDockerProxy) Close() error {
 	if closeStop != nil {
 		closeStop()
 	}
+	if s.hijacks != nil {
+		s.hijacks.CloseAll()
+	}
 	if srv != nil {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		if err := srv.Shutdown(shutCtx); err != nil {
@@ -244,6 +250,9 @@ func (s *scopedDockerProxy) Close() error {
 }
 
 func (s *scopedDockerProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.hijacks != nil {
+		w = s.hijacks.Wrap(w)
+	}
 	if s.grants == nil || !s.grants.HasPermission(s.extID, PermDocker, s.manifestPerms) {
 		writeDockerJSONError(w, http.StatusForbidden, "docker permission denied for extension "+s.extID)
 		return

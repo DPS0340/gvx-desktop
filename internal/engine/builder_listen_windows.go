@@ -3,29 +3,13 @@
 package engine
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"net"
-	"os"
-	"path/filepath"
-	"syscall"
-	"time"
+
+	"github.com/ironpark/gvx-desktop/internal/netx"
 )
 
-const (
-	builderStaleDialTimeout   = 500 * time.Millisecond
-	wsaeconnrefused           = syscall.Errno(10061)
-	defaultWindowsBuilderPort = 23760
-)
-
-func isBuilderConnRefused(err error) bool {
-	return errors.Is(err, wsaeconnrefused)
-}
-
-func isBuilderSocketMode(m fs.FileMode) bool {
-	return m&(fs.ModeSocket|fs.ModeIrregular) != 0
-}
+const defaultWindowsBuilderPort = 23760
 
 // defaultBuilderEndpoint returns the loopback TCP endpoint advertised to
 // docker buildx on Windows (buildx's remote driver uses url.Parse and cannot
@@ -52,52 +36,9 @@ func listenBuilderFront(_ string) (ln net.Listener, endpoint, sockFile string, e
 }
 
 func listenBuilderUnix(sockPath string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
-		return nil, err
-	}
-	stale := false
-	if fi, err := os.Lstat(sockPath); err == nil {
-		if fi.IsDir() || fi.Mode()&fs.ModeSymlink != 0 || !isBuilderSocketMode(fi.Mode()) {
-			return nil, fmt.Errorf("%s already exists and is not a socket", sockPath)
-		}
-		c, derr := net.DialTimeout("unix", sockPath, builderStaleDialTimeout)
-		if derr == nil {
-			_ = c.Close()
-			return nil, fmt.Errorf("another process is already listening on %s", sockPath)
-		}
-		if !isBuilderConnRefused(derr) {
-			return nil, fmt.Errorf("cannot check existing socket %s: %w", sockPath, derr)
-		}
-		stale = true
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	if stale {
-		if err := os.Remove(sockPath); err != nil {
-			return nil, err
-		}
-	}
-	return net.Listen("unix", sockPath)
+	return netx.ListenUnixSocket(sockPath, 0o600)
 }
 
 func removeStaleBuilderSocket(sockPath string) error {
-	fi, err := os.Lstat(sockPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if fi.IsDir() || fi.Mode()&fs.ModeSymlink != 0 || !isBuilderSocketMode(fi.Mode()) {
-		return fmt.Errorf("%s already exists and is not a socket", sockPath)
-	}
-	c, derr := net.DialTimeout("unix", sockPath, builderStaleDialTimeout)
-	if derr == nil {
-		_ = c.Close()
-		return fmt.Errorf("another process is already listening on %s", sockPath)
-	}
-	if !isBuilderConnRefused(derr) {
-		return fmt.Errorf("cannot check existing socket %s: %w", sockPath, derr)
-	}
-	return os.Remove(sockPath)
+	return netx.RemoveStaleUnixSocket(sockPath)
 }

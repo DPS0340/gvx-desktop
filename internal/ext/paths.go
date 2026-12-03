@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ironpark/gvx-desktop/internal/netx"
 )
 
 // MaxUnixSocketPathLen keeps full Unix socket paths comfortably under
@@ -573,9 +575,10 @@ func socketDirWithTemp(dataDir, tempDir string) (string, error) {
 	dirName := fmt.Sprintf("gvxd-ext-%d-%s", currentEUID(), tag)
 	candidate := filepath.Join(tempDir, dirName)
 	sampleSock := filepath.Join(candidate, "d-01234567.sock")
-	if len(sampleSock) > MaxUnixSocketPathLen {
+	if len(sampleSock) > MaxUnixSocketPathLen || netx.ValidateUnixSocketListenPath(sampleSock) != nil {
 		candidate = filepath.Join("/tmp", dirName)
-		if len(filepath.Join(candidate, "d-01234567.sock")) > MaxUnixSocketPathLen {
+		fbSock := filepath.Join(candidate, "d-01234567.sock")
+		if len(fbSock) > MaxUnixSocketPathLen || netx.ValidateUnixSocketListenPath(fbSock) != nil {
 			return "", fmt.Errorf("socket directory path %q exceeds %d-byte sun_path limit", candidate, MaxUnixSocketPathLen)
 		}
 	}

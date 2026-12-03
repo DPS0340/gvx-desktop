@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ironpark/gvx-desktop/internal/netx"
 )
 
 const (
@@ -268,7 +270,7 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	defer conn.Close()
+	defer func() { netx.GracefulCloseConn(conn, rw.Reader) }()
 
 	tty := c.Config.Tty
 
@@ -300,7 +302,7 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !wantStream || sub == nil {
-		attachCloseWriteConn(conn)
+		netx.CloseWrite(conn)
 		return
 	}
 
@@ -320,7 +322,7 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 	// Output pump: container -> client.
 	wg.Go(func() {
 		defer func() {
-			attachCloseWriteConn(conn)
+			netx.CloseWrite(conn)
 			stop()
 		}()
 		for {
@@ -355,7 +357,7 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 		})
 	} else {
 		wg.Go(func() {
-			if attachWaitPeerClose(conn, done) {
+			if netx.WaitPeerClose(conn, done) {
 				stop()
 			}
 		})
@@ -441,7 +443,7 @@ func (e *Engine) attachCopyStdin(c Container, cs *streamContainer, conn net.Conn
 				}
 				// Client closed its write side; keep output flowing if it only
 				// half-closed, or stop promptly once the peer closes its read end.
-				if attachWaitPeerClose(conn, done) {
+				if netx.WaitPeerClose(conn, done) {
 					stop()
 				}
 				return
@@ -475,14 +477,6 @@ func (e *Engine) attachWaitForStdin(id string, cs *streamContainer, done <-chan 
 		case <-changeCh:
 		}
 	}
-}
-
-func attachCloseWriteConn(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
-		return
-	}
-	_ = c.Close()
 }
 
 // hijackStream hijacks w and writes the Docker stream response header

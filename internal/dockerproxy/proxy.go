@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"mime"
 	"net"
@@ -18,12 +17,13 @@ import (
 	"net/http/httputil"
 	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ironpark/gvx-desktop/internal/netx"
 )
 
 // ErrNotRunningMessage is returned with HTTP 503 when dockerd's backend socket
@@ -35,7 +35,6 @@ const (
 	maxHijackBody        = 1 << 20 // 1 MiB cap for buffering hijacked request bodies (e.g. exec start)
 	maxResponseHeadBytes = 1 << 20
 	defaultChangedWindow = 300 * time.Millisecond
-	staleDialTimeout     = 500 * time.Millisecond
 )
 
 // DialAddress returns a dial function connecting to network and address.
@@ -81,7 +80,7 @@ type Proxy struct {
 	address     string
 	sockPath    string
 	changeTimer *time.Timer
-	tracked     map[net.Conn]struct{}
+	hijacks     *netx.HijackTracker
 }
 
 type dialError struct {
@@ -109,7 +108,7 @@ func New(dial func(ctx context.Context) (net.Conn, error)) *Proxy {
 	p := &Proxy{
 		dial:      dial,
 		transport: tr,
-		tracked:   map[net.Conn]struct{}{},
+		hijacks:   netx.NewHijackTracker(),
 	}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -186,31 +185,8 @@ func (p *Proxy) Listen(network, address string) error {
 	return nil
 }
 
-// listenUnix binds a Unix domain socket at sockPath. An existing path is
-// replaced only if Lstat confirms it is a socket file and dialing it fails
-// with connection refused.
 func listenUnix(sockPath string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
-		return nil, err
-	}
-	stale := false
-	if fi, err := os.Lstat(sockPath); err == nil {
-		if fi.Mode()&fs.ModeSocket == 0 {
-			return nil, fmt.Errorf("%s already exists and is not a socket", sockPath)
-		}
-		c, derr := net.DialTimeout("unix", sockPath, staleDialTimeout)
-		if derr == nil {
-			_ = c.Close()
-			return nil, fmt.Errorf("another process is already listening on %s", sockPath)
-		}
-		if !isConnRefused(derr) {
-			return nil, fmt.Errorf("cannot check existing socket %s: %w", sockPath, derr)
-		}
-		stale = true
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	return bindUnixSocket(sockPath, stale)
+	return netx.ListenUnixSocket(sockPath, 0o600)
 }
 
 // Addr returns the current listener's address, or nil when not listening.
@@ -226,9 +202,7 @@ func (p *Proxy) Addr() net.Addr {
 // ActiveConns returns the number of currently tracked hijack/backend
 // connections held by active handlers.
 func (p *Proxy) ActiveConns() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.tracked)
+	return p.hijacks.Active()
 }
 
 // Close stops the listener, closes active connections, cancels any pending
@@ -245,16 +219,9 @@ func (p *Proxy) Close() error {
 		p.changeTimer = nil
 	}
 	p.stopListenerLocked()
-	conns := make([]net.Conn, 0, len(p.tracked))
-	for c := range p.tracked {
-		conns = append(conns, c)
-	}
-	clear(p.tracked)
 	p.mu.Unlock()
 
-	for _, c := range conns {
-		_ = c.Close()
-	}
+	p.hijacks.CloseAll()
 	p.transport.CloseIdleConnections()
 	return nil
 }
@@ -274,32 +241,6 @@ func (p *Proxy) stopListenerLocked() {
 	}
 	p.network = ""
 	p.address = ""
-}
-
-func (p *Proxy) trackConns(conns ...net.Conn) bool {
-	p.mu.Lock()
-	closed := p.closed
-	if !closed {
-		for _, c := range conns {
-			p.tracked[c] = struct{}{}
-		}
-	}
-	p.mu.Unlock()
-	if closed {
-		for _, c := range conns {
-			_ = c.Close()
-		}
-		return false
-	}
-	return true
-}
-
-func (p *Proxy) untrackConns(conns ...net.Conn) {
-	p.mu.Lock()
-	for _, c := range conns {
-		delete(p.tracked, c)
-	}
-	p.mu.Unlock()
 }
 
 // SetLocal makes the proxy hand every request to h, the app's own engine,
@@ -333,9 +274,9 @@ func (p *Proxy) NotifyChanged() { p.notifyChanged() }
 // reverse-proxying ordinary streaming requests.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h := p.Local(); h != nil {
-		// The handler hijacks through http.ResponseController, which
-		// unwraps the recorder.
-		rec := &statusRecorder{ResponseWriter: w}
+		// Wrap w with hijacks so connections hijacked by the local Engine
+		// handler are tracked and closed on Proxy.Close().
+		rec := &statusRecorder{ResponseWriter: p.hijacks.Wrap(w)}
 		h.ServeHTTP(rec, r)
 		if rec.status >= 200 && rec.status < 300 && isMutating(r.Method, stripVersion(cleanMatchPath(r.URL.Path))) {
 			p.notifyChanged()
@@ -447,14 +388,12 @@ func (p *Proxy) serveHijack(w http.ResponseWriter, r *http.Request, stripped str
 		writeDockerError(w, r, http.StatusServiceUnavailable, ErrNotRunningMessage)
 		return
 	}
-	if !p.trackConns(backendConn) {
+	backendConn, ok = p.hijacks.Track(backendConn)
+	if !ok {
 		writeDockerError(w, r, http.StatusServiceUnavailable, ErrNotRunningMessage)
 		return
 	}
-	defer func() {
-		p.untrackConns(backendConn)
-		_ = backendConn.Close()
-	}()
+	defer backendConn.Close()
 
 	if err := writeRequestRaw(backendConn, r, reqBody); err != nil {
 		writeDockerError(w, r, http.StatusBadGateway, err.Error())
@@ -504,59 +443,17 @@ func (p *Proxy) serveHijack(w http.ResponseWriter, r *http.Request, stripped str
 	if err != nil {
 		return
 	}
-	if !p.trackConns(clientConn) {
+	clientConn, ok = p.hijacks.Track(clientConn)
+	if !ok {
 		return
 	}
-	defer func() {
-		p.untrackConns(clientConn)
-		_ = clientConn.Close()
-	}()
+	defer clientConn.Close()
 
 	if _, err := clientConn.Write(rawHead); err != nil {
 		return
 	}
 
-	clientDone := make(chan struct{})
-	backendDone := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer close(clientDone)
-		// Read from clientRW.Reader directly so bytes buffered past the request
-		// headers (or held by net/http's connReader) are never lost.
-		_, err := io.Copy(backendConn, clientRW.Reader)
-		if err != nil {
-			_ = backendConn.Close()
-			return
-		}
-		// Client closed its write side (e.g. stdin EOF, or docker run/attach
-		// without stdin calling CloseWrite immediately). Propagate half-close
-		// to dockerd so output continues flowing, then watch for the client
-		// closing its read end (process exit/kill) so silent attaches release
-		// backendConn promptly.
-		closeWrite(backendConn)
-		if waitPeerClose(clientConn, backendDone) {
-			_ = backendConn.Close()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		// Read from backendBR directly so bytes buffered past the response
-		// headers are never lost. Once the backend stream ends for any reason,
-		// half-close clientConn so buffered output flushes cleanly, wake
-		// waitPeerClose, close backendConn, and briefly drain unread client
-		// bytes before closing clientConn to avoid a TCP RST dropping output.
-		_, _ = io.Copy(clientConn, backendBR)
-		closeWrite(clientConn)
-		close(backendDone)
-		_ = backendConn.Close()
-		_ = clientConn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
-		<-clientDone
-		_, _ = io.Copy(io.Discard, io.LimitReader(clientConn, 64*1024))
-		_ = clientConn.Close()
-	}()
-	wg.Wait()
+	netx.PipeHalfClose(clientConn, clientRW.Reader, backendConn, backendBR)
 }
 
 func (p *Proxy) notifyChanged() {
@@ -587,13 +484,7 @@ func (p *Proxy) notifyChanged() {
 	})
 }
 
-func closeWrite(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
-		return
-	}
-	_ = c.Close()
-}
+func closeWrite(c net.Conn) { netx.CloseWrite(c) }
 
 func writeRequestRaw(w io.Writer, r *http.Request, body []byte) error {
 	reqURI := r.URL.RequestURI()
@@ -882,6 +773,10 @@ func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(r.ResponseWriter).Hijack()
 }
 
 func (r *statusRecorder) Unwrap() http.ResponseWriter {

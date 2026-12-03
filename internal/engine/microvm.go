@@ -26,6 +26,7 @@ import (
 	"github.com/ironpark/gvx-desktop-vm/vmhelper"
 	"github.com/ironpark/gvx-desktop-vm/vmproto"
 	"github.com/ironpark/gvx-desktop/internal/imagefs"
+	"github.com/ironpark/gvx-desktop/internal/netx"
 	"github.com/ironpark/gvx-desktop/internal/overlay"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
@@ -1367,7 +1368,7 @@ func (fw *microVMForwarders) acceptLoop(e *Engine, client microVMClient, ln net.
 				_ = backendConn.Close()
 			}()
 
-			pipeHalfCloseCount(clientConn, backendConn)
+			netx.PipeHalfClose(clientConn, nil, backendConn, nil)
 		}(conn)
 	}
 }
@@ -1407,7 +1408,7 @@ func makeMicroVMSockDir(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(filepath.Join(dir, vmhelper.SocketName)) > builderMaxUnixSockPath {
+	if netx.ValidateUnixSocketListenPath(filepath.Join(dir, vmhelper.SocketName)) != nil {
 		_ = os.RemoveAll(dir)
 		shortPrefix := "gvxd-c-" + shortHex(id)[:min(8, len(shortHex(id)))] + "-"
 		dir, err = os.MkdirTemp("/tmp", shortPrefix)

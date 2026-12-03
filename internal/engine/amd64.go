@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -24,6 +23,7 @@ import (
 	"github.com/ironpark/gvx-desktop-vm/vmclient"
 	"github.com/ironpark/gvx-desktop-vm/vmhelper"
 	"github.com/ironpark/gvx-desktop-vm/vmproto"
+	"github.com/ironpark/gvx-desktop/internal/netx"
 )
 
 // amd64VMClient is the subset of *vmclient.Client that amd64State drives.
@@ -380,14 +380,21 @@ func (e *Engine) bindAmd64Locked() error {
 		e.bld.mu.Lock()
 		bldDir := e.bld.sockDir
 		e.bld.mu.Unlock()
-		if bldDir != "" && len(filepath.Join(bldDir, amd64SocketName)) <= builderMaxUnixSockPath {
+		if bldDir != "" && netx.ValidateUnixSocketListenPath(filepath.Join(bldDir, amd64SocketName)) == nil {
 			dir = bldDir
 		} else {
 			dir = strings.TrimSpace(e.cfg.Dir)
-			if dir != "" && len(filepath.Join(dir, amd64SocketName)) > builderMaxUnixSockPath {
+			if dir != "" && netx.ValidateUnixSocketListenPath(filepath.Join(dir, amd64SocketName)) != nil {
 				short, err := os.MkdirTemp("", "gvxd-a64-")
 				if err != nil {
 					return err
+				}
+				if netx.ValidateUnixSocketListenPath(filepath.Join(short, amd64SocketName)) != nil {
+					_ = os.RemoveAll(short)
+					short, err = os.MkdirTemp("/tmp", "gvxd-a64-")
+					if err != nil {
+						return err
+					}
 				}
 				dir = short
 				tempDir = short
@@ -592,7 +599,7 @@ func (e *Engine) serveAmd64Conn(clientConn net.Conn) {
 		_ = backendConn.Close()
 	}()
 
-	moved = pipeHalfCloseCount(clientConn, backendConn)
+	moved = netx.PipeHalfClose(clientConn, nil, backendConn, nil)
 }
 
 func (e *Engine) acquireAmd64(ctx context.Context) (client amd64VMClient, gen uint64, err error) {
@@ -965,7 +972,7 @@ func (e *Engine) ensureAmd64HelperDirLocked() (string, error) {
 	var dir, tempDir string
 	if e.cfg.Dir != "" {
 		cand := filepath.Join(e.cfg.Dir, amd64DirName)
-		if len(filepath.Join(cand, vmhelper.SocketName)) <= builderMaxUnixSockPath {
+		if netx.ValidateUnixSocketListenPath(filepath.Join(cand, vmhelper.SocketName)) == nil {
 			dir = cand
 		}
 	}
@@ -973,6 +980,13 @@ func (e *Engine) ensureAmd64HelperDirLocked() (string, error) {
 		short, err := os.MkdirTemp("", "gvxd-vmh-")
 		if err != nil {
 			return "", err
+		}
+		if netx.ValidateUnixSocketListenPath(filepath.Join(short, vmhelper.SocketName)) != nil {
+			_ = os.RemoveAll(short)
+			short, err = os.MkdirTemp("/tmp", "gvxd-vmh-")
+			if err != nil {
+				return "", err
+			}
 		}
 		dir = short
 		tempDir = short
@@ -1023,49 +1037,4 @@ func (e *Engine) watchAmd64Helper(client amd64VMClient, gen uint64) {
 	}
 	e.logf("engine: amd64 builder helper exited: %s", msg)
 	e.notify()
-}
-
-// pipeHalfCloseCount copies bytes bidirectionally between client and backend
-// like pipeHalfClose and returns the total bytes transferred in both directions.
-func pipeHalfCloseCount(client, backend net.Conn) int64 {
-	closeWrite := func(c net.Conn) {
-		if cw, ok := c.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-			return
-		}
-		_ = c.Close()
-	}
-
-	clientDone := make(chan struct{})
-	backendDone := make(chan struct{})
-	var n1, n2 int64
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer close(clientDone)
-		var err error
-		n1, err = io.Copy(backend, client)
-		if err != nil {
-			_ = backend.Close()
-			return
-		}
-		closeWrite(backend)
-		if attachWaitPeerClose(client, backendDone) {
-			_ = backend.Close()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		n2, _ = io.Copy(client, backend)
-		closeWrite(client)
-		close(backendDone)
-		_ = backend.Close()
-		_ = client.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
-		<-clientDone
-		_, _ = io.Copy(io.Discard, io.LimitReader(client, 64*1024))
-		_ = client.Close()
-	}()
-	wg.Wait()
-	return n1 + n2
 }

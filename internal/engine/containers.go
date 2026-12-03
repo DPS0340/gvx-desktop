@@ -347,6 +347,7 @@ func (e *Engine) doRestart(id string, rGen uint64) {
 	if err := e.startContainer(id); err != nil {
 		e.logf("engine: restart %s: %v", id[:min(12, len(id))], err)
 		notify := false
+		ended := false
 		e.ctr.mu.Lock()
 		c := e.ctr.byID[id]
 		if c != nil && !e.ctr.closing && !c.State.StoppedByUser &&
@@ -354,11 +355,15 @@ func (e *Engine) doRestart(id string, rGen uint64) {
 			c.State.Error = err.Error()
 			if !e.scheduleRestartLocked(c, 0, true) {
 				c.State.Status = StatusExited
+				ended = true
 			}
 			_ = e.saveContainersLocked()
 			notify = true
 		}
 		e.ctr.mu.Unlock()
+		if ended {
+			e.endContainerStreams(id)
+		}
 		if notify {
 			e.notify()
 		}
@@ -456,6 +461,7 @@ func (e *Engine) stopContainers(timeout time.Duration) {
 		isMicroVM bool
 	}
 	var running []stopTarget
+	var endedRestarting []string
 	dirty := false
 
 	e.ctr.mu.Lock()
@@ -474,6 +480,7 @@ func (e *Engine) stopContainers(timeout time.Duration) {
 			running = append(running, stopTarget{id: c.ID, sig: sig, isMicroVM: c.isMicroVM()})
 		} else if c.State.Status == StatusRestarting {
 			c.State.Status = StatusExited
+			endedRestarting = append(endedRestarting, c.ID)
 			dirty = true
 		}
 	}
@@ -481,6 +488,9 @@ func (e *Engine) stopContainers(timeout time.Duration) {
 		_ = e.saveContainersLocked()
 	}
 	e.ctr.mu.Unlock()
+	for _, id := range endedRestarting {
+		e.endContainerStreams(id)
+	}
 
 	var wg sync.WaitGroup
 	for _, item := range running {
@@ -514,6 +524,7 @@ func (e *Engine) stopContainers(timeout time.Duration) {
 		select {
 		case <-ch:
 		case <-deadline:
+			var forcedExited []string
 			e.ctr.mu.Lock()
 			now := time.Now().UTC()
 			for _, item := range running {
@@ -522,10 +533,14 @@ func (e *Engine) stopContainers(timeout time.Duration) {
 					c.State.Pid = 0
 					c.State.Paused = false
 					c.State.FinishedAt = now
+					forcedExited = append(forcedExited, item.id)
 				}
 			}
 			_ = e.saveContainersLocked()
 			e.ctr.mu.Unlock()
+			for _, id := range forcedExited {
+				e.endContainerStreams(id)
+			}
 			return
 		}
 	}
@@ -775,6 +790,7 @@ func (e *Engine) handleStartFailure(id string, gen uint64, prevStatus string, pr
 	if !updated {
 		return
 	}
+	e.endContainerStreams(id)
 	e.notify()
 	if autoRemove {
 		e.removeContainerCleanup(context.Background(), id, false, true, anonVols, attrs)
@@ -820,6 +836,7 @@ func (e *Engine) stopContainerByRef(ctx context.Context, ref string, signal stri
 		attrs := containerAttrs(c)
 		_ = e.saveContainersLocked()
 		e.ctr.mu.Unlock()
+		e.endContainerStreams(id)
 		e.emit(Event{Type: "container", Action: "stop", ID: id, Attributes: attrs})
 		e.notify()
 		return nil
@@ -1901,6 +1918,7 @@ func (e *Engine) containerKill(w http.ResponseWriter, r *http.Request) {
 		attrs["signal"] = strconv.Itoa(int(sig))
 		_ = e.saveContainersLocked()
 		e.ctr.mu.Unlock()
+		e.endContainerStreams(id)
 		e.emit(Event{Type: "container", Action: "kill", ID: id, Attributes: attrs})
 		e.notify()
 		w.WriteHeader(http.StatusNoContent)

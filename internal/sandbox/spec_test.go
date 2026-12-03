@@ -198,3 +198,12 @@ func TestAutoPublish(t *testing.T) {
 		t.Fatal("two dashes")
 	}
 }
+
+func TestValidateUnixForwardRejectsGuestComma(t *testing.T) {
+	if err := ValidateUnixForward("/run/a,b.sock=/tmp/host.sock"); err == nil {
+		t.Fatal("expected ValidateUnixForward to reject comma in guestPath")
+	}
+	if err := ValidateUnixForward("/run/docker.sock=/tmp/host.sock,mode=0600"); err != nil {
+		t.Fatalf("valid unix forward rejected: %v", err)
+	}
+}

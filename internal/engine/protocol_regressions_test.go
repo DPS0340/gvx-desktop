@@ -8,14 +8,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -543,5 +546,396 @@ func TestProtocolPullAuthBuildOptionsAndTarStreamZeroWrite(t *testing.T) {
 	}
 	if got := rec.Header().Get("Content-Type"); got != "application/x-tar" {
 		t.Fatalf("tarStreamWriter Content-Type = %q, want application/x-tar", got)
+	}
+}
+
+func TestWS3StopAndKillDuringRestartingEndStreams(t *testing.T) {
+	for _, action := range []string{"stop", "kill"} {
+		t.Run(action, func(t *testing.T) {
+			te := newTestEngine(t)
+			te.fake.addImage("alpine:3.20", ImageConfig{Cmd: []string{"/bin/sh"}})
+
+			st, body := te.do(t, http.MethodPost, "/containers/create?name=rst-"+action, map[string]any{
+				"Image": "alpine:3.20",
+				"HostConfig": map[string]any{
+					"RestartPolicy": map[string]any{"Name": "always"},
+				},
+			})
+			if st != http.StatusCreated {
+				t.Fatalf("create = %d %s", st, body)
+			}
+			var cr struct {
+				ID string `json:"Id"`
+			}
+			_ = json.Unmarshal(body, &cr)
+
+			if st, body := te.do(t, http.MethodPost, "/containers/"+cr.ID+"/start", nil); st != http.StatusNoContent {
+				t.Fatalf("start = %d %s", st, body)
+			}
+
+			// Put container directly into StatusRestarting with a long backoff timer
+			// so stop/kill intercepts it without any EventExited.
+			te.ctr.mu.Lock()
+			c := te.ctr.byID[cr.ID]
+			c.State.Status = StatusRestarting
+			c.restartGen++
+			c.restartTimer = time.AfterFunc(time.Hour, func() {})
+			te.ctr.mu.Unlock()
+			te.notify()
+
+			logsDone := make(chan error, 1)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, te.srv.URL+"/v1.52/containers/"+cr.ID+"/logs?stdout=1&follow=1", nil)
+			res, err := te.srv.Client().Do(req)
+			if err != nil {
+				t.Fatalf("logs follow: %v", err)
+			}
+			go func() {
+				defer res.Body.Close()
+				_, err := io.ReadAll(res.Body)
+				logsDone <- err
+			}()
+
+			attachConn, attachBR, head := attachDialHijack(t, te.srv.URL,
+				"POST /v1.52/containers/"+cr.ID+"/attach?stdout=1&stream=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			defer attachConn.Close()
+			if !strings.Contains(head, "101") {
+				t.Fatalf("attach head = %q", head)
+			}
+			attachDone := make(chan error, 1)
+			go func() {
+				_, err := io.ReadAll(attachBR)
+				attachDone <- err
+			}()
+
+			path := "/containers/" + cr.ID + "/" + action
+			if action == "stop" {
+				path += "?t=0"
+			}
+			if st, b := te.do(t, http.MethodPost, path, nil); st != http.StatusNoContent {
+				t.Fatalf("%s = %d %s", action, st, b)
+			}
+
+			select {
+			case err := <-logsDone:
+				if err != nil {
+					t.Fatalf("logs follow err = %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("logs -f hung after %s during StatusRestarting", action)
+			}
+			select {
+			case err := <-attachDone:
+				if err != nil {
+					t.Fatalf("attach err = %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("attach hung after %s during StatusRestarting", action)
+			}
+		})
+	}
+}
+
+func TestWS3FastRestartExitDrainsLogsBeforeReturning(t *testing.T) {
+	te := newTestEngine(t)
+	te.fake.addImage("alpine:3.20", ImageConfig{Cmd: []string{"/bin/sh"}})
+
+	st, body := te.do(t, http.MethodPost, "/containers/create?name=fast-rst", map[string]any{
+		"Image": "alpine:3.20",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create = %d %s", st, body)
+	}
+	var cr struct {
+		ID string `json:"Id"`
+	}
+	_ = json.Unmarshal(body, &cr)
+
+	if st, body := te.do(t, http.MethodPost, "/containers/"+cr.ID+"/start", nil); st != http.StatusNoContent {
+		t.Fatalf("start = %d %s", st, body)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, te.srv.URL+"/v1.52/containers/"+cr.ID+"/logs?stdout=1&follow=1", nil)
+	res, err := te.srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("logs follow: %v", err)
+	}
+	defer res.Body.Close()
+
+	// Run 1 emits a line and transitions into StatusRestarting.
+	te.onRunnerOutput(cr.ID, sandbox.Output{Stream: sandbox.Stdout, Data: []byte("run-1\n")})
+	te.ctr.mu.Lock()
+	te.ctr.byID[cr.ID].State.Status = StatusRestarting
+	te.ctr.mu.Unlock()
+	te.streamsEvent(sandbox.Event{Kind: sandbox.EventExited, ID: cr.ID, State: sandbox.State{ExitCode: 1}})
+
+	// Give logs -f a moment to re-subscribe and enter the restart-wait loop.
+	time.Sleep(40 * time.Millisecond)
+
+	// Simulate a fast run 2 that outputs and exits back to StatusExited before
+	// logs -f observes StatusRunning.
+	te.onRunnerOutput(cr.ID, sandbox.Output{Stream: sandbox.Stdout, Data: []byte("run-2-fast\n")})
+	te.ctr.mu.Lock()
+	te.ctr.byID[cr.ID].State.Status = StatusExited
+	te.ctr.mu.Unlock()
+	te.streamsEvent(sandbox.Event{Kind: sandbox.EventExited, ID: cr.ID, State: sandbox.State{ExitCode: 0}})
+	te.notify()
+
+	raw, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("read follow body: %v", err)
+	}
+	gotOut, _ := streamDecodeMuxFrames(t, raw)
+	if !strings.Contains(gotOut, "run-1\n") || !strings.Contains(gotOut, "run-2-fast\n") {
+		t.Fatalf("logs output = %q, want both run-1 and run-2-fast", gotOut)
+	}
+}
+
+func TestWS3RunHijackStdinWriteErrorWatchesPeerClose(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("peer-close detection requires darwin/linux unix socket")
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "ws3-stdin-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "s.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	srvCh := make(chan net.Conn, 1)
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			srvCh <- c
+		}
+	}()
+	cliConn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvConn := <-srvCh
+	defer srvConn.Close()
+
+	done := make(chan struct{})
+	defer close(done)
+	var peerClosed atomic.Bool
+	stdinFinished := make(chan struct{})
+	go func() {
+		defer close(stdinFinished)
+		runHijackStdin(hijackStdinConfig{
+			conn: srvConn,
+			br:   bufio.NewReader(srvConn),
+			done: done,
+			writeSink: func([]byte) error {
+				return io.ErrClosedPipe
+			},
+			onPeerClose: func() {
+				peerClosed.Store(true)
+			},
+		})
+	}()
+
+	// Trigger writeSink error in Phase 1; runHijackStdin must stay alive in Phase 2
+	// until cliConn closes.
+	if _, err := cliConn.Write([]byte("trigger-broken-pipe")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	select {
+	case <-stdinFinished:
+		t.Fatal("runHijackStdin returned immediately on writeSink error instead of watching peer close")
+	default:
+	}
+
+	_ = cliConn.Close()
+	select {
+	case <-stdinFinished:
+	case <-time.After(time.Second):
+		t.Fatal("runHijackStdin did not exit after client closed in Phase 2")
+	}
+	if !peerClosed.Load() {
+		t.Fatal("onPeerClose was not called when client closed after writeSink error")
+	}
+}
+
+func TestWS3SyncNoAttachExecStartRespectsRequestCancel(t *testing.T) {
+	te, fc := newControlTestEngine(t)
+	cid := createAndStartContainer(t, te, "exec-cancel", nil)
+
+	releaseExec := make(chan struct{})
+	execStarted := make(chan struct{})
+	fc.execFn = func(ctx context.Context, o sandbox.ExecOptions) (sandbox.ExecProcess, error) {
+		return newFakeExecProc(99, func(p *fakeExecProc) (int, error) {
+			close(execStarted)
+			<-releaseExec
+			return 7, nil
+		}), nil
+	}
+
+	st, body := te.do(t, http.MethodPost, "/containers/"+cid+"/exec", map[string]any{
+		"Cmd":          []string{"/bin/sleep", "60"},
+		"AttachStdin":  false,
+		"AttachStdout": false,
+		"AttachStderr": false,
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("exec create = %d %s", st, body)
+	}
+	var ex struct {
+		ID string `json:"Id"`
+	}
+	_ = json.Unmarshal(body, &ex)
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	reqDone := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, te.srv.URL+"/v1.52/exec/"+ex.ID+"/start", strings.NewReader(`{"Detach":false}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := te.srv.Client().Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		reqDone <- err
+	}()
+
+	<-execStarted
+	cancel()
+	select {
+	case err := <-reqDone:
+		if err == nil {
+			t.Fatal("expected cancelled error from sync no-attach execStart")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sync no-attach execStart did not return promptly on request cancel")
+	}
+
+	// Background exec continues to completion and records ExitCode=7.
+	close(releaseExec)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st, body := te.do(t, http.MethodGet, "/exec/"+ex.ID+"/json", nil)
+		if st == http.StatusOK {
+			var info struct {
+				Running  bool `json:"Running"`
+				ExitCode int  `json:"ExitCode"`
+			}
+			_ = json.Unmarshal(body, &info)
+			if !info.Running {
+				if info.ExitCode != 7 {
+					t.Fatalf("exec ExitCode = %d, want 7", info.ExitCode)
+				}
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background exec did not finish after client disconnect")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestWS3PlanMountsPurityAndUnixForwardDelimiters(t *testing.T) {
+	// 1. Relative HostConfig.Mounts bind source -> 400.
+	_, err := planMountsWithOptions(HostConfig{
+		Mounts: []MountSpec{{
+			Type:   "bind",
+			Source: "relative/path",
+			Target: "/data",
+		}},
+	}, ContainerConfig{}, mountPlanOptions{})
+	if statusOf(err) != http.StatusBadRequest {
+		t.Fatalf("relative bind mount err = %v (status %d), want 400", err, statusOf(err))
+	}
+
+	// 2. CreateMountpoint: true must NOT create host dir during planMountsWithOptions
+	// (e.g. if a later mount fails validation, no directory is left behind).
+	base := t.TempDir()
+	ghostDir := filepath.Join(base, "never-created")
+	_, err = planMountsWithOptions(HostConfig{
+		Mounts: []MountSpec{
+			{
+				Type:        "bind",
+				Source:      ghostDir,
+				Target:      "/ok",
+				BindOptions: &BindOptions{CreateMountpoint: true},
+			},
+			{
+				Type:   "bind",
+				Source: "relative/invalid",
+				Target: "/bad",
+			},
+		},
+	}, ContainerConfig{}, mountPlanOptions{})
+	if statusOf(err) != http.StatusBadRequest {
+		t.Fatalf("second mount invalid err = %v, want 400", err)
+	}
+	if _, statErr := os.Stat(ghostDir); !os.IsNotExist(statErr) {
+		t.Fatalf("planMountsWithOptions created host directory %s despite validation failure", ghostDir)
+	}
+
+	// 3. Valid CreateMountpoint: true DOES create the directory during materializeMounts.
+	te := newTestEngine(t)
+	te.fake.addImage("alpine:3.20", ImageConfig{Cmd: []string{"/bin/sh"}})
+	realDir := filepath.Join(base, "created-on-materialize")
+	st, body := te.do(t, http.MethodPost, "/containers/create?name=mkmp", map[string]any{
+		"Image": "alpine:3.20",
+		"HostConfig": map[string]any{
+			"Mounts": []map[string]any{{
+				"Type":        "bind",
+				"Source":      realDir,
+				"Target":      "/data",
+				"BindOptions": map[string]any{"CreateMountpoint": true},
+			}},
+		},
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create with CreateMountpoint = %d %s", st, body)
+	}
+	if fi, statErr := os.Stat(realDir); statErr != nil || !fi.IsDir() {
+		t.Fatalf("expected %s to exist as directory after materializeMounts, err=%v", realDir, statErr)
+	}
+
+	// 4. --unix-forward rejects '=' or ',' in target or ',' in host socket path.
+	if runtime.GOOS != "windows" {
+		sockDir, err := os.MkdirTemp("/tmp", "ws3-uf-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		goodSock := filepath.Join(sockDir, "ok.sock")
+		ln1, err := net.Listen("unix", goodSock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln1.Close()
+
+		commaSock := filepath.Join(sockDir, "bad,comma.sock")
+		ln2, err := net.Listen("unix", commaSock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln2.Close()
+
+		opts := mountPlanOptions{unixForward: true}
+		for _, tc := range []struct {
+			src, dst string
+		}{
+			{goodSock, "/run/a=b.sock"},
+			{goodSock, "/run/a,b.sock"},
+			{commaSock, "/run/ok.sock"},
+		} {
+			_, _, err := resolveUnixForwardBind(tc.src, tc.dst, opts)
+			if statusOf(err) != http.StatusBadRequest {
+				t.Fatalf("resolveUnixForwardBind(%q, %q) = %v, want 400", tc.src, tc.dst, err)
+			}
+		}
 	}
 }

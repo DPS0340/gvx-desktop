@@ -247,6 +247,31 @@ func (cs *streamContainer) closeAllSubsLocked() {
 	}
 }
 
+func (cs *streamContainer) endRun() {
+	cs.mu.Lock()
+	cs.running = false
+	cs.closeAllSubsLocked()
+	cs.signalStateChangeLocked()
+	cs.mu.Unlock()
+
+	cs.fileMu.Lock()
+	if cs.file != nil {
+		_ = cs.file.Close()
+		cs.file = nil
+	}
+	cs.fileMu.Unlock()
+}
+
+// endContainerStreams closes active log/attach subscribers and the open log
+// file handle for id when a container transitions to an inactive state without
+// a runner EventExited (e.g. start failure, stop/kill during StatusRestarting,
+// or final restart backoff failure).
+func (e *Engine) endContainerStreams(id string) {
+	if cs := e.streamGet(id); cs != nil {
+		cs.endRun()
+	}
+}
+
 // streamReadAndSubscribe returns a snapshot of the container's log history
 // and, when subscribe is true, a live subscriber registered atomically under
 // the same lock so no output is lost or duplicated between history and live.
@@ -371,18 +396,7 @@ func (e *Engine) streamsEvent(ev sandbox.Event) {
 		e.str.mu.Unlock()
 
 		if cs != nil {
-			cs.mu.Lock()
-			cs.running = false
-			cs.closeAllSubsLocked()
-			cs.signalStateChangeLocked()
-			cs.mu.Unlock()
-
-			cs.fileMu.Lock()
-			if cs.file != nil {
-				_ = cs.file.Close()
-				cs.file = nil
-			}
-			cs.fileMu.Unlock()
+			cs.endRun()
 		}
 		// Wake waiters (for example wait?condition=removed after AutoRemove)
 		// now that the final exit code is recorded.

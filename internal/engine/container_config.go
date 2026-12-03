@@ -556,11 +556,12 @@ func validateMountTarget(target string) (string, error) {
 }
 
 type plannedMount struct {
-	spec        sandbox.Mount
-	unixForward string
-	point       MountPoint
-	createVol   bool
-	anonymous   bool
+	spec             sandbox.Mount
+	unixForward      string
+	point            MountPoint
+	createVol        bool
+	anonymous        bool
+	createMountpoint bool
 }
 
 const (
@@ -643,7 +644,11 @@ func resolveVolumesFrom(specs []string, lookup func(string) (Container, error), 
 			switch mp.Type {
 			case "bind":
 				pm := plannedMount{point: inheritedPoint}
-				if uf, ok := resolveUnixForwardBind(mp.Source, dst, opts); ok {
+				uf, ok, err := resolveUnixForwardBind(mp.Source, dst, opts)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
 					pm.unixForward = uf
 				} else {
 					pm.spec = sandbox.Mount{
@@ -732,20 +737,29 @@ func effectiveSSHAuthSocket(src string, opts mountPlanOptions) string {
 
 // resolveUnixForwardBind reports whether a host bind mount src -> dst should be
 // routed through rungv --unix-forward instead of a hostfs MountBind.
-func resolveUnixForwardBind(src, dst string, opts mountPlanOptions) (string, bool) {
+func resolveUnixForwardBind(src, dst string, opts mountPlanOptions) (string, bool, error) {
 	if !opts.unixForward {
-		return "", false
+		return "", false, nil
 	}
+	hostSock := ""
 	if ds := effectiveDockerSocket(src, opts); ds != "" {
-		return dst + "=" + ds, true
+		hostSock = ds
+	} else if ss := effectiveSSHAuthSocket(src, opts); ss != "" {
+		hostSock = ss
+	} else if isUnixSocket(src) {
+		hostSock = src
 	}
-	if ss := effectiveSSHAuthSocket(src, opts); ss != "" {
-		return dst + "=" + ss, true
+	if hostSock == "" {
+		return "", false, nil
 	}
-	if isUnixSocket(src) {
-		return dst + "=" + src, true
+	if strings.ContainsAny(dst, "=,") || strings.Contains(hostSock, ",") {
+		return "", false, errInvalid("invalid unix socket mount %q -> %q: path must not contain '=' or ','", src, dst)
 	}
-	return "", false
+	uf := dst + "=" + hostSock
+	if err := sandbox.ValidateUnixForward(uf); err != nil {
+		return "", false, errInvalid("%v", err)
+	}
+	return uf, true, nil
 }
 
 // planMountsWithOptions parses and validates Binds, Mounts, Tmpfs and
@@ -799,7 +813,11 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 					Propagation: "rprivate",
 				},
 			}
-			if uf, ok := resolveUnixForwardBind(src, dst, opts); ok {
+			uf, ok, err := resolveUnixForwardBind(src, dst, opts)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
 				pm.unixForward = uf
 			} else {
 				pm.spec = sandbox.Mount{
@@ -857,6 +875,9 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 			if m.Source == "" {
 				return nil, errInvalid("invalid mount config for type \"bind\": field Source must not be empty")
 			}
+			if !isAbsoluteHostPath(m.Source) {
+				return nil, errInvalid("invalid mount config for type \"bind\": invalid mount path: '%s' mount path must be absolute", m.Source)
+			}
 			statPath := m.Source
 			isSpecialSocket := false
 			if ds := effectiveDockerSocket(m.Source, opts); ds != "" {
@@ -866,12 +887,11 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 				statPath = ss
 				isSpecialSocket = true
 			}
+			createMountpoint := false
 			if _, err := os.Stat(statPath); err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					if !isSpecialSocket && m.BindOptions != nil && m.BindOptions.CreateMountpoint {
-						if mkErr := os.MkdirAll(m.Source, 0o755); mkErr != nil {
-							return nil, errInvalid("invalid mount config for type \"bind\": create mountpoint %s: %v", m.Source, mkErr)
-						}
+						createMountpoint = true
 					} else {
 						return nil, errInvalid("invalid mount config for type \"bind\": bind source path does not exist: %s", m.Source)
 					}
@@ -887,8 +907,13 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 					RW:          !m.ReadOnly,
 					Propagation: "rprivate",
 				},
+				createMountpoint: createMountpoint,
 			}
-			if uf, ok := resolveUnixForwardBind(m.Source, dst, opts); ok {
+			uf, ok, err := resolveUnixForwardBind(m.Source, dst, opts)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
 				pm.unixForward = uf
 			} else {
 				pm.spec = sandbox.Mount{
@@ -1046,6 +1071,14 @@ func (e *Engine) materializeMounts(ctx context.Context, planned []plannedMount) 
 	var anonVols []string
 
 	for _, pm := range planned {
+		if pm.createMountpoint {
+			if err := os.MkdirAll(pm.point.Source, 0o755); err != nil {
+				for _, v := range anonVols {
+					_ = e.removeVolume(ctx, v, true)
+				}
+				return nil, nil, nil, nil, errInvalid("invalid mount config for type \"bind\": create mountpoint %s: %v", pm.point.Source, err)
+			}
+		}
 		if pm.createVol {
 			if err := e.ensureVolume(ctx, pm.spec.Source, nil, pm.anonymous); err != nil {
 				for _, v := range anonVols {

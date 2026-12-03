@@ -354,6 +354,9 @@ func ValidateUnixForward(spec string) error {
 	if strings.ContainsRune(guestPath, 0) {
 		return fmt.Errorf("Unix forward guest path %q must not contain NUL bytes.", guestPath)
 	}
+	if strings.ContainsRune(guestPath, ',') {
+		return fmt.Errorf("Unix forward guest path %q must not contain ','.", guestPath)
+	}
 	for seg := range strings.SplitSeq(guestPath, "/") {
 		if seg == ".." {
 			return fmt.Errorf("Unix forward guest path %q must not contain '..'.", guestPath)

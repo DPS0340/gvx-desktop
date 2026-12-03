@@ -161,6 +161,7 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 		defer timer.Stop()
 		untilCh = timer.C
 	}
+	stopAfterDrain := false
 	for {
 		batch, eof := sub.drain()
 		if len(batch) > 0 {
@@ -180,6 +181,9 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		if stopAfterDrain {
+			return
+		}
 		if eof {
 			if !e.isOpen() {
 				return
@@ -194,20 +198,30 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 			if sub == nil {
 				return
 			}
+		waitRestart:
 			for {
 				ch := e.changes()
 				cur, err = e.streamLookup(c.ID)
-				if err != nil || cur.State.Status == StatusExited || cur.State.Status == StatusDead {
-					return
+				if err != nil {
+					stopAfterDrain = true
+					break waitRestart
 				}
 				if cur.State.Status == StatusRunning {
-					break
+					break waitRestart
+				}
+				if cur.State.Status != StatusRestarting {
+					// Container exited/stopped before or after a fast restart;
+					// return to the outer loop to drain any buffered entries first.
+					stopAfterDrain = true
+					break waitRestart
 				}
 				select {
 				case <-r.Context().Done():
 					return
 				case <-untilCh:
 					return
+				case <-sub.notify:
+					break waitRestart
 				case <-ch:
 				}
 			}
@@ -353,7 +367,39 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 	// leaks the connection, streamSub, or goroutines.
 	if wantStdin && c.Config.OpenStdin {
 		wg.Go(func() {
-			e.attachCopyStdin(c, cs, conn, rw.Reader, detachSeq, done, stop)
+			var stdinW io.Writer
+			ensureStdin := func() io.Writer {
+				if stdinW != nil {
+					return stdinW
+				}
+				stdinW = e.attachWaitForStdin(c.ID, cs, done)
+				return stdinW
+			}
+			runHijackStdin(hijackStdinConfig{
+				conn:      conn,
+				br:        rw.Reader,
+				detachSeq: detachSeq,
+				done:      done,
+				writeSink: func(p []byte) error {
+					w := ensureStdin()
+					if w == nil {
+						return io.ErrClosedPipe
+					}
+					_, err := w.Write(p)
+					return err
+				},
+				onEOF: func() {
+					if c.Config.StdinOnce {
+						// If EOF arrived before the container started, wait for the
+						// run so CloseStdin reaches the guest.
+						if ensureStdin() != nil {
+							_ = e.ctrCloseStdin(c.ID)
+						}
+					}
+				},
+				onDetach:    stop,
+				onPeerClose: stop,
+			})
 		})
 	} else {
 		wg.Go(func() {
@@ -366,56 +412,64 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 }
 
-func (e *Engine) attachCopyStdin(c Container, cs *streamContainer, conn net.Conn, br *bufio.Reader, detachSeq []byte, done <-chan struct{}, stop func()) {
+// hijackStdinConfig configures the two-phase hijacked stdin state machine
+// shared by container attach and exec start:
+//   - Phase 1: read client bytes, scan for detachSeq, and forward to writeSink.
+//   - Phase 2: once EOF arrives or writeSink fails (e.g. guest closed stdin),
+//     watch for remote peer full-close via netx.WaitPeerClose so silent streams
+//     never leak when the client disconnects.
+type hijackStdinConfig struct {
+	conn        net.Conn
+	br          *bufio.Reader
+	detachSeq   []byte
+	done        <-chan struct{}
+	writeSink   func([]byte) error
+	onEOF       func()
+	onDetach    func()
+	onPeerClose func()
+}
+
+func runHijackStdin(cfg hijackStdinConfig) {
 	var (
-		stdinW  io.Writer
 		matched int
 		buf     = make([]byte, 32*1024)
 	)
-	ensureStdin := func() io.Writer {
-		if stdinW != nil {
-			return stdinW
-		}
-		stdinW = e.attachWaitForStdin(c.ID, cs, done)
-		return stdinW
-	}
 	writeData := func(p []byte) bool {
 		if len(p) == 0 {
 			return true
 		}
-		w := ensureStdin()
-		if w == nil {
-			return false
+		return cfg.writeSink(p) == nil
+	}
+	watchPeerClose := func() {
+		if netx.WaitPeerClose(cfg.conn, cfg.done) && cfg.onPeerClose != nil {
+			cfg.onPeerClose()
 		}
-		if _, err := w.Write(p); err != nil {
-			return false
-		}
-		return true
 	}
 
 	for {
-		n, err := br.Read(buf)
+		n, err := cfg.br.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			if len(detachSeq) > 0 {
+			if len(cfg.detachSeq) > 0 {
 				var out []byte
 				for _, b := range chunk {
-					if b == detachSeq[matched] {
+					if b == cfg.detachSeq[matched] {
 						matched++
-						if matched == len(detachSeq) {
-							// Detach cleanly without stopping or closing stdin.
+						if matched == len(cfg.detachSeq) {
 							if len(out) > 0 {
 								_ = writeData(out)
 							}
-							stop()
+							if cfg.onDetach != nil {
+								cfg.onDetach()
+							}
 							return
 						}
 						continue
 					}
 					if matched > 0 {
-						out = append(out, detachSeq[:matched]...)
+						out = append(out, cfg.detachSeq[:matched]...)
 						matched = 0
-						if b == detachSeq[0] {
+						if b == cfg.detachSeq[0] {
 							matched = 1
 							continue
 						}
@@ -423,32 +477,32 @@ func (e *Engine) attachCopyStdin(c Container, cs *streamContainer, conn net.Conn
 					out = append(out, b)
 				}
 				if !writeData(out) {
+					watchPeerClose()
 					return
 				}
 			} else if !writeData(chunk) {
+				watchPeerClose()
 				return
 			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if matched > 0 {
-					_ = writeData(detachSeq[:matched])
+					_ = writeData(cfg.detachSeq[:matched])
 				}
-				if c.Config.StdinOnce {
-					// If EOF arrived before the container started, wait for the run
-					// so CloseStdin reaches the guest.
-					if w := ensureStdin(); w != nil {
-						_ = e.ctrCloseStdin(c.ID)
-					}
+				if cfg.onEOF != nil {
+					cfg.onEOF()
 				}
-				// Client closed its write side; keep output flowing if it only
-				// half-closed, or stop promptly once the peer closes its read end.
-				if netx.WaitPeerClose(conn, done) {
-					stop()
-				}
+				watchPeerClose()
 				return
 			}
-			stop()
+			select {
+			case <-cfg.done:
+			default:
+				if cfg.onPeerClose != nil {
+					cfg.onPeerClose()
+				}
+			}
 			return
 		}
 	}

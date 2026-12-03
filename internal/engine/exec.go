@@ -471,8 +471,16 @@ func (e *Engine) execStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !cfg.AttachStdin && !cfg.AttachStdout && !cfg.AttachStderr && !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "tcp") {
-		e.runDetachedExec(rec, c, proc)
-		w.WriteHeader(http.StatusOK)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.runDetachedExec(rec, c, proc)
+		}()
+		select {
+		case <-done:
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
 		return
 	}
 
@@ -610,15 +618,33 @@ func (e *Engine) serveAttachedExec(
 
 	go func() {
 		defer close(inDone)
+		detachClient := func() {
+			// Detach the client only; leave the guest exec running and its
+			// output drained until exit so Running/ExitCode remain accurate.
+			detached.Store(true)
+			stopClient()
+		}
 		if interactive && proc.Stdin() != nil {
-			e.execCopyStdin(proc, conn, rw.Reader, detachSeq, clientDone, &detached, stopClient)
+			stdinW := proc.Stdin()
+			runHijackStdin(hijackStdinConfig{
+				conn:      conn,
+				br:        rw.Reader,
+				detachSeq: detachSeq,
+				done:      clientDone,
+				writeSink: func(p []byte) error {
+					_, err := stdinW.Write(p)
+					return err
+				},
+				onEOF: func() {
+					_ = stdinW.Close()
+				},
+				onDetach:    detachClient,
+				onPeerClose: detachClient,
+			})
 			return
 		}
 		if netx.WaitPeerClose(conn, clientDone) {
-			// Treat peer disconnect like detach: leave the rungv exec client
-			// running and draining until the guest command exits.
-			detached.Store(true)
-			stopClient()
+			detachClient()
 		}
 	}()
 
@@ -630,82 +656,6 @@ func (e *Engine) serveAttachedExec(
 	case <-clientDone:
 		<-inDone
 		netx.GracefulCloseConn(conn, rw.Reader)
-	}
-}
-
-func (e *Engine) execCopyStdin(
-	proc sandbox.ExecProcess,
-	conn net.Conn,
-	br *bufio.Reader,
-	detachSeq []byte,
-	clientDone <-chan struct{},
-	detached *atomic.Bool,
-	stopClient func(),
-) {
-	stdinW := proc.Stdin()
-	buf := make([]byte, 32*1024)
-	matched := 0
-	for {
-		n, err := br.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if len(detachSeq) > 0 {
-				var out []byte
-				for _, b := range chunk {
-					if b == detachSeq[matched] {
-						matched++
-						if matched == len(detachSeq) {
-							if len(out) > 0 {
-								_, _ = stdinW.Write(out)
-							}
-							// Detach the client only; keep the guest exec
-							// running and its output drained.
-							detached.Store(true)
-							stopClient()
-							return
-						}
-						continue
-					}
-					if matched > 0 {
-						out = append(out, detachSeq[:matched]...)
-						matched = 0
-						if b == detachSeq[0] {
-							matched = 1
-							continue
-						}
-					}
-					out = append(out, b)
-				}
-				if len(out) > 0 {
-					if _, werr := stdinW.Write(out); werr != nil {
-						return
-					}
-				}
-			} else if _, werr := stdinW.Write(chunk); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if matched > 0 {
-					_, _ = stdinW.Write(detachSeq[:matched])
-				}
-				_ = stdinW.Close()
-				// Client half-closed stdin; keep output flowing unless the
-				// peer also closed its read side, in which case detach cleanly
-				// without interrupting the guest command.
-				if netx.WaitPeerClose(conn, clientDone) {
-					detached.Store(true)
-					stopClient()
-				}
-				return
-			}
-			// Peer disconnected abruptly: treat like detach so the guest
-			// command keeps running and Running/ExitCode remain accurate.
-			detached.Store(true)
-			stopClient()
-			return
-		}
 	}
 }
 

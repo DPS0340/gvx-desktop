@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-03
+
+### Fixed
+
+- **Keychain & `ggui` patch update**: upgraded `github.com/ironpark/keychain` to `v0.1.1` and `github.com/ironpark/ggui` to `v0.13.1`, fixing Linux Secret Service compatibility when `ReadAlias("default")` differs from `/org/freedesktop/secrets/collection/login` (reading legacy `go-keyring` secrets, migrating on `Set`, and purging both collections on `Delete`), restoring the `/run/user/<uid>/bus` D-Bus socket fallback when `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` are unset, and updating existing macOS Keychain items to `""` in place via `SecKeychainItemModifyAttributesAndData` without `Delete`+`Add`.
+
 ## [0.12.2] - 2026-12-03
 
 ### Added
@@ -286,7 +292,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial release of GVX Desktop for Apple silicon macOS with Homebrew cask distribution.
 - Sandbox management, image registry search (Docker Hub & Quay), `ext4lite`/`hostfs` volumes, checkpoint snapshots, `rungv` installer/updater, and English & Korean UI.
 
-[Unreleased]: https://github.com/ironpark/gvx-desktop/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/ironpark/gvx-desktop/compare/v0.12.3...HEAD
+[0.12.3]: https://github.com/ironpark/gvx-desktop/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/ironpark/gvx-desktop/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/ironpark/gvx-desktop/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/ironpark/gvx-desktop/compare/v0.11.4...v0.12.0

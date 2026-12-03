@@ -3,6 +3,7 @@ package dockerapi
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -112,43 +113,43 @@ func TestExecRespectsCancelWithoutDeadline(t *testing.T) {
 }
 
 func TestInspectImagePlatformAppliesDefaultTimeout(t *testing.T) {
-	orig := defaultRequestTimeout
-	defaultRequestTimeout = 120 * time.Millisecond
-	t.Cleanup(func() { defaultRequestTimeout = orig })
-
-	release := make(chan struct{})
-	defer close(release)
+	var hit atomic.Bool
 	c := engine(t, func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
+		hit.Store(true)
+		// Flush 200 headers immediately, then stall the body so we also prove
+		// cancelOnCloseReadCloser keeps the deadline active until body Close.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
 		}
+		<-r.Context().Done()
 	})
+	c.timeout = 120 * time.Millisecond
 
-	start := time.Now()
-	_, err := c.InspectImagePlatform(context.Background(), "alpine:3.20", "linux/amd64")
-	if err == nil {
-		t.Fatal("expected timeout error from stalled InspectImagePlatform")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watchdog := time.AfterFunc(2*time.Second, cancel)
+	defer watchdog.Stop()
+
+	_, err := c.InspectImagePlatform(ctx, "alpine:3.20", "linux/amd64")
+	if !hit.Load() {
+		t.Fatal("InspectImagePlatform never reached server handler")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("InspectImagePlatform did not honor defaultRequestTimeout (took %v)", elapsed)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("InspectImagePlatform err = %v, want context.DeadlineExceeded", err)
 	}
 }
 
 func TestExecHandshakeDefaultTimeoutAndPostUpgradeClear(t *testing.T) {
-	orig := defaultRequestTimeout
-	defaultRequestTimeout = 120 * time.Millisecond
-	t.Cleanup(func() { defaultRequestTimeout = orig })
-
-	// 1. Stalled /exec/{id}/start with context.Background() times out via defaultRequestTimeout.
+	// 1. Stalled /exec/{id}/start with no caller deadline times out via c.timeout.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
 
-	releaseStall := make(chan struct{})
-	defer close(releaseStall)
+	var startHit atomic.Bool
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/exec") {
@@ -157,10 +158,8 @@ func TestExecHandshakeDefaultTimeoutAndPostUpgradeClear(t *testing.T) {
 				_, _ = w.Write([]byte(`{"Id":"exec-hs-timeout"}` + "\n"))
 				return
 			}
-			select {
-			case <-releaseStall:
-			case <-r.Context().Done():
-			}
+			startHit.Store(true)
+			<-r.Context().Done()
 		}),
 	}
 	go func() { _ = srv.Serve(ln) }()
@@ -171,17 +170,23 @@ func TestExecHandshakeDefaultTimeoutAndPostUpgradeClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	c.timeout = 150 * time.Millisecond
 
-	start := time.Now()
-	_, err = c.Exec(context.Background(), "ctr", []string{"sh"}, nil, 24, 80)
-	if err == nil {
-		t.Fatal("expected timeout error from stalled Exec handshake")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watchdog := time.AfterFunc(2*time.Second, cancel)
+	defer watchdog.Stop()
+
+	_, err = c.Exec(ctx, "ctr", []string{"sh"}, nil, 24, 80)
+	if !startHit.Load() {
+		t.Fatal("Exec never reached /exec/{id}/start")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("Exec handshake did not honor defaultRequestTimeout (took %v)", elapsed)
+	var netErr net.Error
+	if !errors.Is(err, context.DeadlineExceeded) && !(errors.As(err, &netErr) && netErr.Timeout()) {
+		t.Fatalf("Exec handshake err = %v, want timeout error", err)
 	}
 
-	// 2. Successful upgrade clears the handshake deadline so streams live beyond defaultRequestTimeout.
+	// 2. Successful upgrade clears the handshake deadline so streams live beyond c.timeout.
 	ln2, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -203,8 +208,8 @@ func TestExecHandshakeDefaultTimeoutAndPostUpgradeClear(t *testing.T) {
 			defer conn.Close()
 			_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 			_ = rw.Flush()
-			// Wait past defaultRequestTimeout before sending payload.
-			time.Sleep(200 * time.Millisecond)
+			// Wait well past c.timeout before sending payload.
+			time.Sleep(400 * time.Millisecond)
 			_, _ = conn.Write([]byte("still-alive"))
 		}),
 	}
@@ -216,6 +221,7 @@ func TestExecHandshakeDefaultTimeoutAndPostUpgradeClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c2.Close()
+	c2.timeout = 250 * time.Millisecond
 
 	ex, err := c2.Exec(context.Background(), "ctr", []string{"sh"}, nil, 24, 80)
 	if err != nil {
@@ -226,7 +232,7 @@ func TestExecHandshakeDefaultTimeoutAndPostUpgradeClear(t *testing.T) {
 	buf := make([]byte, 32)
 	n, err := ex.Read(buf)
 	if err != nil {
-		t.Fatalf("post-upgrade Read failed after defaultRequestTimeout: %v", err)
+		t.Fatalf("post-upgrade Read failed after c.timeout: %v", err)
 	}
 	if string(buf[:n]) != "still-alive" {
 		t.Fatalf("post-upgrade Read = %q, want still-alive", buf[:n])

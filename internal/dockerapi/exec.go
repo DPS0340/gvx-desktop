@@ -36,11 +36,16 @@ type Exec struct {
 // Exec starts cmd in the container id on a terminal cols by rows, with env
 // added to the container's environment.
 func (c *Client) Exec(ctx context.Context, id string, cmd, env []string, cols, rows uint16) (*Exec, error) {
+	// Share one startup/handshake timeout budget across exec creation and
+	// connection upgrade, then clear it once the interactive stream is live.
+	hsCtx, cancelHS := c.withDefaultTimeout(ctx)
+	defer cancelHS()
+
 	size := [2]uint16{rows, cols}
 	var created struct {
 		ID string `json:"Id"`
 	}
-	err := c.postJSON(ctx, "/containers/"+url.PathEscape(id)+"/exec", map[string]any{
+	err := c.postJSON(hsCtx, "/containers/"+url.PathEscape(id)+"/exec", map[string]any{
 		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true,
 		"Tty": true, "Cmd": cmd, "Env": env, "ConsoleSize": size,
 	}, &created)
@@ -53,11 +58,6 @@ func (c *Client) Exec(ctx context.Context, id string, cmd, env []string, cols, r
 
 	// The start is answered by taking the connection over: what follows the
 	// answer is the terminal's stream, both ways, raw as a terminal's is.
-	// Apply the default timeout to the handshake phase only, then clear it
-	// once the interactive stream is upgraded.
-	hsCtx, cancelHS := withDefaultTimeout(ctx)
-	defer cancelHS()
-
 	conn, err := c.dial(hsCtx)
 	if err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func (c *Client) ExecDetached(ctx context.Context, id string, cmd []string) erro
 
 // postJSON posts in as JSON and decodes the answer into out.
 func (c *Client) postJSON(ctx context.Context, path string, in, out any) error {
-	reqCtx, cancel := withDefaultTimeout(ctx)
+	reqCtx, cancel := c.withDefaultTimeout(ctx)
 	defer cancel()
 	body, err := json.Marshal(in)
 	if err != nil {

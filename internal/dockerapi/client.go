@@ -26,8 +26,9 @@ import (
 
 // Client talks to one engine.
 type Client struct {
-	http *http.Client
-	base string
+	http    *http.Client
+	base    string
+	timeout time.Duration
 	// dial connects to the engine, for a request that takes the
 	// connection over, as an exec's does.
 	dial func(ctx context.Context) (net.Conn, error)
@@ -51,7 +52,7 @@ func New(host string) (*Client, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
-	return &Client{http: &http.Client{Transport: tr}, base: base, dial: dial}, nil
+	return &Client{http: &http.Client{Transport: tr}, base: base, timeout: defaultRequestTimeout, dial: dial}, nil
 }
 
 func parseHost(host string) (network, addr, base string, err error) {
@@ -104,16 +105,20 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-var defaultRequestTimeout = 15 * time.Second
+const defaultRequestTimeout = 15 * time.Second
 
-// withDefaultTimeout applies defaultRequestTimeout only when the caller did
+// withDefaultTimeout applies c's fallback deadline only when the caller did
 // not already set a deadline on ctx, so explicit longer timeouts (such as
 // Restart, PruneImages, or Logs) are honored.
-func withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+func (c *Client) withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	if _, ok := ctx.Deadline(); ok {
 		return ctx, func() {}
 	}
-	return context.WithTimeout(ctx, defaultRequestTimeout)
+	d := c.timeout
+	if d <= 0 {
+		d = defaultRequestTimeout
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 type cancelOnCloseReadCloser struct {
@@ -152,7 +157,7 @@ func (c *Client) send(ctx context.Context, method, path string) (io.ReadCloser, 
 }
 
 func (c *Client) sendWithHeader(ctx context.Context, method, path string) (io.ReadCloser, http.Header, error) {
-	reqCtx, cancel := withDefaultTimeout(ctx)
+	reqCtx, cancel := c.withDefaultTimeout(ctx)
 	req, err := http.NewRequestWithContext(reqCtx, method, c.base+path, nil)
 	if err != nil {
 		cancel()

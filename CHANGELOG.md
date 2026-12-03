@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-03
+
+### Added
+
+- **Direct `ext4lite` RW upper writes for stopped `PUT /archive`**: integrated `z.gfire.dev/gvx` VFS + `ext4lite` to extract tar archives directly into stopped containers' upper layer (replacing the deferred archive staging queue) so `HEAD`/`GET`/`changes`/`export`/`commit` immediately observe uploaded files, with `SyncAllFilesystems`, lower-layer copy-up (preserving permissions including `0000`, UID/GID, and mtimes), whiteout/opaque handling, parent-symlink rejection, mount-destination `409 Conflict` checks, and per-container rootfs lock serialization.
+
+### Changed
+
+- **UI framework & pure-Go keychain migration**: upgraded `ggui` to `v0.13.0` (with updated Lucide and Tabler icon submodules) and migrated extension secret storage directly to `github.com/ironpark/keychain v0.1.0` (`keychain.Store`, `keychain.Scope`, and `ggui.CurrentKeychain()` in tests/Probes), removing `internal/keychain` and dropping `zalando/go-keyring`, `godbus/dbus/v5`, and `danieljoos/wincred`.
+- **Unified socket, peer-close, half-close & hijack tracking (`internal/netx`)**: consolidated macOS (`ForkLock` + `F_DUPFD_CLOEXEC` + `EVFILT_USER`) and Linux (`EPOLL_CLOEXEC` + `eventfd`) peer-close detection, graceful half-close piping, `HijackTracker` (with `http.Flusher` preservation and `SHUT_RDWR` wakeup on `CloseAll`), and POSIX atomic `os.Link` Unix socket binding into a single `internal/netx` package.
+
+### Fixed
+
+- **Docker Engine API, streaming & mount protocol defects**: unified inactive container stream teardown (`endContainerStreams`) with `runGen` generation fencing and continuous restart log cursors (`streamResubscribe`), consolidated hijacked stdin into a two-phase state machine preserving TTY `detachKeys` after broken-pipe and context-aware sync `execStart`, purified `planMountsWithOptions` (deferring `CreateMountpoint` directory creation to `materializeMounts` while preserving `SymlinksContained` and host-absolute checks), and hardened `--unix-forward` delimiter validation.
+- **Extension Docker scope & Windows NAT policy**: unified Windows scoped Docker endpoints on `tcp://`, added host-gateway-only NAT firewall policies (`10.0.2.2/32` + `127.0.0.1/32` allowlist with default-deny egress and child deny-all ingress / published port rejection without `network` permission), dynamically re-injected scoped Docker ports/sockets across sandbox `create`/`start`/`restore` with `PermDocker` revocation checks, supported slashed network names (`/networks/{id...}`) with `POST`-only `/connect`/`/disconnect` routing, and re-verified container network ownership (including custom `"nat"`/`"default"` names) on `start`/`restart`/`unpause`.
+- **`dockerapi.Client` structural timeouts**: enforced default request timeouts centrally in `sendWithHeader` via `cancelOnCloseReadCloser` and shared a single handshake timeout budget across `Exec` creation and upgrade before clearing the deadline on live streams.
+
 ## [0.12.1] - 2026-12-03
 
 ### Changed
@@ -269,7 +286,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial release of GVX Desktop for Apple silicon macOS with Homebrew cask distribution.
 - Sandbox management, image registry search (Docker Hub & Quay), `ext4lite`/`hostfs` volumes, checkpoint snapshots, `rungv` installer/updater, and English & Korean UI.
 
-[Unreleased]: https://github.com/ironpark/gvx-desktop/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/ironpark/gvx-desktop/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/ironpark/gvx-desktop/compare/v0.12.1...v0.12.2
+[0.12.1]: https://github.com/ironpark/gvx-desktop/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/ironpark/gvx-desktop/compare/v0.11.4...v0.12.0
 [0.11.4]: https://github.com/ironpark/gvx-desktop/compare/v0.11.3...v0.11.4
 [0.11.3]: https://github.com/ironpark/gvx-desktop/compare/v0.11.2...v0.11.3

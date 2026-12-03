@@ -82,6 +82,8 @@ type streamContainer struct {
 	bytes   int64
 	subs    map[*streamSub]struct{}
 	running bool
+	closed  bool
+	runGen  uint64
 	stateCh chan struct{}
 }
 
@@ -247,8 +249,12 @@ func (cs *streamContainer) closeAllSubsLocked() {
 	}
 }
 
-func (cs *streamContainer) endRun() {
+func (cs *streamContainer) endRun(gen uint64) {
 	cs.mu.Lock()
+	if gen != 0 && cs.runGen > gen {
+		cs.mu.Unlock()
+		return
+	}
 	cs.running = false
 	cs.closeAllSubsLocked()
 	cs.signalStateChangeLocked()
@@ -262,13 +268,27 @@ func (cs *streamContainer) endRun() {
 	cs.fileMu.Unlock()
 }
 
+// markStreamRunGen records the latest container run generation so a delayed
+// endContainerStreams from an older generation cannot close subscribers of a
+// newer run.
+func (e *Engine) markStreamRunGen(id string, gen uint64) {
+	if cs := e.streamGet(id); cs != nil {
+		cs.mu.Lock()
+		if gen > cs.runGen {
+			cs.runGen = gen
+		}
+		cs.mu.Unlock()
+	}
+}
+
 // endContainerStreams closes active log/attach subscribers and the open log
 // file handle for id when a container transitions to an inactive state without
 // a runner EventExited (e.g. start failure, stop/kill during StatusRestarting,
-// or final restart backoff failure).
-func (e *Engine) endContainerStreams(id string) {
+// or final restart backoff failure). When gen != 0, a newer run generation
+// recorded by markStreamRunGen is left untouched.
+func (e *Engine) endContainerStreams(id string, gen uint64) {
 	if cs := e.streamGet(id); cs != nil {
-		cs.endRun()
+		cs.endRun(gen)
 	}
 }
 
@@ -289,7 +309,7 @@ func (e *Engine) streamReadAndSubscribe(id string, subscribe bool) (hist []logsE
 	if len(cs.entries) > 0 {
 		hist = append([]logsEntry(nil), cs.entries...)
 	}
-	if subscribe {
+	if subscribe && !cs.closed {
 		sub = &streamSub{
 			cs:     cs,
 			cursor: cs.nextSeq,
@@ -303,6 +323,39 @@ func (e *Engine) streamReadAndSubscribe(id string, subscribe bool) (hist []logsE
 		return hist, nil, noop
 	}
 	return hist, sub, func() {
+		cs.mu.Lock()
+		delete(cs.subs, sub)
+		cs.mu.Unlock()
+	}
+}
+
+// streamResubscribe registers a new live subscriber continuing seamlessly from
+// fromSeq on prevCS so entries appended between an earlier drain/EOF and
+// re-subscription (such as during a fast container restart) are never dropped.
+func (e *Engine) streamResubscribe(id string, fromSeq uint64, prevCS *streamContainer) (*streamSub, func()) {
+	noop := func() {}
+	cs := e.streamGetOrCreate(id)
+	if cs == nil {
+		return nil, noop
+	}
+	cs.mu.Lock()
+	if cs.closed {
+		cs.mu.Unlock()
+		return nil, noop
+	}
+	cursor := cs.baseSeq
+	if cs == prevCS && fromSeq > cursor {
+		cursor = fromSeq
+	}
+	sub := &streamSub{
+		cs:     cs,
+		cursor: cursor,
+		notify: make(chan struct{}, 1),
+	}
+	cs.subs[sub] = struct{}{}
+	cs.mu.Unlock()
+
+	return sub, func() {
 		cs.mu.Lock()
 		delete(cs.subs, sub)
 		cs.mu.Unlock()
@@ -396,7 +449,7 @@ func (e *Engine) streamsEvent(ev sandbox.Event) {
 		e.str.mu.Unlock()
 
 		if cs != nil {
-			cs.endRun()
+			cs.endRun(0)
 		}
 		// Wake waiters (for example wait?condition=removed after AutoRemove)
 		// now that the final exit code is recorded.
@@ -413,6 +466,7 @@ func (e *Engine) dropLogs(id string) {
 
 	if cs != nil {
 		cs.mu.Lock()
+		cs.closed = true
 		cs.closeAllSubsLocked()
 		cs.signalStateChangeLocked()
 		cs.mu.Unlock()
@@ -451,6 +505,7 @@ func (e *Engine) closeStreams() {
 
 	for _, cs := range streams {
 		cs.mu.Lock()
+		cs.closed = true
 		cs.closeAllSubsLocked()
 		cs.signalStateChangeLocked()
 		cs.mu.Unlock()

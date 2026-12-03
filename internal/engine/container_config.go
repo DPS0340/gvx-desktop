@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -577,13 +578,16 @@ type mountPlanOptions struct {
 	volumesFrom  []plannedMount
 }
 
-// bindSymlinkMode returns sandbox.SymlinksContained for existing host
-// directory bind mounts when opts.bindSymlinks is enabled. Regular files,
-// missing paths (which -v creates automatically), and paths containing commas
-// stay on the default mode so rungvx never rejects them.
-func bindSymlinkMode(src, dst string, opts mountPlanOptions) string {
+// bindSymlinkMode returns sandbox.SymlinksContained for existing (or planned
+// CreateMountpoint) host directory bind mounts when opts.bindSymlinks is
+// enabled. Regular files, missing paths without CreateMountpoint, and paths
+// containing commas stay on the default mode so rungvx never rejects them.
+func bindSymlinkMode(src, dst string, opts mountPlanOptions, willBeDir bool) string {
 	if !opts.bindSymlinks || strings.Contains(src, ",") || strings.Contains(dst, ",") {
 		return ""
+	}
+	if willBeDir {
+		return sandbox.SymlinksContained
 	}
 	fi, err := os.Stat(src)
 	if err != nil || !fi.IsDir() {
@@ -656,7 +660,7 @@ func resolveVolumesFrom(specs []string, lookup func(string) (Container, error), 
 						Source:   mp.Source,
 						Target:   dst,
 						ReadOnly: ro,
-						Symlinks: bindSymlinkMode(mp.Source, dst, opts),
+						Symlinks: bindSymlinkMode(mp.Source, dst, opts, false),
 					}
 				}
 				out = append(out, pm)
@@ -752,8 +756,9 @@ func resolveUnixForwardBind(src, dst string, opts mountPlanOptions) (string, boo
 	if hostSock == "" {
 		return "", false, nil
 	}
-	if strings.ContainsAny(dst, "=,") || strings.Contains(hostSock, ",") {
-		return "", false, errInvalid("invalid unix socket mount %q -> %q: path must not contain '=' or ','", src, dst)
+	if strings.ContainsAny(dst, "=,") || strings.Contains(hostSock, ",") ||
+		strings.TrimSpace(dst) != dst || strings.TrimSpace(hostSock) != hostSock {
+		return "", false, errInvalid("invalid unix socket mount %q -> %q: path must not contain '=', ',' or surrounding whitespace", src, dst)
 	}
 	uf := dst + "=" + hostSock
 	if err := sandbox.ValidateUnixForward(uf); err != nil {
@@ -767,6 +772,7 @@ func resolveUnixForwardBind(src, dst string, opts mountPlanOptions) (string, boo
 func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOptions) ([]plannedMount, error) {
 	var planned []plannedMount
 	targets := map[string]bool{}
+	plannedDirs := map[string]bool{}
 
 	addTarget := func(dst string) error {
 		if targets[dst] {
@@ -825,7 +831,7 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 					Source:   src,
 					Target:   dst,
 					ReadOnly: ro,
-					Symlinks: bindSymlinkMode(src, dst, opts),
+					Symlinks: bindSymlinkMode(src, dst, opts, false),
 				}
 			}
 			planned = append(planned, pm)
@@ -875,9 +881,6 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 			if m.Source == "" {
 				return nil, errInvalid("invalid mount config for type \"bind\": field Source must not be empty")
 			}
-			if !isAbsoluteHostPath(m.Source) {
-				return nil, errInvalid("invalid mount config for type \"bind\": invalid mount path: '%s' mount path must be absolute", m.Source)
-			}
 			statPath := m.Source
 			isSpecialSocket := false
 			if ds := effectiveDockerSocket(m.Source, opts); ds != "" {
@@ -887,16 +890,25 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 				statPath = ss
 				isSpecialSocket = true
 			}
+			if !isSpecialSocket && !filepath.IsAbs(m.Source) {
+				return nil, errInvalid("invalid mount config for type \"bind\": invalid mount path: '%s' mount path must be absolute", m.Source)
+			}
+			cleanSrc := filepath.Clean(m.Source)
 			createMountpoint := false
-			if _, err := os.Stat(statPath); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					if !isSpecialSocket && m.BindOptions != nil && m.BindOptions.CreateMountpoint {
-						createMountpoint = true
+			willBeDir := plannedDirs[cleanSrc]
+			if !willBeDir {
+				if _, err := os.Stat(statPath); err != nil {
+					if errors.Is(err, os.ErrNotExist) {
+						if !isSpecialSocket && m.BindOptions != nil && m.BindOptions.CreateMountpoint {
+							createMountpoint = true
+							willBeDir = true
+							plannedDirs[cleanSrc] = true
+						} else {
+							return nil, errInvalid("invalid mount config for type \"bind\": bind source path does not exist: %s", m.Source)
+						}
 					} else {
-						return nil, errInvalid("invalid mount config for type \"bind\": bind source path does not exist: %s", m.Source)
+						return nil, errInvalid("invalid mount config for type \"bind\": %v", err)
 					}
-				} else {
-					return nil, errInvalid("invalid mount config for type \"bind\": %v", err)
 				}
 			}
 			pm := plannedMount{
@@ -921,7 +933,7 @@ func planMountsWithOptions(hc HostConfig, cfg ContainerConfig, opts mountPlanOpt
 					Source:   m.Source,
 					Target:   dst,
 					ReadOnly: m.ReadOnly,
-					Symlinks: bindSymlinkMode(m.Source, dst, opts),
+					Symlinks: bindSymlinkMode(m.Source, dst, opts, willBeDir),
 				}
 			}
 			planned = append(planned, pm)

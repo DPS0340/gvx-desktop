@@ -638,8 +638,16 @@ func (e *Engine) serveAttachedExec(
 				onEOF: func() {
 					_ = stdinW.Close()
 				},
-				onDetach:    detachClient,
-				onPeerClose: detachClient,
+				onDetach: detachClient,
+				onPeerClose: func() {
+					if !tty {
+						// Non-TTY interactive exec: close guest stdin when the
+						// client disconnects so commands reading stdin do not
+						// hang forever.
+						_ = stdinW.Close()
+					}
+					detachClient()
+				},
 			})
 			return
 		}

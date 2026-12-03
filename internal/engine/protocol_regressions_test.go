@@ -764,6 +764,36 @@ func TestWS3RunHijackStdinWriteErrorWatchesPeerClose(t *testing.T) {
 	if !peerClosed.Load() {
 		t.Fatal("onPeerClose was not called when client closed after writeSink error")
 	}
+
+	// Also verify TTY detachKeys still work after writeSink fails.
+	srvConn2, cliConn2 := net.Pipe()
+	defer srvConn2.Close()
+	defer cliConn2.Close()
+	done2 := make(chan struct{})
+	defer close(done2)
+	var detached atomic.Bool
+	stdinFinished2 := make(chan struct{})
+	go func() {
+		defer close(stdinFinished2)
+		runHijackStdin(hijackStdinConfig{
+			conn:      srvConn2,
+			br:        bufio.NewReader(srvConn2),
+			detachSeq: []byte{16, 17},
+			done:      done2,
+			writeSink: func([]byte) error { return io.ErrClosedPipe },
+			onDetach:  func() { detached.Store(true) },
+		})
+	}()
+	_, _ = cliConn2.Write([]byte("broken"))
+	_, _ = cliConn2.Write([]byte{16, 17})
+	select {
+	case <-stdinFinished2:
+	case <-time.After(time.Second):
+		t.Fatal("runHijackStdin did not honor detachSeq after writeSink error")
+	}
+	if !detached.Load() {
+		t.Fatal("onDetach was not called after writeSink error")
+	}
 }
 
 func TestWS3SyncNoAttachExecStartRespectsRequestCancel(t *testing.T) {
@@ -794,12 +824,24 @@ func TestWS3SyncNoAttachExecStartRespectsRequestCancel(t *testing.T) {
 	}
 	_ = json.Unmarshal(body, &ex)
 
+	handlerReturned := make(chan struct{}, 1)
+	wrappedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		te.Handler().ServeHTTP(w, r)
+		if strings.HasSuffix(r.URL.Path, "/exec/"+ex.ID+"/start") {
+			select {
+			case handlerReturned <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	defer wrappedSrv.Close()
+
 	reqCtx, cancel := context.WithCancel(context.Background())
 	reqDone := make(chan error, 1)
 	go func() {
-		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, te.srv.URL+"/v1.52/exec/"+ex.ID+"/start", strings.NewReader(`{"Detach":false}`))
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, wrappedSrv.URL+"/v1.52/exec/"+ex.ID+"/start", strings.NewReader(`{"Detach":false}`))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := te.srv.Client().Do(req)
+		resp, err := wrappedSrv.Client().Do(req)
 		if resp != nil {
 			resp.Body.Close()
 		}
@@ -815,6 +857,11 @@ func TestWS3SyncNoAttachExecStartRespectsRequestCancel(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("sync no-attach execStart did not return promptly on request cancel")
+	}
+	select {
+	case <-handlerReturned:
+	case <-time.After(time.Second):
+		t.Fatal("server execStart handler did not return promptly on request cancel")
 	}
 
 	// Background exec continues to completion and records ExitCode=7.
@@ -881,10 +928,36 @@ func TestWS3PlanMountsPurityAndUnixForwardDelimiters(t *testing.T) {
 		t.Fatalf("planMountsWithOptions created host directory %s despite validation failure", ghostDir)
 	}
 
-	// 3. Valid CreateMountpoint: true DOES create the directory during materializeMounts.
+	// 3. Valid CreateMountpoint: true preserves SymlinksContained when bindSymlinks
+	// is enabled, and creates the directory during materializeMounts.
+	realDir := filepath.Join(base, "created-on-materialize")
+	planned, err := planMountsWithOptions(HostConfig{
+		Mounts: []MountSpec{{
+			Type:        "bind",
+			Source:      realDir,
+			Target:      "/data",
+			BindOptions: &BindOptions{CreateMountpoint: true},
+		}},
+	}, ContainerConfig{}, mountPlanOptions{bindSymlinks: true})
+	if err != nil {
+		t.Fatalf("planMountsWithOptions CreateMountpoint: %v", err)
+	}
+	if len(planned) != 1 || planned[0].spec.Symlinks != sandbox.SymlinksContained {
+		t.Fatalf("CreateMountpoint Symlinks = %q, want %q", planned[0].spec.Symlinks, sandbox.SymlinksContained)
+	}
+	if _, statErr := os.Stat(realDir); !os.IsNotExist(statErr) {
+		t.Fatalf("planMountsWithOptions created %s prematurely", realDir)
+	}
+	if runtime.GOOS != "windows" {
+		if _, err := planMountsWithOptions(HostConfig{
+			Mounts: []MountSpec{{Type: "bind", Source: "C:/win/path", Target: "/win"}},
+		}, ContainerConfig{}, mountPlanOptions{}); statusOf(err) != http.StatusBadRequest {
+			t.Fatalf("Windows drive path on Unix err = %v, want 400", err)
+		}
+	}
+
 	te := newTestEngine(t)
 	te.fake.addImage("alpine:3.20", ImageConfig{Cmd: []string{"/bin/sh"}})
-	realDir := filepath.Join(base, "created-on-materialize")
 	st, body := te.do(t, http.MethodPost, "/containers/create?name=mkmp", map[string]any{
 		"Image": "alpine:3.20",
 		"HostConfig": map[string]any{

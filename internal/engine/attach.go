@@ -161,6 +161,7 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 		defer timer.Stop()
 		untilCh = timer.C
 	}
+	seenRestartCount := c.RestartCount
 	stopAfterDrain := false
 	for {
 		batch, eof := sub.drain()
@@ -189,14 +190,26 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			cur, err := e.streamLookup(c.ID)
-			if err != nil || cur.State.Status != StatusRestarting {
+			if err != nil {
 				return
 			}
-			// Re-subscribe before waiting for the restarted run so no output is missed.
+			restarted := cur.State.Status == StatusRestarting ||
+				(cur.State.Status == StatusRunning && cur.RestartCount > seenRestartCount)
+			if !restarted {
+				return
+			}
+			seenRestartCount = cur.RestartCount
+			// Re-subscribe preserving sub.cursor so entries emitted between the
+			// previous drain/EOF and re-subscription are never lost.
+			lastCursor := sub.cursor
+			prevCS := sub.cs
 			unsub()
-			_, sub, unsub = e.streamReadAndSubscribe(c.ID, true)
+			sub, unsub = e.streamResubscribe(c.ID, lastCursor, prevCS)
 			if sub == nil {
 				return
+			}
+			if cur.State.Status == StatusRunning {
+				continue
 			}
 		waitRestart:
 			for {
@@ -205,6 +218,9 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					stopAfterDrain = true
 					break waitRestart
+				}
+				if cur.RestartCount > seenRestartCount {
+					seenRestartCount = cur.RestartCount
 				}
 				if cur.State.Status == StatusRunning {
 					break waitRestart
@@ -431,14 +447,20 @@ type hijackStdinConfig struct {
 
 func runHijackStdin(cfg hijackStdinConfig) {
 	var (
-		matched int
-		buf     = make([]byte, 32*1024)
+		matched    int
+		sinkClosed bool
+		buf        = make([]byte, 32*1024)
 	)
-	writeData := func(p []byte) bool {
-		if len(p) == 0 {
-			return true
+	writeData := func(p []byte) {
+		if sinkClosed || len(p) == 0 {
+			return
 		}
-		return cfg.writeSink(p) == nil
+		if cfg.writeSink(p) != nil {
+			// Guest closed stdin (e.g. broken pipe) while stdout may still run.
+			// Stop forwarding stdin but keep reading so TTY detachKeys, EOF
+			// half-close, and abrupt disconnects are still detected on every OS.
+			sinkClosed = true
+		}
 	}
 	watchPeerClose := func() {
 		if netx.WaitPeerClose(cfg.conn, cfg.done) && cfg.onPeerClose != nil {
@@ -457,7 +479,7 @@ func runHijackStdin(cfg hijackStdinConfig) {
 						matched++
 						if matched == len(cfg.detachSeq) {
 							if len(out) > 0 {
-								_ = writeData(out)
+								writeData(out)
 							}
 							if cfg.onDetach != nil {
 								cfg.onDetach()
@@ -476,21 +498,17 @@ func runHijackStdin(cfg hijackStdinConfig) {
 					}
 					out = append(out, b)
 				}
-				if !writeData(out) {
-					watchPeerClose()
-					return
-				}
-			} else if !writeData(chunk) {
-				watchPeerClose()
-				return
+				writeData(out)
+			} else {
+				writeData(chunk)
 			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if matched > 0 {
-					_ = writeData(cfg.detachSeq[:matched])
+					writeData(cfg.detachSeq[:matched])
 				}
-				if cfg.onEOF != nil {
+				if !sinkClosed && cfg.onEOF != nil {
 					cfg.onEOF()
 				}
 				watchPeerClose()

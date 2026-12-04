@@ -201,7 +201,7 @@ func dockerContainersSection(m *Model) ggui.Widget {
 		quietLink(tr("Open in Sandboxes"), func() { m.ShowScope(ScopeDocker) }),
 	)
 	cols := []flatCol[dockerOwner]{
-		{tr("Name"), listCol{flex: 1}, func(r ggui.Readable[dockerOwner]) ggui.Widget {
+		{title: tr("Name"), col: listCol{flex: 1}, cell: func(r ggui.Readable[dockerOwner]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, func(o dockerOwner) string {
 				if o.row.Head {
 					return o.row.Project
@@ -209,7 +209,7 @@ func dockerContainersSection(m *Model) ggui.Widget {
 				return o.row.C.Name()
 			})).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
 		}},
-		{tr("Started by"), listCol{width: 170}, func(r ggui.Readable[dockerOwner]) ggui.Widget {
+		{title: tr("Started by"), col: listCol{width: 170}, cell: func(r ggui.Readable[dockerOwner]) ggui.Widget {
 			return quietText(ggui.Map(r, func(o dockerOwner) string {
 				if o.row.Head {
 					return trn(len(o.row.Members), "Compose · %d container", "Compose · %d containers")
@@ -217,7 +217,7 @@ func dockerContainersSection(m *Model) ggui.Widget {
 				return "docker run"
 			}))
 		}},
-		{tr("Status"), listCol{width: 150}, func(r ggui.Readable[dockerOwner]) ggui.Widget {
+		{title: tr("Status"), col: listCol{width: 150}, cell: func(r ggui.Readable[dockerOwner]) ggui.Widget {
 			return ggui.View(ggui.Map(r, func(o dockerOwner) containerRow { return o.row }).WithEqual(nil), func(row containerRow) ggui.Widget {
 				if row.Head {
 					return projectStatusLabel(row.Members)
@@ -509,7 +509,7 @@ func linkButton(m *Model, l *Link, v LinkView) *ui.ButtonWidget {
 // its services. Its pods are rows of the Sandboxes page, under their
 // nodes. The page says which of the three shows, as when each was a page.
 func kubernetesPage(m *Model) ggui.Widget {
-	views := []string{PageKubernetes, PageWorkloads, PageServices}
+	views := []string{PageKubernetes, PageWorkloads, PageServices, PageIngresses, PageKubeResources}
 	view := ggui.Map(m.Page, func(p string) string {
 		if slices.Contains(views, p) {
 			return p
@@ -531,12 +531,20 @@ func kubernetesPage(m *Model) ggui.Widget {
 		}
 		return ""
 	})
+	ingresses := ggui.Derived(func() string {
+		if l := m.Ingresses.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" {
+			return itoa(len(l.Items))
+		}
+		return ""
+	})
 	// What is in the cluster opens while it runs, as Go has it.
 	tabs := ggui.View(m.PodsOpen, func(open bool) ggui.Widget {
 		return ui.Tabs(tab,
 			headTab(tr("Cluster"), nil),
 			ui.Tab(tr("Workloads"), nil).Header(counted(tr("Workloads"), workloads)).Disabled(!open),
 			ui.Tab(tr("Services"), nil).Header(counted(tr("Services"), services)).Disabled(!open),
+			ui.Tab(tr("Ingresses"), nil).Header(counted(tr("Ingresses"), ingresses)).Disabled(!open),
+			headTab(tr("Config & Storage"), nil).Disabled(!open),
 		).Line().Name("Kubernetes")
 	})
 	refresh := tip(iconButton(lucide.RefreshCw, tr("Refresh"), func() {
@@ -545,24 +553,50 @@ func kubernetesPage(m *Model) ggui.Widget {
 		m.LoadPodLogs()
 		m.CheckLink(m.KubeLink)
 	}), tr("Refresh"))
+	applyBtn := ui.Button(tr("Apply YAML…"), m.OpenApplyYAML).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.FilePlus, 14)).
+		BindDisabled(ggui.Not(m.PodsOpen))
+	resetBtn := ggui.View(ggui.Map(m.Rows, func(rows []Row) bool {
+		_, ok := m.RecipeSandbox(rows, recipes.Kubernetes)
+		return ok
+	}), func(exists bool) ggui.Widget {
+		if !exists {
+			return ggui.Empty()
+		}
+		return tip(ui.Button(tr("Reset…"), m.AskResetCluster).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.RotateCcw, 14)), tr("Reset Kubernetes cluster"))
+	})
 	// What narrows a tab's list is beside the tabs.
 	tools := ggui.View(view, func(p string) ggui.Widget {
 		switch p {
 		case PageWorkloads:
 			return widget.Row(
+				kubeNamespacePicker(m),
 				quietSwitch(m.SystemPods, tr("System workloads")),
 				quietFilter(m.WorkloadQuery, tr("Filter"), tr("Filter by kind, name, namespace or image")),
-			).Gap(20).Align(widget.AlignCenter)
+			).Gap(14).Align(widget.AlignCenter)
 		case PageServices:
 			return widget.Row(
+				kubeNamespacePicker(m),
 				quietSwitch(m.SystemPods, tr("System services")),
 				quietFilter(m.ServiceQuery, tr("Filter"), tr("Filter by name, namespace, type or selector")),
+			).Gap(14).Align(widget.AlignCenter)
+		case PageIngresses:
+			return widget.Row(
+				kubeNamespacePicker(m),
+				quietSwitch(m.SystemPods, tr("System")),
+				quietFilter(m.IngressQuery, tr("Filter"), tr("Filter ingresses")),
+			).Gap(14).Align(widget.AlignCenter)
+		case PageKubeResources:
+			return widget.Row(
+				kubeNamespacePicker(m),
+				quietSwitch(m.SystemPods, tr("System")),
+				quietFilter(m.KubeResQuery, tr("Filter"), tr("Filter resources")),
 			).Gap(14).Align(widget.AlignCenter)
 		}
 		return ggui.Empty()
 	})
+	newClusterBtn := ui.Button(tr("New cluster"), m.OpenNewCluster).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14))
 	return widget.Column(
-		pageTitleBar("Kubernetes", nil, refresh),
+		pageTitleBar("Kubernetes", nil, kubeClusterPicker(m), newClusterBtn, resetBtn, applyBtn, refresh),
 		tabBar(tabs, tools),
 		widget.Expanded(entering(view, func(p string) ggui.Widget {
 			switch p {
@@ -570,6 +604,10 @@ func kubernetesPage(m *Model) ggui.Widget {
 				return flatPage(kubeViewBody(m, KubeWorkloads, workloadsView))
 			case PageServices:
 				return flatPage(kubeViewBody(m, KubeServices, servicesView))
+			case PageIngresses:
+				return flatPage(kubeViewBody(m, KubeServices, ingressesView))
+			case PageKubeResources:
+				return flatPage(kubeViewBody(m, KubeServices, kubeResourcesView))
 			}
 			return flatPage(clusterView(m))
 		})),
@@ -601,20 +639,40 @@ func clusterView(m *Model) ggui.Widget {
 		return func() { close(stop) }
 	})
 	cluster := func() ggui.Widget {
+		apiAddr := ggui.Map(row, func(r Row) string {
+			return "127.0.0.1:" + itoa(recipes.ClusterAPIPort(r.Spec))
+		})
+		nodePorts := ggui.Map(row, func(r Row) string {
+			if rs := recipes.NodePortRanges(r.Spec); len(rs) > 0 {
+				return strings.Join(rs, ", ")
+			}
+			return "—"
+		})
+		volName := ggui.Map(row, func(r Row) string {
+			for _, mt := range r.Spec.Mounts {
+				if mt.Type == sandbox.MountVolume && mt.Target == "/var/lib/rancher" {
+					return mt.Source
+				}
+			}
+			return "k3s"
+		})
 		return widget.Column(
 			recipeHead(m, recipes.Kubernetes, row, tr("k3s cluster")),
 			partText(tr("Unmodified k3s nodes with their kubelet, containerd and flannel, each in an unprivileged sandbox of its own. Starting takes up to two minutes.")),
-			factRow(tr("API server"), factText("127.0.0.1:6443", true), ""),
-			factRow("NodePorts", factText("30000–30019", true), tr("on this computer")),
-			factRow(tr("State"), factText("k3s", true), tr("volume")),
+			factRow(tr("API server"), ui.MonoOf(apiAddr).Size(12).NoWrap().Ellipsis(), ""),
+			factRow("NodePorts", ui.MonoOf(nodePorts).Size(12).NoWrap().Ellipsis(), tr("on this computer")),
+			factRow(tr("State"), ui.MonoOf(volName).Size(12).NoWrap().Ellipsis(), tr("volume")),
 			podsFact(m),
 			hairline(),
 		).Stretch()
 	}
-	return twoColumns(
-		func() []ggui.Widget { return []ggui.Widget{cluster(), nodesSection(m)} },
-		func() []ggui.Widget { return []ggui.Widget{kubectlSection(m), kubeNotes()} },
-	)
+	return widget.Column(
+		forwardsCard(m),
+		twoColumns(
+			func() []ggui.Widget { return []ggui.Widget{cluster(), nodesSection(m)} },
+			func() []ggui.Widget { return []ggui.Widget{kubectlSection(m), kubeNotes()} },
+		),
+	).Stretch()
 }
 
 // kubectlSection is how kubectl in a terminal reaches the cluster.

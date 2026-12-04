@@ -151,20 +151,20 @@ func TestPodUsesAndSetDetails(t *testing.T) {
 	web.Containers[0].Name, web.Containers[0].Usage.CPU, web.Containers[0].Usage.Memory = "web", "2m", "6Mi"
 	web.Containers[1].Name, web.Containers[1].Usage.CPU, web.Containers[1].Usage.Memory = "exporter", "1500000n", "10Mi"
 
-	m.setDetails(clusterList{metrics: []kubeapi.PodMetrics{web}}, false, false, true)
+	m.setDetails(clusterList{metrics: []kubeapi.PodMetrics{web}}, false, false, false, false, true, false)
 	p.Frame()
 	got := ggui.Peek(m.PodUsage)["default/web"]
 	if got.Total.MilliCPU != 3.5 || got.Total.Memory != 16<<20 || got.Containers["exporter"].MilliCPU != 1.5 {
 		t.Errorf("web %+v", got)
 	}
 	// Without metrics-server nothing is known, and nothing is said of it.
-	m.setDetails(clusterList{metricsErr: errors.New("the server could not find the requested resource")}, false, false, true)
+	m.setDetails(clusterList{metricsErr: errors.New("the server could not find the requested resource")}, false, false, false, false, true, false)
 	if u := ggui.Peek(m.PodUsage); len(u) != 0 || u == nil {
 		t.Errorf("no metrics-server: %v", u)
 	}
 	// Not asked for, what is known stays.
 	m.PodUsage.Set(podUses([]kubeapi.PodMetrics{web}))
-	m.setDetails(clusterList{}, false, false, false)
+	m.setDetails(clusterList{}, false, false, false, false, false, false)
 	if len(ggui.Peek(m.PodUsage)) != 1 {
 		t.Error("cleared when not read")
 	}

@@ -1,7 +1,9 @@
 package localproxy
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -40,11 +42,20 @@ type Route struct {
 	Name string `json:"name"`
 	// GuestPort is the optional guest/service port for display and sorting.
 	GuestPort int `json:"guestPort"`
+	// DialContext, when non-nil, dials the upstream connection directly instead
+	// of opening a TCP socket to Target (used for Kubernetes ServicePod/DialPod
+	// tunnels behind *.k8s.localhost routes).
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error) `json:"-"`
 }
 
-// Equal reports whether r and o have identical field values.
+// Equal reports whether r and o have identical route metadata.
 func (r Route) Equal(o Route) bool {
-	return r == o
+	return r.Host == o.Host &&
+		r.Target == o.Target &&
+		r.Kind == o.Kind &&
+		r.Name == o.Name &&
+		r.GuestPort == o.GuestPort &&
+		(r.DialContext == nil) == (o.DialContext == nil)
 }
 
 // SanitizeLabel converts an arbitrary container, sandbox, or service name into

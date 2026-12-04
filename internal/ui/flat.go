@@ -469,11 +469,12 @@ func (r *listRowWidget) HandleKey(ev ggui.KeyEvent) {
 // ---- A table ------------------------------------------------------------
 
 // flatCol is a column of a flatTable: its head, how wide it is, and what a
-// row shows in it.
+// row shows in it. sortKey enables clickable column sorting in sortableFlatTable.
 type flatCol[T any] struct {
-	title string
-	col   listCol
-	cell  func(ggui.Readable[T]) ggui.Widget
+	title   string
+	col     listCol
+	cell    func(ggui.Readable[T]) ggui.Widget
+	sortKey string
 }
 
 // flatGutter is the room at the start of a flatTable's rows, which have
@@ -484,13 +485,34 @@ const flatGutter = 10.0
 // over a line, then a row each with no line between them. What is done to
 // a row is at its end, and a tap on it does onTap, where there is one.
 func flatTable[T any](rows ggui.Readable[[]T], key, name func(T) string, cols []flatCol[T], actions func(ggui.Readable[T]) ggui.Widget, onTap func(T)) ggui.Widget {
+	return sortableFlatTable(rows, key, name, cols, nil, nil, actions, onTap)
+}
+
+// sortableFlatTable is flatTable with clickable sortHead column headers for
+// columns whose sortKey is non-empty.
+func sortableFlatTable[T any](
+	rows ggui.Readable[[]T],
+	key, name func(T) string,
+	cols []flatCol[T],
+	sortState ggui.Readable[TableSort],
+	onSort func(string),
+	actions func(ggui.Readable[T]) ggui.Widget,
+	onTap func(T),
+) ggui.Widget {
 	lc := make([]listCol, 0, len(cols)+1)
-	titles := make([]string, 0, len(cols)+1)
+	headCells := make([]ggui.Widget, 0, len(cols)+1)
 	for _, c := range cols {
-		lc, titles = append(lc, c.col), append(titles, c.title)
+		lc = append(lc, c.col)
+		if c.sortKey != "" && sortState != nil && onSort != nil {
+			sk := c.sortKey
+			headCells = append(headCells, sortHead(c.title, sk, c.col.right, sortState, func() { onSort(sk) }))
+		} else {
+			headCells = append(headCells, dimText(c.title))
+		}
 	}
 	if actions != nil {
-		lc, titles = append(lc, listCol{width: 68}), append(titles, "")
+		lc = append(lc, listCol{width: 68})
+		headCells = append(headCells, dimText(""))
 	}
 	list := widget.EachKeyed(rows, key, func(it widget.EachItem[T]) ggui.Widget {
 		cells := make([]ggui.Widget, len(cols))
@@ -507,7 +529,7 @@ func flatTable[T any](rows ggui.Readable[[]T], key, name func(T) string, cols []
 		}
 		return row
 	}).Stretch()
-	return widget.Column(listHeadsAt(flatGutter, lc, nil, titles...), widget.Box(list).Pad(2, 0, 0, 0)).Stretch()
+	return widget.Column(listHeadWidgets(flatGutter, lc, nil, headCells...), widget.Box(list).Pad(2, 0, 0, 0)).Stretch()
 }
 
 // ---- A page -------------------------------------------------------------

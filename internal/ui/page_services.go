@@ -11,6 +11,7 @@ import (
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
+	"github.com/ironpark/gvx-desktop/internal/localproxy"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
@@ -54,12 +55,13 @@ func servicesSection(m *Model) ggui.Widget {
 	st := ggui.Derived(func() emptyState {
 		total := m.Services.Get().Items
 		sys := m.SystemPods.Get()
+		ns := m.KubeNamespace.Get()
 		q := m.ServiceQuery.Get()
-		vis := filterServices(userServices(total, sys), q)
+		vis := filterServices(namespaceServices(userServices(total, sys), ns), q)
 		return emptyState{
 			visible:  len(vis),
 			total:    len(total),
-			filtered: strings.TrimSpace(q) != "",
+			filtered: strings.TrimSpace(q) != "" || ns != "",
 			system:   sys,
 		}
 	})
@@ -70,7 +72,10 @@ func servicesSection(m *Model) ggui.Widget {
 		if s.filtered {
 			return widget.Padding(widget.Row(
 				widget.Expanded(ui.Caption(tr("No services match the current filter.")).Size(13)),
-				ui.Button(tr("Clear filter"), func() { m.ServiceQuery.Set("") }).Outline().Size(ui.ButtonExtraSmall),
+				ui.Button(tr("Clear filter"), func() {
+					m.ServiceQuery.Set("")
+					m.KubeNamespace.Set("")
+				}).Outline().Size(ui.ButtonExtraSmall),
 			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
 		}
 		if !s.system && s.total > 0 {
@@ -93,23 +98,25 @@ func clusterSpecOf(m *Model) ggui.Readable[sandbox.Spec] {
 }
 
 func servicesTable(m *Model) ggui.Widget {
-	all := ggui.Combine(m.Services, m.SystemPods, func(l Listing[kubeapi.Service], system bool) []kubeapi.Service {
-		return userServices(l.Items, system)
+	visible := ggui.Derived(func() []kubeapi.Service {
+		items := userServices(m.Services.Get().Items, m.SystemPods.Get())
+		items = namespaceServices(items, m.KubeNamespace.Get())
+		items = filterServices(items, m.ServiceQuery.Get())
+		return sortServicesBy(items, m.ServiceSort.Get())
 	}).WithEqual(nil)
-	visible := ggui.Combine(all, m.ServiceQuery, filterServices).WithEqual(nil)
 	spec := clusterSpecOf(m)
 	type S = kubeapi.Service
 	cols := []flatCol[S]{
-		{tr("Name"), listCol{flex: 1.2}, func(r ggui.Readable[S]) ggui.Widget {
+		{title: tr("Name"), sortKey: ServiceSortName, col: listCol{flex: 1.2}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, S.Name)).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
 		}},
-		{tr("Namespace"), listCol{width: 104}, func(r ggui.Readable[S]) ggui.Widget {
+		{title: tr("Namespace"), sortKey: ServiceSortNamespace, col: listCol{width: 104}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return quietText(ggui.Map(r, S.Namespace))
 		}},
-		{tr("Type"), listCol{width: 96}, func(r ggui.Readable[S]) ggui.Widget {
+		{title: tr("Type"), sortKey: ServiceSortType, col: listCol{width: 96}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, func(s S) string { return s.Spec.Type })).Size(13).NoWrap().Ellipsis()
 		}},
-		{tr("Cluster IP"), listCol{width: 104}, func(r ggui.Readable[S]) ggui.Widget {
+		{title: tr("Cluster IP"), sortKey: ServiceSortClusterIP, col: listCol{width: 104}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return ggui.View(ggui.Map(r, func(s S) string {
 				if ip := s.Spec.ClusterIP; ip != "" && ip != "None" {
 					return ip
@@ -117,7 +124,7 @@ func servicesTable(m *Model) ggui.Widget {
 				return tr("headless")
 			}), func(ip string) ggui.Widget { return ui.Mono(ip).Size(12).Color(colorGray).NoWrap().Ellipsis() })
 		}},
-		{tr("Ports"), listCol{flex: 1}, func(r ggui.Readable[S]) ggui.Widget {
+		{title: tr("Ports"), col: listCol{flex: 1}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return ggui.View(ggui.Map(r, func(s S) string {
 				var parts []string
 				for _, p := range s.Spec.Ports {
@@ -131,11 +138,42 @@ func servicesTable(m *Model) ggui.Widget {
 				return tip(ui.Mono(s).Size(12).Color(colorGray).NoWrap().Ellipsis(), s)
 			})
 		}},
-		{tr("On this computer"), listCol{width: 164}, func(r ggui.Readable[S]) ggui.Widget {
-			reach := ggui.Combine(r, spec, nodePortReach).WithEqual(nil)
-			return ggui.View(reach, func(list []NodePortReach) ggui.Widget { return nodePortCell(m, list) })
+		{title: tr("On this computer"), col: listCol{width: 196}, cell: func(r ggui.Readable[S]) ggui.Widget {
+			type reachInfo struct {
+				ports []NodePortReach
+				proxy string
+			}
+			info := ggui.Derived(func() reachInfo {
+				svc := r.Get()
+				lp := m.LocalProxy.Get()
+				proxyURL := ""
+				if lp.Running {
+					key := svc.Namespace() + "/" + svc.Name()
+					for _, rt := range lp.Routes {
+						if rt.Kind == "k8s" && rt.Name == key {
+							proxyURL = localproxy.FormatURL("https", rt.Host, lp.HTTPSPort)
+							break
+						}
+					}
+				}
+				return reachInfo{ports: nodePortReach(svc, spec.Get()), proxy: proxyURL}
+			}).WithEqual(nil)
+			return ggui.View(info, func(ri reachInfo) ggui.Widget {
+				if len(ri.ports) > 0 {
+					return nodePortCell(m, ri.ports)
+				}
+				if ri.proxy != "" {
+					label := widget.Row(
+						ui.Mono(strings.TrimPrefix(ri.proxy, "https://")).Size(12).Color(colorLink).NoWrap().Ellipsis(),
+						glyph(lucide.ExternalLink, 12).Color(colorLink),
+					).Gap(4).Align(widget.AlignCenter)
+					return tip(ui.ButtonWith(label, func() { m.Open(ri.proxy) }).Ghost().Size(ui.ButtonExtraSmall).Pad(2, 4).
+						Name(tr("Open %s", ri.proxy)), tr("Open %s", ri.proxy))
+				}
+				return dimText("—").Size(13)
+			})
 		}},
-		{tr("Selector"), listCol{flex: 1}, func(r ggui.Readable[S]) ggui.Widget {
+		{title: tr("Selector"), col: listCol{flex: 1}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return quietText(ggui.Map(r, func(s S) string {
 				if sel := s.SelectorText(); sel != "" {
 					return sel
@@ -143,7 +181,7 @@ func servicesTable(m *Model) ggui.Widget {
 				return "—"
 			}))
 		}},
-		{tr("Age"), listCol{width: 92}, func(r ggui.Readable[S]) ggui.Widget {
+		{title: tr("Age"), sortKey: ServiceSortAge, col: listCol{width: 92}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return quietText(ggui.Combine(r, m.Now, func(s S, now time.Time) string {
 				if s.Metadata.Created.IsZero() {
 					return "—"
@@ -162,7 +200,7 @@ func servicesTable(m *Model) ggui.Widget {
 			return widget.Row(tip(forward, why), serviceMenu(m, s, ggui.Peek(spec))).Gap(2)
 		})
 	}
-	return flatTable(visible, S.Key, S.Name, cols, actions, nil)
+	return sortableFlatTable(visible, S.Key, S.Name, cols, m.ServiceSort, m.ToggleServiceSort, actions, nil)
 }
 
 // nodePortCell tells of the ports a service takes on the node: the first,
@@ -199,6 +237,7 @@ func serviceMenu(m *Model, s kubeapi.Service, spec sandbox.Spec) ggui.Widget {
 	link := ggui.Peek(m.KubeLink.View)
 	items := []ggui.Widget{
 		ui.MenuItem(tr("Forward a port…"), func() { m.AskForwardService(s) }).Disabled(forwardable(s) != ""),
+		ui.MenuItem(tr("View YAML"), func() { m.OpenResourceYAML("Service", s.Namespace(), s.Name()) }),
 	}
 	for _, r := range nodePortReach(s, spec) {
 		if r.Address == "" {

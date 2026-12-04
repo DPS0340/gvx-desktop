@@ -83,8 +83,9 @@ var toolCatalog = []ToolSummary{
 
 // ToolNames returns the canonical ordered list of MCP tool names exposed by Server.
 func ToolNames() []string {
-	names := make([]string, len(toolCatalog))
-	for i, t := range toolCatalog {
+	all := ToolSummaries()
+	names := make([]string, len(all))
+	for i, t := range all {
 		names[i] = t.Name
 	}
 	return names
@@ -92,8 +93,9 @@ func ToolNames() []string {
 
 // ToolSummaries returns metadata for all MCP tools exposed by Server.
 func ToolSummaries() []ToolSummary {
-	out := make([]ToolSummary, len(toolCatalog))
-	copy(out, toolCatalog)
+	out := make([]ToolSummary, 0, len(toolCatalog)+len(kubeToolCatalog))
+	out = append(out, toolCatalog...)
+	out = append(out, kubeToolCatalog...)
 	return out
 }
 
@@ -646,6 +648,8 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		})
 		return nil, out, err
 	})
+
+	s.registerKubeTools(srv)
 }
 
 func (s *Server) runTool(name string, fn func(Backend) error) error {

@@ -12,6 +12,7 @@ import (
 	"github.com/ironpark/ggui/icons/lucide"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/icons"
+	uitheme "github.com/ironpark/ggui/ui/theme"
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
@@ -196,6 +197,7 @@ func podMenu(m *Model, p kubeapi.Pod) ggui.Widget {
 	ctr := podLogContainer(p, ggui.Peek(m.PodContainer))
 	return moreMenu(tr("More actions for %s", p.Name()),
 		ui.MenuItem(tr("Logs"), func() { m.ShowPodLogs(p) }),
+		ui.MenuItem(tr("View YAML"), func() { m.OpenResourceYAML("Pod", p.Namespace(), p.Name()) }),
 		ui.MenuItem(tr("Copy name"), func() { m.Copy(p.Name(), p.Name()) }),
 		ui.MenuItem(tr("Copy kubectl logs command"), func() { m.Copy(kubectlLogs(link, p, ctr), "kubectl logs") }),
 		ui.MenuItem(tr("Copy kubectl exec command"), func() { m.Copy(kubectlExec(link, p, ctr), "kubectl exec") }),
@@ -225,7 +227,9 @@ func podDetail(m *Model) ggui.Widget {
 		header := ggui.View(m.Pod, func(p kubeapi.Pod) ggui.Widget { return podHeader(m, p) })
 		tabs := ui.Tabs(m.PodDetail,
 			headTab(tr("Logs"), podLogsView(m)),
+			headTab(tr("Events"), podEventsView(m)),
 			headTab(tr("Info"), sheetScroll(ggui.View(m.Pod, func(p kubeapi.Pod) ggui.Widget { return podInfo(m, p) }))),
+			headTab("YAML", podYAMLView(m)),
 			headTab(tr("Terminal"), podTerminal(m)),
 		).Line().Name(tr("Pod details"))
 		return sheetFrame(m, header, tabs)
@@ -267,13 +271,139 @@ func podHeader(m *Model, p kubeapi.Pod) ggui.Widget {
 }
 
 // podLogsView shows the last lines the chosen container of the chosen pod
-// wrote, read again as often as the pods are, with a choice of its
-// containers when it has more than one.
+// wrote, with Previous (for crashed containers) and live Follow toggles.
 func podLogsView(m *Model) ggui.Widget {
+	hasPrev := ggui.Combine(m.Pod, m.PodLogContainer, func(p kubeapi.Pod, ctr string) bool {
+		if st, ok := p.ContainerStatus(ctr); ok {
+			return st.Restarts > 0 || st.Last.Terminated != nil
+		}
+		return false
+	})
+	prevBind := ggui.Bind(func() bool { return m.PodLogPrevious.Get() }, func(on bool) {
+		if on {
+			m.PodLogFollow.Set(false)
+		}
+		m.PodLogPrevious.Set(on)
+	})
+	followBind := ggui.Bind(func() bool { return m.PodLogFollow.Get() }, func(on bool) {
+		if on {
+			m.PodLogPrevious.Set(false)
+		}
+		m.PodLogFollow.Set(on)
+	})
+	prevBtn := ggui.View(hasPrev, func(avail bool) ggui.Widget {
+		if !avail {
+			return ggui.Empty()
+		}
+		return compactToggle(prevBind, false, tr("Previous"), tr("Show logs from the previous terminated container"), func(active bool) ggui.Widget {
+			c := colorGray
+			if active {
+				c = uitheme.Fg
+			}
+			return widget.Row(glyph(lucide.RotateCcw, 13).Color(c), widget.Text(tr("Previous")).Size(12).Color(c).NoWrap()).Gap(5).Align(widget.AlignCenter)
+		})
+	})
+	followBtn := compactToggle(followBind, false, tr("Follow"), tr("Stream new log lines live"), func(active bool) ggui.Widget {
+		dotCol := colorDim
+		txtCol := colorGray
+		if active {
+			dotCol = colorGreen
+			txtCol = uitheme.Fg
+		}
+		return widget.Row(dot(dotCol, 6), widget.Text(tr("Follow")).Size(12).Color(txtCol).NoWrap()).Gap(6).Align(widget.AlignCenter)
+	})
 	return engineLogsView(m, m.PodLogs,
 		tr("The last %d lines, as kubectl logs shows them.", podLogTail), tr("The container has written nothing yet."),
 		podContainerPicker(m, m.PodLogContainer.Get, false),
+		prevBtn,
+		followBtn,
 		tip(iconButton(lucide.RefreshCw, tr("Refresh logs"), m.LoadPodLogs), tr("Refresh")))
+}
+
+// podEventsView shows Kubernetes Events for the currently selected pod.
+func podEventsView(m *Model) ggui.Widget {
+	toolbar := widget.Row(
+		ui.Caption(tr("Kubernetes events for this pod, newest first.")).Size(12),
+		widget.Spacer(),
+		tip(iconButton(lucide.RefreshCw, tr("Refresh events"), m.LoadPodEvents), tr("Refresh")),
+	).Gap(8).Align(widget.AlignCenter)
+
+	body := ggui.View(m.PodEvents, func(l Listing[kubeapi.Event]) ggui.Widget {
+		if !l.Loaded {
+			return widget.Row(ui.Spinner().Size(13), ui.Caption(tr("Loading events…")).Size(13)).Gap(8).Align(widget.AlignCenter)
+		}
+		if l.Err != "" {
+			return ui.Alert(tr("Could not load events"), l.Err).Destructive().Icon(icons.Alert)
+		}
+		if len(l.Items) == 0 {
+			return widget.Box(ui.Caption(tr("No events recorded for this pod.")).Size(13)).Pad(12, 0)
+		}
+		rows := make([]ggui.Widget, 0, len(l.Items))
+		for _, ev := range l.Items {
+			evCopy := ev
+			badgeCol := colorGray
+			if ev.IsWarning() {
+				badgeCol = colorAmber
+			}
+			age := ggui.Map(m.Now, func(now time.Time) string {
+				if evCopy.Time().IsZero() {
+					return "—"
+				}
+				return since(evCopy.Time(), now)
+			})
+			reason := widget.Row(
+				dot(badgeCol, 6),
+				widget.Text(ev.Reason).Size(12.5).Weight(ggui.WeightSemibold).NoWrap(),
+			).Gap(6).Align(widget.AlignCenter)
+			meta := widget.Row(
+				ui.Caption(ev.Type).Size(12).Color(badgeCol).NoWrap(),
+				widget.TextOf(age).Size(12).Color(colorDim).NoWrap(),
+			).Gap(8).Align(widget.AlignCenter)
+			if ev.Count > 1 {
+				meta = widget.Row(
+					ui.Caption(ev.Type).Size(12).Color(badgeCol).NoWrap(),
+					ui.Caption("×"+itoa(ev.Count)).Size(12).Color(colorDim).NoWrap(),
+					widget.TextOf(age).Size(12).Color(colorDim).NoWrap(),
+				).Gap(8).Align(widget.AlignCenter)
+			}
+			rows = append(rows, widget.Column(
+				hairline(),
+				widget.Box(widget.Column(
+					widget.Row(reason, widget.Spacer(), meta).Gap(10).Align(widget.AlignCenter),
+					widget.Text(ev.Message).Size(12.5).Color(colorGray).Selectable(),
+				).Gap(3).Stretch()).Pad(8, 2),
+			).Stretch())
+		}
+		return widget.Scroll(widget.Column(rows...).Stretch())
+	})
+	return widget.Box(widget.Column(toolbar, widget.Expanded(body)).Gap(8).Stretch()).Pad(10, 0, 8, 0)
+}
+
+// podYAMLView displays the selected pod's manifest in clean YAML.
+func podYAMLView(m *Model) ggui.Widget {
+	toolbar := widget.Row(
+		ui.Caption(tr("Live Kubernetes manifest (managedFields omitted).")).Size(12),
+		widget.Spacer(),
+		ui.Button(tr("Copy YAML"), func() {
+			if txt := ggui.Peek(m.PodYAML).Text; txt != "" {
+				m.Copy(txt, "YAML")
+			}
+		}).Outline().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Copy, 13)).BindDisabled(ggui.Map(m.PodYAML, func(s YAMLState) bool { return s.Text == "" })),
+		tip(iconButton(lucide.RefreshCw, tr("Refresh YAML"), m.LoadPodYAML), tr("Refresh")),
+	).Gap(8).Align(widget.AlignCenter)
+
+	body := ggui.View(m.PodYAML, func(st YAMLState) ggui.Widget {
+		if !st.Loaded {
+			return widget.Row(ui.Spinner().Size(13), ui.Caption(tr("Loading YAML…")).Size(13)).Gap(8).Align(widget.AlignCenter)
+		}
+		if st.Err != "" {
+			return ui.Alert(tr("Could not load YAML"), st.Err).Destructive().Icon(icons.Alert)
+		}
+		return widget.Box(widget.Scroll(
+			widget.Box(ui.Mono(st.Text).Size(12).Selectable()).Pad(8, 10),
+		)).Radius(8).Fill(uitheme.Muted).Border(1, colorBorder)
+	})
+	return widget.Box(widget.Column(toolbar, widget.Expanded(body)).Gap(8).Stretch()).Pad(10, 0, 8, 0)
 }
 
 // podContainerPicker chooses a container of the chosen pod, when it has

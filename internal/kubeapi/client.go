@@ -217,18 +217,23 @@ type LogLine struct {
 	Text string
 }
 
+// LogOptions configures how container logs are read or streamed.
+type LogOptions struct {
+	Tail     int
+	Previous bool
+	Follow   bool
+}
+
 // Logs reads the last tail lines a container of a pod wrote. The kubelet
 // gives no stream: stdout and stderr come mixed.
 func (c *Client) Logs(ctx context.Context, namespace, name, container string, tail int) ([]LogLine, error) {
-	q := url.Values{}
-	if container != "" {
-		q.Set("container", container)
-	}
-	if tail > 0 {
-		q.Set("tailLines", strconv.Itoa(tail))
-	}
-	q.Set("timestamps", "true")
-	body, err := c.send(ctx, http.MethodGet, podPath(namespace, name)+"/log?"+q.Encode())
+	return c.LogsWithOptions(ctx, namespace, name, container, LogOptions{Tail: tail})
+}
+
+// LogsWithOptions reads container logs according to opts (non-streaming).
+func (c *Client) LogsWithOptions(ctx context.Context, namespace, name, container string, opts LogOptions) ([]LogLine, error) {
+	opts.Follow = false
+	body, err := c.send(ctx, http.MethodGet, logPath(namespace, name, container, opts))
 	if err != nil {
 		return nil, err
 	}
@@ -236,9 +241,57 @@ func (c *Client) Logs(ctx context.Context, namespace, name, container string, ta
 	return readLogs(body)
 }
 
+// StreamLogs reads or follows container logs, invoking onLine for each line
+// until EOF or ctx cancellation.
+func (c *Client) StreamLogs(ctx context.Context, namespace, name, container string, opts LogOptions, onLine func(LogLine)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+logPath(namespace, name, container, opts), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/plain, application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	// Streaming requests must not inherit the 15s request timeout.
+	streamClient := &http.Client{Transport: c.http.Transport}
+	res, err := streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	if res.StatusCode >= 300 {
+		defer res.Body.Close()
+		return failure(res, http.MethodGet, podPath(namespace, name)+"/log")
+	}
+	defer res.Body.Close()
+	return scanLogs(res.Body, onLine)
+}
+
+func logPath(namespace, name, container string, opts LogOptions) string {
+	q := url.Values{}
+	if container != "" {
+		q.Set("container", container)
+	}
+	if opts.Tail > 0 {
+		q.Set("tailLines", strconv.Itoa(opts.Tail))
+	}
+	if opts.Previous {
+		q.Set("previous", "true")
+	}
+	if opts.Follow {
+		q.Set("follow", "true")
+	}
+	q.Set("timestamps", "true")
+	return podPath(namespace, name) + "/log?" + q.Encode()
+}
+
 // readLogs splits a log into its lines, each led by its RFC 3339 time.
 func readLogs(r io.Reader) ([]LogLine, error) {
 	var out []LogLine
+	err := scanLogs(r, func(l LogLine) { out = append(out, l) })
+	return out, err
+}
+
+func scanLogs(r io.Reader, onLine func(LogLine)) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -256,7 +309,9 @@ func readLogs(r io.Reader) ([]LogLine, error) {
 				l.Text = line
 			}
 		}
-		out = append(out, l)
+		if onLine != nil {
+			onLine(l)
+		}
 	}
-	return out, sc.Err()
+	return sc.Err()
 }

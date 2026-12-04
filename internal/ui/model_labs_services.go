@@ -19,6 +19,7 @@ import (
 	"github.com/ironpark/ggui"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
+	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
 	"github.com/ironpark/gvx-desktop/internal/mcpserver"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
@@ -297,6 +298,8 @@ func (m *Model) followLocalProxy() {
 		rows := m.Rows.Get()
 		ctrs := m.DockerContainers.Get().Items
 		fwds := m.Forwards.Get()
+		_ = m.Services.Get()
+		_ = m.ActiveCluster.Get()
 		m.syncLocalProxyWith(set, rows, ctrs, fwds, false)
 		return nil
 	})
@@ -317,12 +320,13 @@ func (m *Model) syncLocalProxyWith(set store.Settings, rows []Row, containers []
 	cfgHTTP := set.LocalProxyHTTPPortOrDefault()
 	cfgHTTPS := set.LocalProxyHTTPSPortOrDefault()
 	routes := deriveLocalProxyRoutes(rows, containers, forwards)
-	if extRoutes := m.extensionLocalProxyRoutes(); len(extRoutes) > 0 {
+	extraRoutes := append(m.extensionLocalProxyRoutes(), m.kubeLocalProxyRoutes()...)
+	if len(extraRoutes) > 0 {
 		taken := make(map[string]bool, len(routes))
 		for _, rt := range routes {
 			taken[rt.Host] = true
 		}
-		for _, rt := range extRoutes {
+		for _, rt := range extraRoutes {
 			if rt.Host == "" || rt.Target == "" || taken[rt.Host] {
 				continue
 			}
@@ -1693,6 +1697,279 @@ func (b *modelMCPBackend) ListRoutes(_ context.Context) ([]mcpserver.RouteInfo, 
 			Name:     rt.Name,
 			HTTPURL:  localproxy.FormatURL("http", rt.Host, snap.proxyHTTPPort),
 			HTTPSURL: localproxy.FormatURL("https", rt.Host, snap.proxyHTTPSPort),
+		})
+	}
+	return out, nil
+}
+
+// ---- Kubernetes *.k8s.localhost routes ----------------------------------
+
+func (m *Model) kubeLocalProxyRoutes() []localproxy.Route {
+	if ggui.Peek(m.PodsAccess) != PodsOpen {
+		return nil
+	}
+	services := ggui.Peek(m.Services).Items
+	if len(services) == 0 {
+		return nil
+	}
+	clusterName := m.activeClusterName()
+	kubeconfig := m.activeKubeconfig()
+	var out []localproxy.Route
+	for _, svc := range services {
+		if systemNamespace(svc.Namespace()) || (svc.Namespace() == "default" && svc.Name() == "kubernetes") {
+			continue
+		}
+		if forwardable(svc) != "" {
+			continue
+		}
+		chosenPort := 0
+		for _, p := range svc.Spec.Ports {
+			if p.Protocol != "" && !strings.EqualFold(p.Protocol, "TCP") {
+				continue
+			}
+			if chosenPort == 0 || p.Port == 80 || p.Port == 8080 || p.Port == 3000 {
+				chosenPort = p.Port
+				if p.Port == 80 {
+					break
+				}
+			}
+		}
+		if chosenPort <= 0 {
+			continue
+		}
+		var host string
+		if clusterName == "" || clusterName == recipes.DefaultClusterName {
+			host = localproxy.BuildHost(svc.Name(), svc.Namespace(), "k8s")
+		} else {
+			host = localproxy.BuildHost(svc.Name(), svc.Namespace(), clusterName, "k8s")
+		}
+		if host == "" {
+			continue
+		}
+		ns, name, port, cfgPath := svc.Namespace(), svc.Name(), chosenPort, kubeconfig
+		out = append(out, localproxy.Route{
+			Host:      host,
+			Target:    fmt.Sprintf("k8s:%s/%s:%d", ns, name, port),
+			Kind:      "k8s",
+			Name:      ns + "/" + name,
+			GuestPort: port,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				c, err := kubeapi.Open(cfgPath)
+				if err != nil {
+					return nil, err
+				}
+				pod, podPort, err := c.ServicePod(ctx, ns, name, port)
+				if err != nil {
+					c.Close()
+					return nil, err
+				}
+				pc, err := c.DialPod(ctx, ns, pod, podPort)
+				if err != nil {
+					c.Close()
+					return nil, err
+				}
+				return &kubeProxyConn{PortConn: pc, client: c}, nil
+			},
+		})
+	}
+	return out
+}
+
+type kubeProxyConn struct {
+	*kubeapi.PortConn
+	client *kubeapi.Client
+	addr   kubeProxyAddr
+}
+
+type kubeProxyAddr string
+
+func (kubeProxyAddr) Network() string  { return "k8s-portforward" }
+func (a kubeProxyAddr) String() string { return string(a) }
+
+func (k *kubeProxyConn) LocalAddr() net.Addr              { return kubeProxyAddr("127.0.0.1:0") }
+func (k *kubeProxyConn) RemoteAddr() net.Addr             { return k.addr }
+func (k *kubeProxyConn) SetDeadline(time.Time) error      { return nil }
+func (k *kubeProxyConn) SetReadDeadline(time.Time) error  { return nil }
+func (k *kubeProxyConn) SetWriteDeadline(time.Time) error { return nil }
+
+func (k *kubeProxyConn) Close() error {
+	err := k.PortConn.Close()
+	k.client.Close()
+	return err
+}
+
+// ---- MCP KubeBackend implementation -------------------------------------
+
+var _ mcpserver.KubeBackend = (*modelMCPBackend)(nil)
+
+func (b *modelMCPBackend) openKube() (*kubeapi.Client, error) {
+	return kubeapi.Open(b.m.activeKubeconfig())
+}
+
+func (b *modelMCPBackend) ListKubePods(ctx context.Context, namespace string, includeSystem bool) ([]mcpserver.KubePodInfo, error) {
+	c, err := b.openKube()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	pods, err := c.Pods(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []mcpserver.KubePodInfo
+	for _, p := range pods {
+		if !includeSystem && systemNamespace(p.Namespace()) {
+			continue
+		}
+		if namespace != "" && p.Namespace() != namespace {
+			continue
+		}
+		sum := p.Summarize()
+		out = append(out, mcpserver.KubePodInfo{
+			Name:       p.Name(),
+			Namespace:  p.Namespace(),
+			Status:     sum.Status,
+			Ready:      fmt.Sprintf("%d/%d", sum.Ready, sum.Total),
+			Restarts:   sum.Restarts,
+			Node:       p.Spec.Node,
+			PodIP:      p.Status.PodIP,
+			Containers: p.ContainerNames(),
+		})
+	}
+	return out, nil
+}
+
+func (b *modelMCPBackend) KubePodLogs(ctx context.Context, namespace, pod, container string, tail int, previous bool) (string, error) {
+	c, err := b.openKube()
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	lines, err := c.LogsWithOptions(ctx, namespace, pod, container, kubeapi.LogOptions{
+		Tail:     tail,
+		Previous: previous,
+	})
+	if err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	for _, l := range lines {
+		if !l.Time.IsZero() {
+			sb.WriteString(l.Time.Format(time.RFC3339))
+			sb.WriteByte(' ')
+		}
+		sb.WriteString(l.Text)
+		sb.WriteByte('\n')
+	}
+	return sb.String(), nil
+}
+
+func (b *modelMCPBackend) ListKubeEvents(ctx context.Context, namespace string, warningsOnly bool) ([]mcpserver.KubeEventInfo, error) {
+	c, err := b.openKube()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	evs, err := c.Events(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+	var out []mcpserver.KubeEventInfo
+	for _, ev := range evs {
+		if warningsOnly && !ev.IsWarning() {
+			continue
+		}
+		ts := ""
+		if !ev.Time().IsZero() {
+			ts = ev.Time().Format(time.RFC3339)
+		}
+		obj := ev.InvolvedObject.Kind + "/" + ev.InvolvedObject.Name
+		out = append(out, mcpserver.KubeEventInfo{
+			Type:      ev.Type,
+			Reason:    ev.Reason,
+			Message:   ev.Message,
+			Namespace: ev.Metadata.Namespace,
+			Object:    obj,
+			Count:     ev.Count,
+			Time:      ts,
+		})
+	}
+	return out, nil
+}
+
+func (b *modelMCPBackend) ListKubeWorkloads(ctx context.Context, namespace string, includeSystem bool) ([]mcpserver.KubeWorkloadInfo, error) {
+	c, err := b.openKube()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	wls, err := c.Workloads(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []mcpserver.KubeWorkloadInfo
+	for _, w := range wls {
+		if !includeSystem && systemNamespace(w.Namespace()) {
+			continue
+		}
+		if namespace != "" && w.Namespace() != namespace {
+			continue
+		}
+		out = append(out, mcpserver.KubeWorkloadInfo{
+			Kind:      w.Kind,
+			Name:      w.Name(),
+			Namespace: w.Namespace(),
+			Ready:     w.ReadyText(),
+			Images:    slices.Clone(w.Images),
+		})
+	}
+	return out, nil
+}
+
+func (b *modelMCPBackend) ScaleKubeWorkload(ctx context.Context, kind, namespace, name string, replicas int) error {
+	c, err := b.openKube()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.Scale(ctx, kind, namespace, name, replicas); err != nil {
+		return err
+	}
+	b.m.post(b.m.LoadPods)
+	return nil
+}
+
+func (b *modelMCPBackend) RestartKubeWorkload(ctx context.Context, kind, namespace, name string) error {
+	c, err := b.openKube()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.Restart(ctx, kind, namespace, name, time.Now()); err != nil {
+		return err
+	}
+	b.m.post(b.m.LoadPods)
+	return nil
+}
+
+func (b *modelMCPBackend) ApplyKubeYAML(ctx context.Context, rawYAML string) ([]mcpserver.KubeApplyItem, error) {
+	c, err := b.openKube()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	res, err := c.ApplyYAML(ctx, rawYAML)
+	if err != nil {
+		return nil, err
+	}
+	b.m.post(b.m.LoadPods)
+	out := make([]mcpserver.KubeApplyItem, 0, len(res))
+	for _, r := range res {
+		out = append(out, mcpserver.KubeApplyItem{
+			APIVersion: r.APIVersion,
+			Kind:       r.Kind,
+			Namespace:  r.Namespace,
+			Name:       r.Name,
 		})
 	}
 	return out, nil

@@ -55,6 +55,36 @@ func (p PodMetrics) Total() Usage {
 	return u
 }
 
+// NodeMetrics is what a cluster node used over the last metrics-server window.
+type NodeMetrics struct {
+	Metadata Meta `json:"metadata"`
+	Usage    struct {
+		CPU    string `json:"cpu"`
+		Memory string `json:"memory"`
+	} `json:"usage"`
+}
+
+// Name is the node's name.
+func (n NodeMetrics) Name() string { return n.Metadata.Name }
+
+// Used parses CPU (millicores) and Memory (bytes) from Usage.
+func (n NodeMetrics) Used() Usage {
+	cpu, _ := ParseQuantity(n.Usage.CPU)
+	mem, _ := ParseQuantity(n.Usage.Memory)
+	return Usage{MilliCPU: cpu * 1000, Memory: int64(math.Round(mem))}
+}
+
+// NodeMetrics lists node resource usage from metrics-server.
+func (c *Client) NodeMetrics(ctx context.Context) ([]NodeMetrics, error) {
+	var list struct {
+		Items []NodeMetrics `json:"items"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/apis/metrics.k8s.io/v1beta1/nodes", &list); err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
 // PodMetrics lists what every pod uses, from the metrics API that
 // metrics-server serves. Without metrics-server, or while it has yet to
 // take its first samples, the API server answers with an error: 404 or

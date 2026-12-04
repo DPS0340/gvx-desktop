@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -65,9 +67,9 @@ func kubePage(view int) string {
 }
 
 // clusterPage reports whether page shows what runs in the cluster: its
-// pods, workloads or services, which need it running.
+// pods, workloads, services, ingresses or config/storage resources.
 func clusterPage(page string) bool {
-	return page == PagePods || page == PageWorkloads || page == PageServices
+	return page == PagePods || page == PageWorkloads || page == PageServices || page == PageIngresses || page == PageKubeResources
 }
 
 // ShowWorkloadPods opens the Sandboxes page on the pods of a workload:
@@ -86,7 +88,7 @@ func (m *Model) ShowWorkloadPods(w kubeapi.Workload) {
 
 // kindOrder puts the kinds as kubectl get all lists them.
 func kindOrder(kind string) int {
-	return slices.Index([]string{kubeapi.KindDeployment, kubeapi.KindStatefulSet, kubeapi.KindDaemonSet, kubeapi.KindJob}, kind)
+	return slices.Index([]string{kubeapi.KindDeployment, kubeapi.KindStatefulSet, kubeapi.KindDaemonSet, kubeapi.KindJob, kubeapi.KindCronJob}, kind)
 }
 
 // sortWorkloads puts the user's namespaces first, then the system's, each
@@ -153,6 +155,12 @@ func workloadHealth(w kubeapi.Workload, pods []kubeapi.Pod) (h kubeapi.Health, w
 		return h, tr("Complete")
 	case h == kubeapi.Failing && w.Kind == kubeapi.KindJob:
 		return h, trn(w.Failed, "Failed: %d pod failed", "Failed: %d pods failed")
+	case w.Kind == kubeapi.KindCronJob && w.Suspend:
+		return h, tr("Suspended")
+	case w.Kind == kubeapi.KindCronJob && w.Active > 0:
+		return h, trn(w.Active, "%d active job", "%d active jobs")
+	case w.Kind == kubeapi.KindCronJob:
+		return h, tr("Scheduled: %s", w.Schedule)
 	case h == kubeapi.Unknown:
 		return h, tr("Scaled to 0")
 	}
@@ -204,6 +212,175 @@ func (m *Model) AskRestart(w kubeapi.Workload) {
 		})
 }
 
+// TriggerCronJob manually creates a Job from a CronJob.
+func (m *Model) TriggerCronJob(w kubeapi.Workload) {
+	if !w.Triggerable() {
+		return
+	}
+	if m.Offline {
+		m.toastOK(tr("Triggered %s", w.Name()), "")
+		return
+	}
+	file := m.activeKubeconfig()
+	var jobName string
+	m.async(func(ctx context.Context) error {
+		c, err := kubeapi.Open(file)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		jobName, err = c.TriggerCronJob(ctx, w.Namespace(), w.Name())
+		return err
+	}, func(err error) {
+		if err != nil {
+			m.toastError(tr("Could not trigger %s", w.Name()), err)
+			return
+		}
+		m.toastOK(tr("Triggered %s", w.Name()), tr("Created Job %s", jobName))
+		m.LoadPods()
+	})
+}
+
+// SetNodeSchedulable cordons or uncordons a Kubernetes node.
+func (m *Model) SetNodeSchedulable(nodeName string, schedulable bool) {
+	if nodeName == "" {
+		return
+	}
+	title := tr("Could not cordon %s", nodeName)
+	doneMsg := tr("Cordoned %s", nodeName)
+	if schedulable {
+		title = tr("Could not uncordon %s", nodeName)
+		doneMsg = tr("Uncordoned %s", nodeName)
+	}
+	if m.Offline {
+		m.toastOK(doneMsg, "")
+		return
+	}
+	file := m.activeKubeconfig()
+	m.async(func(ctx context.Context) error {
+		c, err := kubeapi.Open(file)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return c.SetNodeSchedulable(ctx, nodeName, schedulable)
+	}, func(err error) {
+		if err != nil {
+			m.toastError(title, err)
+			return
+		}
+		m.toastOK(doneMsg, "")
+		m.LoadPods()
+	})
+}
+
+// AskDrainNode confirms and drains non-DaemonSet pods off nodeName.
+func (m *Model) AskDrainNode(nodeName string) {
+	if nodeName == "" {
+		return
+	}
+	m.Confirm(
+		tr("Drain node %s?", nodeName),
+		tr("Cordons the node and evicts non-DaemonSet pods so they reschedule elsewhere."),
+		tr("Drain"),
+		func() {
+			if m.Offline {
+				m.toastOK(tr("Drained %s", nodeName), "")
+				return
+			}
+			file := m.activeKubeconfig()
+			var evicted int
+			m.async(func(ctx context.Context) error {
+				c, err := kubeapi.Open(file)
+				if err != nil {
+					return err
+				}
+				defer c.Close()
+				ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				evicted, err = c.DrainNode(ctx, nodeName)
+				return err
+			}, func(err error) {
+				if err != nil {
+					m.toastError(tr("Could not drain %s", nodeName), err)
+					return
+				}
+				m.toastOK(tr("Drained %s", nodeName), trn(evicted, "Evicted %d pod", "Evicted %d pods"))
+				m.LoadPods()
+			})
+		},
+	)
+}
+
+func (m *Model) AskDeleteIngress(ing kubeapi.Ingress) {
+	m.Confirm(tr("Delete Ingress %s?", ing.Name()), tr("Removes the Ingress rule from namespace %s.", ing.Namespace()), tr("Delete"), func() {
+		m.kubeDo(tr("Could not delete %s", ing.Name()), func(ctx context.Context, c *kubeapi.Client) error {
+			return c.DeleteIngress(ctx, ing.Namespace(), ing.Name())
+		})
+	})
+}
+
+func (m *Model) AskDeleteConfigMap(cm kubeapi.ConfigMap) {
+	m.Confirm(tr("Delete ConfigMap %s?", cm.Name()), tr("Removes the ConfigMap from namespace %s.", cm.Namespace()), tr("Delete"), func() {
+		m.kubeDo(tr("Could not delete %s", cm.Name()), func(ctx context.Context, c *kubeapi.Client) error {
+			return c.DeleteConfigMap(ctx, cm.Namespace(), cm.Name())
+		})
+	})
+}
+
+func (m *Model) AskDeleteSecret(sec kubeapi.Secret) {
+	m.Confirm(tr("Delete Secret %s?", sec.Name()), tr("Removes the Secret from namespace %s.", sec.Namespace()), tr("Delete"), func() {
+		m.kubeDo(tr("Could not delete %s", sec.Name()), func(ctx context.Context, c *kubeapi.Client) error {
+			return c.DeleteSecret(ctx, sec.Namespace(), sec.Name())
+		})
+	})
+}
+
+func (m *Model) AskDeletePVC(pvc kubeapi.PersistentVolumeClaim) {
+	m.Confirm(tr("Delete PVC %s?", pvc.Name()), tr("Removes the PersistentVolumeClaim from namespace %s.", pvc.Namespace()), tr("Delete"), func() {
+		m.kubeDo(tr("Could not delete %s", pvc.Name()), func(ctx context.Context, c *kubeapi.Client) error {
+			return c.DeletePVC(ctx, pvc.Namespace(), pvc.Name())
+		})
+	})
+}
+
+func (m *Model) OpenSecretInspector(sec kubeapi.Secret) {
+	m.SecretViewTarget.Set(sec)
+	m.SecretViewOpen.Set(true)
+}
+
+func ingressesEqual(a, b Listing[kubeapi.Ingress]) bool {
+	return a.Err == b.Err && a.Loaded == b.Loaded && slices.EqualFunc(a.Items, b.Items, kubeapi.Ingress.Equal)
+}
+
+func configMapsEqual(a, b Listing[kubeapi.ConfigMap]) bool {
+	return a.Err == b.Err && a.Loaded == b.Loaded && slices.EqualFunc(a.Items, b.Items, kubeapi.ConfigMap.Equal)
+}
+
+func secretsEqual(a, b Listing[kubeapi.Secret]) bool {
+	return a.Err == b.Err && a.Loaded == b.Loaded && slices.EqualFunc(a.Items, b.Items, kubeapi.Secret.Equal)
+}
+
+func pvcsEqual(a, b Listing[kubeapi.PersistentVolumeClaim]) bool {
+	return a.Err == b.Err && a.Loaded == b.Loaded && slices.EqualFunc(a.Items, b.Items, kubeapi.PersistentVolumeClaim.Equal)
+}
+
+func nodeUsageEqual(a, b map[string]kubeapi.Usage) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
 // AskDeleteWorkload confirms and deletes a workload, with its pods.
 func (m *Model) AskDeleteWorkload(w kubeapi.Workload) {
 	n := len(ownedPods(ggui.Peek(m.Pods).Items, refOf(w)))
@@ -229,7 +406,7 @@ func (m *Model) kubeDo(title string, work func(ctx context.Context, c *kubeapi.C
 	if m.Offline {
 		return
 	}
-	file := recipes.Kubeconfig()
+	file := m.activeKubeconfig()
 	m.async(func(ctx context.Context) error {
 		c, err := kubeapi.Open(file)
 		if err != nil {
@@ -406,14 +583,22 @@ type clusterList struct {
 	pods                  []kubeapi.Pod
 	workloads             []kubeapi.Workload
 	services              []kubeapi.Service
+	ingresses             []kubeapi.Ingress
+	configMaps            []kubeapi.ConfigMap
+	secrets               []kubeapi.Secret
+	pvcs                  []kubeapi.PersistentVolumeClaim
 	metrics               []kubeapi.PodMetrics
+	nodeMetrics           []kubeapi.NodeMetrics
 	podsErr, wlErr, svErr error
+	ingErr                error
+	cmErr, secErr, pvcErr error
 	metricsErr            error
+	nodeMetricsErr        error
 }
 
-// listCluster reads the pods, and the workloads, services and what the
-// pods use when asked to, all at once.
-func listCluster(ctx context.Context, c *kubeapi.Client, workloads, services, metrics bool) clusterList {
+// listCluster reads the pods, and the workloads, services, ingresses, config
+// resources, and metrics when asked to, all at once.
+func listCluster(ctx context.Context, c *kubeapi.Client, workloads, services, ingresses, resources, metrics, nodeMetrics bool) clusterList {
 	var l clusterList
 	var wg sync.WaitGroup
 	if workloads {
@@ -422,20 +607,37 @@ func listCluster(ctx context.Context, c *kubeapi.Client, workloads, services, me
 	if services {
 		wg.Go(func() { l.services, l.svErr = c.Services(ctx) })
 	}
+	if ingresses {
+		wg.Go(func() { l.ingresses, l.ingErr = c.Ingresses(ctx) })
+	}
+	if resources {
+		wg.Go(func() { l.configMaps, l.cmErr = c.ConfigMaps(ctx) })
+		wg.Go(func() { l.secrets, l.secErr = c.Secrets(ctx) })
+		wg.Go(func() { l.pvcs, l.pvcErr = c.PVCs(ctx) })
+	}
 	if metrics {
 		wg.Go(func() { l.metrics, l.metricsErr = c.PodMetrics(ctx) })
+	}
+	if nodeMetrics {
+		wg.Go(func() { l.nodeMetrics, l.nodeMetricsErr = c.NodeMetrics(ctx) })
 	}
 	l.pods, l.podsErr = c.Pods(ctx)
 	wg.Wait()
 	return l
 }
 
-// setDetails keeps what a refresh read of the workloads and services, and
-// of what the pods use. Without metrics-server, or before it has its
-// first samples, they use what no one knows: the page shows a dash.
-func (m *Model) setDetails(l clusterList, workloads, services, metrics bool) {
+// setDetails keeps what a refresh read of the workloads, services, ingresses,
+// config resources, and metrics.
+func (m *Model) setDetails(l clusterList, workloads, services, ingresses, resources, metrics, nodeMetrics bool) {
 	if metrics {
 		m.PodUsage.Set(podUses(l.metrics))
+	}
+	if nodeMetrics && l.nodeMetricsErr == nil {
+		nu := make(map[string]kubeapi.Usage, len(l.nodeMetrics))
+		for _, nm := range l.nodeMetrics {
+			nu[nm.Name()] = nm.Used()
+		}
+		m.NodeUsage.Set(nu)
 	}
 	if workloads {
 		wl := Listing[kubeapi.Workload]{Items: sortWorkloads(l.workloads), Loaded: true}
@@ -451,13 +653,518 @@ func (m *Model) setDetails(l clusterList, workloads, services, metrics bool) {
 		}
 		m.Services.Set(sv)
 	}
+	if ingresses {
+		ig := Listing[kubeapi.Ingress]{Items: l.ingresses, Loaded: true}
+		if l.ingErr != nil {
+			ig.Err = l.ingErr.Error()
+		}
+		m.Ingresses.Set(ig)
+	}
+	if resources {
+		cm := Listing[kubeapi.ConfigMap]{Items: l.configMaps, Loaded: true}
+		if l.cmErr != nil {
+			cm.Err = l.cmErr.Error()
+		}
+		m.ConfigMaps.Set(cm)
+
+		sec := Listing[kubeapi.Secret]{Items: l.secrets, Loaded: true}
+		if l.secErr != nil {
+			sec.Err = l.secErr.Error()
+		}
+		m.Secrets.Set(sec)
+
+		pvc := Listing[kubeapi.PersistentVolumeClaim]{Items: l.pvcs, Loaded: true}
+		if l.pvcErr != nil {
+			pvc.Err = l.pvcErr.Error()
+		}
+		m.PVCs.Set(pvc)
+	}
 }
 
 // clearCluster forgets what was read of the cluster, as it stops.
 func (m *Model) clearCluster() {
+	m.stopPodLogStream()
 	m.Pods.Set(Listing[kubeapi.Pod]{})
+	m.PodEvents.Set(Listing[kubeapi.Event]{})
+	m.PodYAML.Set(YAMLState{})
 	m.Workloads.Set(Listing[kubeapi.Workload]{})
 	m.Services.Set(Listing[kubeapi.Service]{})
+	m.Ingresses.Set(Listing[kubeapi.Ingress]{})
+	m.ConfigMaps.Set(Listing[kubeapi.ConfigMap]{})
+	m.Secrets.Set(Listing[kubeapi.Secret]{})
+	m.PVCs.Set(Listing[kubeapi.PersistentVolumeClaim]{})
 	m.PodUsage.Set(nil)
+	m.NodeUsage.Set(nil)
 	m.KubeNodes.Set(nil)
+}
+
+// ---- Namespaces, sorting, YAML, Apply -----------------------------------
+
+// kubeNamespaces lists all unique namespaces present in pods, workloads and
+// services, user namespaces first then system namespaces, sorted alphabetically.
+func kubeNamespaces(pods []kubeapi.Pod, workloads []kubeapi.Workload, services []kubeapi.Service, includeSystem bool) []string {
+	seen := map[string]bool{}
+	add := func(ns string) {
+		if ns == "" {
+			return
+		}
+		if !includeSystem && systemNamespace(ns) {
+			return
+		}
+		seen[ns] = true
+	}
+	for _, p := range pods {
+		add(p.Namespace())
+	}
+	for _, w := range workloads {
+		add(w.Namespace())
+	}
+	for _, s := range services {
+		add(s.Namespace())
+	}
+	out := make([]string, 0, len(seen))
+	for ns := range seen {
+		out = append(out, ns)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		sa, sb := systemNamespace(a), systemNamespace(b)
+		if sa != sb {
+			if sa {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a, b)
+	})
+	return out
+}
+
+func namespaceWorkloads(list []kubeapi.Workload, ns string) []kubeapi.Workload {
+	if ns == "" {
+		return list
+	}
+	var out []kubeapi.Workload
+	for _, w := range list {
+		if w.Namespace() == ns {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func namespaceServices(list []kubeapi.Service, ns string) []kubeapi.Service {
+	if ns == "" {
+		return list
+	}
+	var out []kubeapi.Service
+	for _, s := range list {
+		if s.Namespace() == ns {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+const (
+	WorkloadSortKind      = "kind"
+	WorkloadSortName      = "name"
+	WorkloadSortNamespace = "namespace"
+	WorkloadSortReady     = "ready"
+	WorkloadSortAge       = "age"
+)
+
+const (
+	ServiceSortName      = "name"
+	ServiceSortNamespace = "namespace"
+	ServiceSortType      = "type"
+	ServiceSortClusterIP = "clusterIP"
+	ServiceSortAge       = "age"
+)
+
+const (
+	NodeSortName    = "name"
+	NodeSortRole    = "role"
+	NodeSortAddress = "address"
+	NodeSortStatus  = "status"
+	NodeSortVersion = "version"
+)
+
+func (m *Model) ToggleWorkloadSort(key string) {
+	defaultDesc := key == WorkloadSortAge || key == WorkloadSortReady
+	m.WorkloadSort.Set(nextTableSort(ggui.Peek(m.WorkloadSort), key, defaultDesc))
+}
+
+func (m *Model) ToggleServiceSort(key string) {
+	defaultDesc := key == ServiceSortAge
+	m.ServiceSort.Set(nextTableSort(ggui.Peek(m.ServiceSort), key, defaultDesc))
+}
+
+func (m *Model) ToggleNodeSort(key string) {
+	m.NodeSort.Set(nextTableSort(ggui.Peek(m.NodeSort), key, false))
+}
+
+func sortWorkloadsBy(list []kubeapi.Workload, s TableSort) []kubeapi.Workload {
+	if s.Key == "" {
+		return list
+	}
+	out := slices.Clone(list)
+	slices.SortStableFunc(out, func(a, b kubeapi.Workload) int {
+		var d int
+		switch s.Key {
+		case WorkloadSortKind:
+			d = cmp.Compare(kindOrder(a.Kind), kindOrder(b.Kind))
+		case WorkloadSortName:
+			d = strings.Compare(strings.ToLower(a.Name()), strings.ToLower(b.Name()))
+		case WorkloadSortNamespace:
+			d = strings.Compare(a.Namespace(), b.Namespace())
+		case WorkloadSortReady:
+			d = cmp.Compare(a.Ready, b.Ready)
+			if d == 0 {
+				d = cmp.Compare(a.Desired, b.Desired)
+			}
+		case WorkloadSortAge:
+			d = a.Metadata.Created.Compare(b.Metadata.Created)
+		}
+		if d == 0 {
+			d = strings.Compare(a.Key(), b.Key())
+		}
+		if s.Desc {
+			return -d
+		}
+		return d
+	})
+	return out
+}
+
+func sortServicesBy(list []kubeapi.Service, s TableSort) []kubeapi.Service {
+	if s.Key == "" {
+		return list
+	}
+	out := slices.Clone(list)
+	slices.SortStableFunc(out, func(a, b kubeapi.Service) int {
+		var d int
+		switch s.Key {
+		case ServiceSortName:
+			d = strings.Compare(strings.ToLower(a.Name()), strings.ToLower(b.Name()))
+		case ServiceSortNamespace:
+			d = strings.Compare(a.Namespace(), b.Namespace())
+		case ServiceSortType:
+			d = strings.Compare(a.Spec.Type, b.Spec.Type)
+		case ServiceSortClusterIP:
+			d = strings.Compare(a.Spec.ClusterIP, b.Spec.ClusterIP)
+		case ServiceSortAge:
+			d = a.Metadata.Created.Compare(b.Metadata.Created)
+		}
+		if d == 0 {
+			d = strings.Compare(a.Key(), b.Key())
+		}
+		if s.Desc {
+			return -d
+		}
+		return d
+	})
+	return out
+}
+
+func sortNodesBy(list []ClusterNode, s TableSort) []ClusterNode {
+	if s.Key == "" {
+		return list
+	}
+	out := slices.Clone(list)
+	slices.SortStableFunc(out, func(a, b ClusterNode) int {
+		var d int
+		switch s.Key {
+		case NodeSortName:
+			d = strings.Compare(strings.ToLower(a.Row.Spec.Name), strings.ToLower(b.Row.Spec.Name))
+		case NodeSortRole:
+			ra, rb := 1, 1
+			if a.Server {
+				ra = 0
+			}
+			if b.Server {
+				rb = 0
+			}
+			d = cmp.Compare(ra, rb)
+		case NodeSortAddress:
+			d = strings.Compare(a.Addr, b.Addr)
+		case NodeSortStatus:
+			sa, sb := nodeSortRank(a), nodeSortRank(b)
+			d = cmp.Compare(sa, sb)
+		case NodeSortVersion:
+			d = strings.Compare(a.Version, b.Version)
+		}
+		if d == 0 {
+			d = strings.Compare(a.Row.Spec.Name, b.Row.Spec.Name)
+		}
+		if s.Desc {
+			return -d
+		}
+		return d
+	})
+	return out
+}
+
+func nodeSortRank(n ClusterNode) int {
+	switch {
+	case n.Ready:
+		return 0
+	case n.Registered:
+		return 1
+	case n.Row.State.Status.Active():
+		return 2
+	default:
+		return 3
+	}
+}
+
+// OpenResourceYAML fetches and displays clean YAML for a Kubernetes resource.
+func (m *Model) OpenResourceYAML(kind, namespace, name string) {
+	title := kind + " " + name
+	if namespace != "" {
+		title = kind + " " + namespace + "/" + name
+	}
+	m.YAMLViewTitle.Set(title)
+	m.YAMLViewText.Set("")
+	m.YAMLViewErr.Set("")
+	m.YAMLViewLoading.Set(true)
+	m.YAMLViewOpen.Set(true)
+	if m.Offline {
+		m.YAMLViewLoading.Set(false)
+		m.YAMLViewText.Set(fmt.Sprintf("apiVersion: v1\nkind: %s\nmetadata:\n  name: %s\n  namespace: %s\n", kind, name, namespace))
+		return
+	}
+	file := m.activeKubeconfig()
+	var text string
+	m.async(func(ctx context.Context) error {
+		c, err := kubeapi.Open(file)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		text, err = c.ObjectYAML(ctx, kind, namespace, name)
+		return err
+	}, func(err error) {
+		m.YAMLViewLoading.Set(false)
+		if err != nil {
+			m.YAMLViewErr.Set(err.Error())
+			return
+		}
+		m.YAMLViewText.Set(text)
+	})
+}
+
+// OpenApplyYAML opens the Apply YAML manifest dialog.
+func (m *Model) OpenApplyYAML() {
+	m.ApplyYAMLErr.Set("")
+	m.ApplyYAMLBusy.Set(false)
+	m.ApplyYAMLOpen.Set(true)
+}
+
+// LoadApplyYAMLFile reads a local YAML file into the Apply YAML editor.
+func (m *Model) LoadApplyYAMLFile(path string) {
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		m.ApplyYAMLErr.Set(err.Error())
+		return
+	}
+	m.ApplyYAMLErr.Set("")
+	m.ApplyYAMLText.Set(string(data))
+}
+
+// SubmitApplyYAML applies the YAML manifest(s) in ApplyYAMLText via Server-Side Apply.
+func (m *Model) SubmitApplyYAML() {
+	raw := strings.TrimSpace(ggui.Peek(m.ApplyYAMLText))
+	if raw == "" || ggui.Peek(m.ApplyYAMLBusy) {
+		return
+	}
+	m.ApplyYAMLErr.Set("")
+	if m.Offline {
+		m.ApplyYAMLOpen.Set(false)
+		m.toastOK(tr("Manifest applied"), "")
+		return
+	}
+	m.ApplyYAMLBusy.Set(true)
+	file := m.activeKubeconfig()
+	var results []kubeapi.ApplyResult
+	m.async(func(ctx context.Context) error {
+		c, err := kubeapi.Open(file)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		results, err = c.ApplyYAML(ctx, raw)
+		return err
+	}, func(err error) {
+		m.ApplyYAMLBusy.Set(false)
+		if err != nil {
+			m.ApplyYAMLErr.Set(err.Error())
+			return
+		}
+		m.ApplyYAMLOpen.Set(false)
+		m.ApplyYAMLText.Set("")
+		m.toastOK(trn(len(results), "Applied %d resource", "Applied %d resources"), "")
+		m.LoadPods()
+	})
+}
+
+// ---- Multi-cluster & kind.yaml import -----------------------------------
+
+func (m *Model) activeClusterName() string {
+	if name := strings.TrimSpace(ggui.Peek(m.ActiveCluster)); name != "" {
+		return name
+	}
+	return recipes.DefaultClusterName
+}
+
+func (m *Model) activeKubeconfig() string {
+	return recipes.ClusterKubeconfig(m.activeClusterName())
+}
+
+func (m *Model) activeClusterRow(rows []Row) (Row, bool) {
+	want := m.activeClusterName()
+	var fallback Row
+	hasFallback := false
+	for _, r := range rows {
+		if r.Spec.Recipe != recipes.Kubernetes {
+			continue
+		}
+		if recipes.ClusterNameOf(r.Spec) == want {
+			return r, true
+		}
+		if !hasFallback {
+			fallback, hasFallback = r, true
+		}
+	}
+	return fallback, hasFallback
+}
+
+// SelectCluster switches the Kubernetes views to cluster name and reloads.
+func (m *Model) SelectCluster(name string) {
+	name = recipes.SanitizeClusterName(name)
+	if name == "" {
+		name = recipes.DefaultClusterName
+	}
+	if ggui.Peek(m.ActiveCluster) == name {
+		return
+	}
+	m.ActiveCluster.Set(name)
+	m.clearCluster()
+	m.podsAnswered = false
+	m.CheckKubeconfig()
+	m.LoadPods()
+}
+
+// OpenNewCluster opens the create-cluster / kind.yaml import dialog.
+func (m *Model) OpenNewCluster() {
+	set := ggui.Peek(m.Settings)
+	img := strings.TrimSpace(set.K3sImage)
+	if img == "" {
+		img = recipes.K3sImage
+	}
+	m.NewClusterName.Set("")
+	m.NewClusterImage.Set(img)
+	m.NewClusterServiceLB.Set(set.K3sServiceLB)
+	m.NewClusterTraefik.Set(set.K3sTraefik)
+	m.NewClusterPorts.Set("")
+	m.NewClusterMounts.Set("")
+	m.NewClusterWarnings.Set(nil)
+	m.NewClusterErr.Set("")
+	m.NewClusterOpen.Set(true)
+}
+
+// ImportKindYAMLFile reads a Kind Cluster YAML file and populates the new-cluster dialog.
+func (m *Model) ImportKindYAMLFile(path string) {
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		m.NewClusterErr.Set(err.Error())
+		return
+	}
+	res, err := recipes.ParseKindConfig(string(data))
+	if err != nil {
+		m.NewClusterErr.Set(err.Error())
+		return
+	}
+	m.NewClusterErr.Set("")
+	if res.Config.Name != "" {
+		m.NewClusterName.Set(res.Config.Name)
+	}
+	if res.Config.Image != "" {
+		m.NewClusterImage.Set(res.Config.Image)
+	}
+	m.NewClusterPorts.Set(strings.Join(res.Config.ExtraPorts, "\n"))
+	var mountLines []string
+	for _, mt := range res.Config.ExtraMounts {
+		line := mt.Source + ":" + mt.Target
+		if mt.ReadOnly {
+			line += ":ro"
+		}
+		mountLines = append(mountLines, line)
+	}
+	m.NewClusterMounts.Set(strings.Join(mountLines, "\n"))
+	m.NewClusterWarnings.Set(res.Warnings)
+}
+
+// SubmitNewCluster validates and creates a new k3s cluster sandbox and starts it.
+func (m *Model) SubmitNewCluster() {
+	name := recipes.SanitizeClusterName(ggui.Peek(m.NewClusterName))
+	if name == "" {
+		m.NewClusterErr.Set(tr("Enter a cluster name."))
+		return
+	}
+	specs := ggui.Peek(m.Specs)
+	if _, exists := recipes.ClusterServerSpec(specs, name); exists {
+		m.NewClusterErr.Set(tr("A cluster named %s already exists.", name))
+		return
+	}
+	var extraPorts []string
+	for line := range strings.SplitSeq(ggui.Peek(m.NewClusterPorts), "\n") {
+		if p := strings.TrimSpace(line); p != "" {
+			extraPorts = append(extraPorts, p)
+		}
+	}
+	var extraMounts []sandbox.Mount
+	for line := range strings.SplitSeq(ggui.Peek(m.NewClusterMounts), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, ":")
+		if len(parts) < 2 {
+			m.NewClusterErr.Set(tr("Invalid bind mount %q (use host:container[:ro]).", line))
+			return
+		}
+		mt := sandbox.Mount{
+			Type:     sandbox.MountBind,
+			Source:   strings.TrimSpace(parts[0]),
+			Target:   strings.TrimSpace(parts[1]),
+			ReadOnly: len(parts) >= 3 && strings.TrimSpace(parts[2]) == "ro",
+		}
+		extraMounts = append(extraMounts, mt)
+	}
+	spec := recipes.NewClusterServer(recipes.ClusterConfig{
+		Name:        name,
+		Image:       ggui.Peek(m.NewClusterImage),
+		ServiceLB:   ggui.Peek(m.NewClusterServiceLB),
+		Traefik:     ggui.Peek(m.NewClusterTraefik),
+		ExtraPorts:  extraPorts,
+		ExtraMounts: extraMounts,
+	}, specs)
+	spec.Name = uniqueName(specs, spec.Name)
+	m.saveSpecs(append(slices.Clone(specs), spec))
+	m.NewClusterOpen.Set(false)
+	m.ActiveCluster.Set(name)
+	m.clearCluster()
+	m.podsAnswered = false
+	m.StartSandbox(spec.ID)
+	m.toastOK(tr("Created cluster %s", name), tr("API server on 127.0.0.1:%d", recipes.ClusterAPIPort(spec)))
 }

@@ -53,6 +53,8 @@ type Settings struct {
 	DockerEndpoint string `json:"dockerEndpoint,omitempty"` // how the app serves the Docker API: socket, tcp; empty: the system's default
 	DockerPort     int    `json:"dockerPort,omitempty"`     // the host port of a tcp endpoint; 0: 2375
 	K3sServiceLB   bool   `json:"k3sServiceLB,omitempty"`   // the Kubernetes recipe runs k3s's load balancer, ServiceLB
+	K3sTraefik     bool   `json:"k3sTraefik,omitempty"`     // the Kubernetes recipe runs k3s's bundled Traefik ingress controller
+	K3sImage       string `json:"k3sImage,omitempty"`       // rancher/k3s image tag for the Kubernetes cluster; empty: recipes.K3sImage
 	UpdateChannel  string `json:"updateChannel,omitempty"`  // where rungv is updated from: release (default), source
 	RungvGPU       bool   `json:"rungvGpu,omitempty"`       // prefer darwin/arm64 -ext build and install gvx-gpu-renderer
 	SourceRepo     string `json:"sourceRepo,omitempty"`     // git repository for building rungv from source; empty: gfire-sigs/gvx

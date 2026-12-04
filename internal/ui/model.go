@@ -39,20 +39,22 @@ import (
 
 // Pages of the sidebar.
 const (
-	PageDashboard  = "dashboard"
-	PageSandboxes  = "sandboxes"
-	PageContainers = "containers"
-	PageNetworks   = "networks"
-	PagePods       = "pods"
-	PageWorkloads  = "workloads"
-	PageServices   = "services"
-	PageImages     = "images"
-	PageBuilds     = "builds"
-	PageVolumes    = "volumes"
-	PageSnapshots  = "snapshots"
-	PageDocker     = "docker"
-	PageKubernetes = "kubernetes"
-	PageSettings   = "settings"
+	PageDashboard     = "dashboard"
+	PageSandboxes     = "sandboxes"
+	PageContainers    = "containers"
+	PageNetworks      = "networks"
+	PagePods          = "pods"
+	PageWorkloads     = "workloads"
+	PageServices      = "services"
+	PageIngresses     = "ingresses"
+	PageKubeResources = "kube-resources"
+	PageImages        = "images"
+	PageBuilds        = "builds"
+	PageVolumes       = "volumes"
+	PageSnapshots     = "snapshots"
+	PageDocker        = "docker"
+	PageKubernetes    = "kubernetes"
+	PageSettings      = "settings"
 	// PageLabs holds what is still experimental, above Extensions and Settings in
 	// the sidebar.
 	PageLabs = "labs"
@@ -255,6 +257,10 @@ type Model struct {
 	PodContainer    *ggui.StateValue[string]
 	PodLogContainer *ggui.DerivedValue[string]
 	PodLogs         *ggui.StateValue[ContainerLogs]
+	PodLogPrevious  *ggui.StateValue[bool]
+	PodLogFollow    *ggui.StateValue[bool]
+	PodEvents       *ggui.StateValue[Listing[kubeapi.Event]]
+	PodYAML         *ggui.StateValue[YAMLState]
 	// PodOwner is the workload whose pods alone the Pods page shows, if
 	// one is set.
 	PodOwner *ggui.StateValue[WorkloadRef]
@@ -262,8 +268,45 @@ type Model struct {
 	// page shows them; the queries filter their tables.
 	Workloads     *ggui.StateValue[Listing[kubeapi.Workload]]
 	Services      *ggui.StateValue[Listing[kubeapi.Service]]
+	Ingresses     *ggui.StateValue[Listing[kubeapi.Ingress]]
+	ConfigMaps    *ggui.StateValue[Listing[kubeapi.ConfigMap]]
+	Secrets       *ggui.StateValue[Listing[kubeapi.Secret]]
+	PVCs          *ggui.StateValue[Listing[kubeapi.PersistentVolumeClaim]]
+	NodeUsage     *ggui.StateValue[map[string]kubeapi.Usage]
 	WorkloadQuery *ggui.StateValue[string]
 	ServiceQuery  *ggui.StateValue[string]
+	IngressQuery  *ggui.StateValue[string]
+	KubeResQuery  *ggui.StateValue[string]
+	KubeResKind   *ggui.StateValue[int]
+	KubeNamespace *ggui.StateValue[string]
+	WorkloadSort  *ggui.StateValue[TableSort]
+	ServiceSort   *ggui.StateValue[TableSort]
+	NodeSort      *ggui.StateValue[TableSort]
+	// Secret inspector dialog.
+	SecretViewOpen   *ggui.StateValue[bool]
+	SecretViewTarget *ggui.StateValue[kubeapi.Secret]
+	// Multi-cluster selection and "+ New cluster" / kind.yaml import dialog.
+	ActiveCluster       *ggui.StateValue[string]
+	NewClusterOpen      *ggui.StateValue[bool]
+	NewClusterName      *ggui.StateValue[string]
+	NewClusterImage     *ggui.StateValue[string]
+	NewClusterServiceLB *ggui.StateValue[bool]
+	NewClusterTraefik   *ggui.StateValue[bool]
+	NewClusterPorts     *ggui.StateValue[string]
+	NewClusterMounts    *ggui.StateValue[string]
+	NewClusterWarnings  *ggui.StateValue[[]string]
+	NewClusterErr       *ggui.StateValue[string]
+	// Resource YAML viewer dialog (for Workloads, Services, Nodes).
+	YAMLViewOpen    *ggui.StateValue[bool]
+	YAMLViewTitle   *ggui.StateValue[string]
+	YAMLViewText    *ggui.StateValue[string]
+	YAMLViewErr     *ggui.StateValue[string]
+	YAMLViewLoading *ggui.StateValue[bool]
+	// Apply YAML dialog.
+	ApplyYAMLOpen *ggui.StateValue[bool]
+	ApplyYAMLText *ggui.StateValue[string]
+	ApplyYAMLBusy *ggui.StateValue[bool]
+	ApplyYAMLErr  *ggui.StateValue[string]
 	// What the running sandboxes (by ID), containers (by ID) and pods (by
 	// namespace/name) use, read while a page shows them; see model_usage.go.
 	SandboxUsage   *ggui.StateValue[map[string]Usage]
@@ -421,6 +464,9 @@ type Model struct {
 	logsLoading, logsAgain                     bool                                                                          // LoadContainerLogs runs; it is wanted again after
 	podsLoading, podsAgain                     bool                                                                          // LoadPods runs; it is wanted again after
 	podLogsLoading, podLogsAgain               bool                                                                          // LoadPodLogs runs; it is wanted again after
+	podLogCancel                               context.CancelFunc                                                            // cancels live follow stream for PodLogs
+	podEventsLoading, podEventsAgain           bool                                                                          // LoadPodEvents runs; wanted again after
+	podYAMLLoading, podYAMLAgain               bool                                                                          // LoadPodYAML runs; wanted again after
 	podsAnswered                               bool                                                                          // the cluster's API server answered since it started
 	sandboxUsageLoading                        bool                                                                          // LoadSandboxUsage runs
 	containerUsageLoading                      bool                                                                          // LoadContainerUsage runs
@@ -604,11 +650,48 @@ func NewModel(st store.Store, dataDir string) *Model {
 		PodDetail:           ggui.State(0),
 		PodContainer:        ggui.State(""),
 		PodLogs:             ggui.State(ContainerLogs{}).WithEqual(ContainerLogs.Equal),
+		PodLogPrevious:      ggui.State(false),
+		PodLogFollow:        ggui.State(false),
+		PodEvents:           ggui.State(Listing[kubeapi.Event]{}).WithEqual(eventsEqual),
+		PodYAML:             ggui.State(YAMLState{}),
 		PodOwner:            ggui.State(WorkloadRef{}),
 		Workloads:           ggui.State(Listing[kubeapi.Workload]{}).WithEqual(workloadsEqual),
 		Services:            ggui.State(Listing[kubeapi.Service]{}).WithEqual(servicesEqual),
+		Ingresses:           ggui.State(Listing[kubeapi.Ingress]{}).WithEqual(ingressesEqual),
+		ConfigMaps:          ggui.State(Listing[kubeapi.ConfigMap]{}).WithEqual(configMapsEqual),
+		Secrets:             ggui.State(Listing[kubeapi.Secret]{}).WithEqual(secretsEqual),
+		PVCs:                ggui.State(Listing[kubeapi.PersistentVolumeClaim]{}).WithEqual(pvcsEqual),
+		NodeUsage:           ggui.State(map[string]kubeapi.Usage(nil)).WithEqual(nodeUsageEqual),
 		WorkloadQuery:       ggui.State(""),
 		ServiceQuery:        ggui.State(""),
+		IngressQuery:        ggui.State(""),
+		KubeResQuery:        ggui.State(""),
+		KubeResKind:         ggui.State(0),
+		KubeNamespace:       ggui.State(""),
+		WorkloadSort:        ggui.State(TableSort{}),
+		ServiceSort:         ggui.State(TableSort{}),
+		NodeSort:            ggui.State(TableSort{}),
+		SecretViewOpen:      ggui.State(false),
+		SecretViewTarget:    ggui.State(kubeapi.Secret{}).WithEqual(kubeapi.Secret.Equal),
+		ActiveCluster:       ggui.State(recipes.DefaultClusterName),
+		NewClusterOpen:      ggui.State(false),
+		NewClusterName:      ggui.State(""),
+		NewClusterImage:     ggui.State(recipes.K3sImage),
+		NewClusterServiceLB: ggui.State(false),
+		NewClusterTraefik:   ggui.State(false),
+		NewClusterPorts:     ggui.State(""),
+		NewClusterMounts:    ggui.State(""),
+		NewClusterWarnings:  ggui.State([]string(nil)).WithEqual(slicesEqualStr),
+		NewClusterErr:       ggui.State(""),
+		YAMLViewOpen:        ggui.State(false),
+		YAMLViewTitle:       ggui.State(""),
+		YAMLViewText:        ggui.State(""),
+		YAMLViewErr:         ggui.State(""),
+		YAMLViewLoading:     ggui.State(false),
+		ApplyYAMLOpen:       ggui.State(false),
+		ApplyYAMLText:       ggui.State(""),
+		ApplyYAMLBusy:       ggui.State(false),
+		ApplyYAMLErr:        ggui.State(""),
 		Forwards:            ggui.State([]PortForward(nil)).WithEqual(slices.Equal[[]PortForward]),
 		ForwardOpen:         ggui.State(false),
 		ForwardDraft:        ggui.State(ForwardDraft{}).WithEqual(ForwardDraft.Equal),
@@ -1835,7 +1918,14 @@ func (m *Model) CreateFromRecipe(key string) {
 	var spec sandbox.Spec
 	switch key {
 	case recipes.Kubernetes:
-		spec = recipes.KubernetesNodeWith(ggui.Peek(m.Settings).K3sServiceLB)
+		set := ggui.Peek(m.Settings)
+		spec = recipes.KubernetesNodeWith(set.K3sServiceLB)
+		if set.K3sTraefik {
+			spec = recipes.WithTraefik(spec, true)
+		}
+		if set.K3sImage != "" {
+			spec = recipes.WithK3sImage(spec, set.K3sImage)
+		}
 	case recipes.Registry:
 		spec = recipes.ImageRegistry()
 	default:

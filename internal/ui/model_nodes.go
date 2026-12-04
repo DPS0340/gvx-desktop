@@ -30,15 +30,17 @@ type ClusterNode struct {
 	Server bool
 	// Addr is its address on the nodes' network, "" while it is off it.
 	Addr string
-	// Registered says the API server lists it; Ready and Version are its.
-	Registered, Ready bool
-	Version           string
+	// Registered says the API server lists it; Ready, Unschedulable, NodeName and Version are its.
+	Registered, Ready, Unschedulable bool
+	Version                          string
+	NodeName                         string
 }
 
 // Equal compares two nodes.
 func (n ClusterNode) Equal(o ClusterNode) bool {
 	return n.Row.Equal(o.Row) && n.Server == o.Server && n.Addr == o.Addr &&
-		n.Registered == o.Registered && n.Ready == o.Ready && n.Version == o.Version
+		n.Registered == o.Registered && n.Ready == o.Ready && n.Unschedulable == o.Unschedulable &&
+		n.Version == o.Version && n.NodeName == o.NodeName
 }
 
 // controlPlaneLabel marks a server's node.
@@ -60,7 +62,8 @@ func clusterNodes(rows []Row, kube []kubeapi.Node) []ClusterNode {
 		}
 		for _, k := range kube {
 			if match(k) {
-				n.Registered, n.Ready, n.Version = true, k.Ready(), k.Status.NodeInfo.KubeletVersion
+				n.Registered, n.Ready, n.Unschedulable = true, k.Ready(), k.Unschedulable()
+				n.Version, n.NodeName = k.Status.NodeInfo.KubeletVersion, k.Name()
 				break
 			}
 		}

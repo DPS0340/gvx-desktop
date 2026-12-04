@@ -135,13 +135,30 @@ func podCounts(list []kubeapi.Pod) (running, total, namespaces int) {
 	return running, len(list), len(seen)
 }
 
+// YAMLState holds a fetched Kubernetes resource YAML manifest.
+type YAMLState struct {
+	ID     string
+	Text   string
+	Err    string
+	Loaded bool
+}
+
+func eventsEqual(a, b Listing[kubeapi.Event]) bool {
+	return a.Err == b.Err && a.Loaded == b.Loaded && a.Loading == b.Loading && slices.EqualFunc(a.Items, b.Items, kubeapi.Event.Equal)
+}
+
 // SelectPod shows a pod in the details under the table.
 func (m *Model) SelectPod(key string) {
 	if ggui.Peek(m.SelectedPod) == key {
 		return
 	}
+	m.stopPodLogStream()
 	m.SelectedPod.Set(key)
 	m.PodContainer.Set("")
+	m.PodLogPrevious.Set(false)
+	m.PodLogFollow.Set(false)
+	m.PodEvents.Set(Listing[kubeapi.Event]{})
+	m.PodYAML.Set(YAMLState{})
 }
 
 // ShowPodLogs opens the Pods page on a pod's logs.
@@ -194,7 +211,7 @@ func (m *Model) LoadPods() {
 	if m.Offline {
 		return // the pods shown are made up
 	}
-	row, ok := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes)
+	row, ok := m.activeClusterRow(ggui.Peek(m.Rows))
 	if !ok || row.State.Status != sandbox.Running || row.State.Paused {
 		m.clearCluster()
 		m.PodsWaiting.Set(false)
@@ -209,10 +226,13 @@ func (m *Model) LoadPods() {
 	}
 	m.podsLoading = true
 	started := row.State.StartedAt
-	file := recipes.Kubeconfig()
+	file := m.activeKubeconfig()
 	workloads, services := m.wantsDetails()
+	curPage := ggui.Peek(m.Page)
+	ingresses := curPage == PageIngresses || curPage == PageKubernetes
+	resources := curPage == PageKubeResources
 	metrics := ggui.Untrack(m.wantsPodUsage)
-	nodes := ggui.Peek(m.Page) == PageKubernetes
+	nodes := curPage == PageKubernetes
 	var got clusterList
 	var gotNodes []kubeapi.Node
 	var nodesErr error
@@ -229,7 +249,7 @@ func (m *Model) LoadPods() {
 		defer c.Close()
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		got = listCluster(ctx, c, workloads, services, metrics)
+		got = listCluster(ctx, c, workloads, services, ingresses, resources, metrics, nodes)
 		if nodes {
 			gotNodes, nodesErr = c.Nodes(ctx)
 		}
@@ -241,7 +261,7 @@ func (m *Model) LoadPods() {
 			m.LoadPods()
 			return
 		}
-		if row, ok := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes); !ok || row.State.Status != sandbox.Running || row.State.Paused {
+		if row, ok := m.activeClusterRow(ggui.Peek(m.Rows)); !ok || row.State.Status != sandbox.Running || row.State.Paused {
 			return // the cluster stopped or paused meanwhile, and its list was emptied
 		}
 		m.KubeconfigReady.Set(!noConfig)
@@ -257,7 +277,7 @@ func (m *Model) LoadPods() {
 			l.Err = err.Error()
 		} else {
 			m.podsAnswered = true
-			m.setDetails(got, workloads, services, metrics)
+			m.setDetails(got, workloads, services, ingresses, resources, metrics, nodes)
 			if nodes && nodesErr == nil {
 				m.KubeNodes.Set(gotNodes)
 			}
@@ -269,27 +289,46 @@ func (m *Model) LoadPods() {
 	})
 }
 
-// LoadPodLogs reads the last lines of the chosen container of the chosen
-// pod. Asked for while a reading runs, it reads them again after it.
+func (m *Model) stopPodLogStream() {
+	if m.podLogCancel != nil {
+		m.podLogCancel()
+		m.podLogCancel = nil
+	}
+}
+
+// LoadPodLogs reads (or streams when PodLogFollow is enabled) the logs of
+// the chosen container of the chosen pod.
 func (m *Model) LoadPodLogs() {
 	if m.Offline {
 		return // the lines shown are made up
 	}
 	pod, ctr := ggui.Peek(m.Pod), ggui.Peek(m.PodLogContainer)
+	prev := ggui.Peek(m.PodLogPrevious)
+	follow := ggui.Peek(m.PodLogFollow) && !prev
 	id := podLogsID(pod, ctr)
 	if id == "" || ggui.Peek(m.PodsAccess) != PodsOpen {
+		m.stopPodLogStream()
 		m.PodLogs.Set(ContainerLogs{})
 		return
 	}
+	modeID := id
+	if prev {
+		modeID += ":prev"
+	}
+	if follow {
+		m.startPodLogStream(pod, ctr, modeID)
+		return
+	}
+	m.stopPodLogStream()
 	if m.podLogsLoading {
 		m.podLogsAgain = true
 		return
 	}
 	m.podLogsLoading = true
-	if ggui.Peek(m.PodLogs).ID != id {
-		m.PodLogs.Set(ContainerLogs{ID: id})
+	if ggui.Peek(m.PodLogs).ID != modeID {
+		m.PodLogs.Set(ContainerLogs{ID: modeID})
 	}
-	file := recipes.Kubeconfig()
+	file := m.activeKubeconfig()
 	var lines []kubeapi.LogLine
 	m.async(func(ctx context.Context) error {
 		c, err := kubeapi.Open(file)
@@ -299,7 +338,10 @@ func (m *Model) LoadPodLogs() {
 		defer c.Close()
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		lines, err = c.Logs(ctx, pod.Namespace(), pod.Name(), ctr, podLogTail)
+		lines, err = c.LogsWithOptions(ctx, pod.Namespace(), pod.Name(), ctr, kubeapi.LogOptions{
+			Tail:     podLogTail,
+			Previous: prev,
+		})
 		return err
 	}, func(err error) {
 		m.podLogsLoading = false
@@ -308,10 +350,14 @@ func (m *Model) LoadPodLogs() {
 			m.LoadPodLogs()
 			return
 		}
-		if podLogsID(ggui.Peek(m.Pod), ggui.Peek(m.PodLogContainer)) != id {
+		curID := podLogsID(ggui.Peek(m.Pod), ggui.Peek(m.PodLogContainer))
+		if ggui.Peek(m.PodLogPrevious) {
+			curID += ":prev"
+		}
+		if curID != modeID || ggui.Peek(m.PodLogFollow) {
 			return
 		}
-		l := ContainerLogs{ID: id, Lines: podLogLines(lines), Loaded: true}
+		l := ContainerLogs{ID: modeID, Lines: podLogLines(lines), Loaded: true}
 		if err != nil {
 			l.Err = err.Error()
 		}
@@ -319,10 +365,177 @@ func (m *Model) LoadPodLogs() {
 	})
 }
 
+func (m *Model) startPodLogStream(pod kubeapi.Pod, ctr, modeID string) {
+	m.stopPodLogStream()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.podLogCancel = cancel
+	m.PodLogs.Set(ContainerLogs{ID: modeID, Loaded: true})
+	file := m.activeKubeconfig()
+	go func() {
+		c, err := kubeapi.Open(file)
+		if err != nil {
+			if ctx.Err() == nil {
+				m.post(func() {
+					if m.podLogCancel != nil {
+						m.PodLogs.Set(ContainerLogs{ID: modeID, Loaded: true, Err: err.Error()})
+					}
+				})
+			}
+			return
+		}
+		defer c.Close()
+		var buf []kubeapi.LogLine
+		lastFlush := time.Now()
+		flush := func(final bool) {
+			if len(buf) == 0 && !final {
+				return
+			}
+			batch := slices.Clone(buf)
+			buf = buf[:0]
+			lastFlush = time.Now()
+			m.post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				cur := ggui.Peek(m.PodLogs)
+				if cur.ID != modeID {
+					return
+				}
+				next := append(slices.Clone(cur.Lines), podLogLines(batch)...)
+				if len(next) > 2000 {
+					next = next[len(next)-2000:]
+				}
+				m.PodLogs.Set(ContainerLogs{ID: modeID, Lines: next, Loaded: true})
+			})
+		}
+		err = c.StreamLogs(ctx, pod.Namespace(), pod.Name(), ctr, kubeapi.LogOptions{
+			Tail:   podLogTail,
+			Follow: true,
+		}, func(l kubeapi.LogLine) {
+			buf = append(buf, l)
+			if len(buf) >= 24 || time.Since(lastFlush) >= 120*time.Millisecond {
+				flush(false)
+			}
+		})
+		flush(true)
+		if err != nil && ctx.Err() == nil {
+			m.post(func() {
+				cur := ggui.Peek(m.PodLogs)
+				if cur.ID == modeID {
+					cur.Err = err.Error()
+					m.PodLogs.Set(cur)
+				}
+			})
+		}
+	}()
+}
+
+// LoadPodEvents reads Kubernetes Events for the currently selected pod.
+func (m *Model) LoadPodEvents() {
+	if m.Offline {
+		return
+	}
+	pod := ggui.Peek(m.Pod)
+	if pod.Name() == "" || ggui.Peek(m.PodsAccess) != PodsOpen {
+		m.PodEvents.Set(Listing[kubeapi.Event]{})
+		return
+	}
+	if m.podEventsLoading {
+		m.podEventsAgain = true
+		return
+	}
+	m.podEventsLoading = true
+	file := m.activeKubeconfig()
+	var items []kubeapi.Event
+	m.async(func(ctx context.Context) error {
+		c, err := kubeapi.Open(file)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		items, err = c.ObjectEvents(ctx, pod.Namespace(), pod.Metadata.UID)
+		return err
+	}, func(err error) {
+		m.podEventsLoading = false
+		if m.podEventsAgain {
+			m.podEventsAgain = false
+			m.LoadPodEvents()
+			return
+		}
+		if ggui.Peek(m.Pod).Key() != pod.Key() {
+			return
+		}
+		l := Listing[kubeapi.Event]{Items: items, Loaded: true}
+		if err != nil {
+			l.Err = err.Error()
+		}
+		m.PodEvents.Set(l)
+	})
+}
+
+// LoadPodYAML reads the clean YAML manifest for the currently selected pod.
+func (m *Model) LoadPodYAML() {
+	if m.Offline {
+		return
+	}
+	pod := ggui.Peek(m.Pod)
+	key := pod.Key()
+	if pod.Name() == "" || ggui.Peek(m.PodsAccess) != PodsOpen {
+		m.PodYAML.Set(YAMLState{})
+		return
+	}
+	if m.podYAMLLoading {
+		m.podYAMLAgain = true
+		return
+	}
+	m.podYAMLLoading = true
+	if ggui.Peek(m.PodYAML).ID != key {
+		m.PodYAML.Set(YAMLState{ID: key})
+	}
+	file := m.activeKubeconfig()
+	var text string
+	m.async(func(ctx context.Context) error {
+		c, err := kubeapi.Open(file)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		text, err = c.ObjectYAML(ctx, "Pod", pod.Namespace(), pod.Name())
+		return err
+	}, func(err error) {
+		m.podYAMLLoading = false
+		if m.podYAMLAgain {
+			m.podYAMLAgain = false
+			m.LoadPodYAML()
+			return
+		}
+		if ggui.Peek(m.Pod).Key() != key {
+			return
+		}
+		st := YAMLState{ID: key, Text: text, Loaded: true}
+		if err != nil {
+			st.Err = err.Error()
+		}
+		m.PodYAML.Set(st)
+	})
+}
+
 // followsPodLogs reports whether the chosen pod's logs are on screen, and
 // are to be read as often as the pods are.
 func (m *Model) followsPodLogs() bool {
 	return m.Page.Get() == PagePods && m.PodDetail.Get() == 0 && m.Pod.Get().Name() != ""
+}
+
+func (m *Model) followsPodEvents() bool {
+	return m.Page.Get() == PagePods && m.PodDetail.Get() == 1 && m.Pod.Get().Name() != ""
+}
+
+func (m *Model) followsPodYAML() bool {
+	return m.Page.Get() == PagePods && m.PodDetail.Get() == 3 && m.Pod.Get().Name() != ""
 }
 
 // followPods keeps the cluster's pods current while it runs, for the Pods
@@ -333,28 +546,77 @@ func (m *Model) followPods() {
 		return
 	}
 	every := ggui.Derived(func() time.Duration {
-		return m.recipePageInterval(recipes.Kubernetes, PageSandboxes, PageContainers, PagePods, PageWorkloads, PageServices, PageKubernetes)
+		return m.recipePageInterval(recipes.Kubernetes, PageSandboxes, PageContainers, PagePods, PageWorkloads, PageServices, PageIngresses, PageKubeResources, PageKubernetes)
 	})
 	logs := ggui.Derived(m.followsPodLogs)
+	events := ggui.Derived(m.followsPodEvents)
+	yamlTab := ggui.Derived(m.followsPodYAML)
 	m.poll(every, m.LoadPods, func() {
 		m.LoadPods()
-		if ggui.Peek(logs) {
+		if ggui.Peek(logs) && !ggui.Peek(m.PodLogFollow) {
 			m.LoadPodLogs()
+		}
+		if ggui.Peek(events) {
+			m.LoadPodEvents()
 		}
 	})
 	id := ggui.Combine(m.Pod, m.PodLogContainer, podLogsID)
-	shown := ggui.Combine(logs, id, func(on bool, id string) string {
-		if !on {
+	shown := ggui.Derived(func() string {
+		if !logs.Get() {
 			return ""
 		}
-		return id
+		s := id.Get()
+		if s == "" {
+			return ""
+		}
+		if m.PodLogPrevious.Get() {
+			s += ":prev"
+		}
+		if m.PodLogFollow.Get() {
+			s += ":follow"
+		}
+		return s
 	})
-	m.followLogs(shown, id, m.LoadPodLogs, m.PodLogs)
+	ggui.Watch(shown, func(s string) {
+		if s == "" {
+			m.stopPodLogStream()
+			return
+		}
+		m.LoadPodLogs()
+	})
+	ggui.Watch(id, func(s string) {
+		if s == "" {
+			m.stopPodLogStream()
+			m.PodLogs.Set(ContainerLogs{})
+		}
+	})
+	evShown := ggui.Derived(func() string {
+		if !events.Get() {
+			return ""
+		}
+		return m.Pod.Get().Key()
+	})
+	ggui.Watch(evShown, func(k string) {
+		if k != "" {
+			m.LoadPodEvents()
+		}
+	})
+	yamlShown := ggui.Derived(func() string {
+		if !yamlTab.Get() {
+			return ""
+		}
+		return m.Pod.Get().Key()
+	})
+	ggui.Watch(yamlShown, func(k string) {
+		if k != "" {
+			m.LoadPodYAML()
+		}
+	})
 }
 
 // DeletePod deletes a pod, and lists the pods again.
 func (m *Model) DeletePod(p kubeapi.Pod) {
-	file := recipes.Kubeconfig()
+	file := m.activeKubeconfig()
 	m.async(func(ctx context.Context) error {
 		c, err := kubeapi.Open(file)
 		if err != nil {

@@ -9,14 +9,16 @@ import (
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/widget"
 
+	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
 // nodesSection lists the cluster's nodes on the Kubernetes page, with Add
 // node, and Remove for each agent.
 func nodesSection(m *Model) ggui.Widget {
-	nodes := ggui.Combine(m.Rows, m.KubeNodes, clusterNodes).
-		WithEqual(func(a, b []ClusterNode) bool { return slices.EqualFunc(a, b, ClusterNode.Equal) })
+	nodes := ggui.Derived(func() []ClusterNode {
+		return sortNodesBy(clusterNodes(m.Rows.Get(), m.KubeNodes.Get()), m.NodeSort.Get())
+	}).WithEqual(func(a, b []ClusterNode) bool { return slices.EqualFunc(a, b, ClusterNode.Equal) })
 	type addState struct {
 		why    string
 		adding bool
@@ -43,10 +45,25 @@ func nodesSection(m *Model) ggui.Widget {
 	})).Size(12).Color(colorDim).NoWrap()
 	name := func(n ClusterNode) string { return n.Row.Spec.Name }
 	cols := []flatCol[ClusterNode]{
-		{tr("Name"), listCol{flex: 1.4}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
-			return widget.TextOf(ggui.Map(r, name)).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
+		{title: tr("Name"), sortKey: NodeSortName, col: listCol{flex: 1.2}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			return ggui.View(ggui.Map(r, func(n ClusterNode) [3]string {
+				return [3]string{n.Row.Spec.Name, n.Addr, n.Version}
+			}), func(info [3]string) ggui.Widget {
+				lbl := widget.Text(info[0]).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
+				var parts []string
+				if info[1] != "" {
+					parts = append(parts, info[1])
+				}
+				if info[2] != "" {
+					parts = append(parts, info[2])
+				}
+				if len(parts) == 0 {
+					return lbl
+				}
+				return tip(lbl, info[0]+" · "+cmp.Or(info[1], "—")+" · "+cmp.Or(info[2], "—"))
+			})
 		}},
-		{tr("Role"), listCol{width: 70}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
+		{title: tr("Role"), sortKey: NodeSortRole, col: listCol{width: 52}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
 			return quietText(ggui.Map(r, func(n ClusterNode) string {
 				if n.Server {
 					return tr("server")
@@ -54,16 +71,35 @@ func nodesSection(m *Model) ggui.Widget {
 				return tr("agent")
 			}))
 		}},
-		{tr("Address"), listCol{width: 104}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
-			return ggui.View(ggui.Map(r, func(n ClusterNode) string { return cmp.Or(n.Addr, "—") }), func(addr string) ggui.Widget {
-				return ui.Mono(addr).Size(12).Color(colorGray).NoWrap().Ellipsis()
-			})
-		}},
-		{tr("Status"), listCol{width: 108}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
+		{title: tr("Status"), sortKey: NodeSortStatus, col: listCol{width: 96}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
 			return ggui.View(ggui.Map(r, func(n ClusterNode) ClusterNode { return n }).WithEqual(ClusterNode.Equal), nodeStatusLabel)
 		}},
-		{tr("Version"), listCol{flex: 1}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
-			return quietText(ggui.Map(r, func(n ClusterNode) string { return cmp.Or(n.Version, "—") }))
+		{title: tr("Pods"), col: listCol{width: 42, right: true}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			return widget.TextOf(ggui.Combine(r, m.Pods, func(n ClusterNode, l Listing[kubeapi.Pod]) string {
+				if !n.Registered || n.NodeName == "" {
+					return "—"
+				}
+				c := 0
+				for _, p := range l.Items {
+					if p.Spec.Node == n.NodeName {
+						c++
+					}
+				}
+				return itoa(c)
+			})).Size(13).NoWrap()
+		}},
+		{title: tr("CPU / Mem"), col: listCol{width: 108, right: true}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			return quietText(ggui.Combine(r, m.NodeUsage, func(n ClusterNode, usage map[string]kubeapi.Usage) string {
+				if !n.Registered || n.NodeName == "" {
+					return "—"
+				}
+				u, ok := usage[n.NodeName]
+				if !ok {
+					return "—"
+				}
+				v := podUsageOf(u, true)
+				return v.CPU + " · " + v.Mem
+			}))
 		}},
 	}
 	actions := func(r ggui.Readable[ClusterNode]) ggui.Widget {
@@ -72,8 +108,25 @@ func nodesSection(m *Model) ggui.Widget {
 			acts := []ggui.Widget{
 				tip(iconButton(lucide.ScrollText, tr("Logs of %s", n.Row.Spec.Name), func() { m.ShowSandbox(id, 0) }), tr("Logs")),
 			}
+			var menuItems []ggui.Widget
+			if n.Registered && n.NodeName != "" {
+				nodeName := n.NodeName
+				menuItems = append(menuItems, ui.MenuItem(tr("View YAML"), func() { m.OpenResourceYAML("Node", "", nodeName) }))
+				if n.Unschedulable {
+					menuItems = append(menuItems, ui.MenuItem(tr("Uncordon"), func() { m.SetNodeSchedulable(nodeName, true) }))
+				} else {
+					menuItems = append(menuItems, ui.MenuItem(tr("Cordon"), func() { m.SetNodeSchedulable(nodeName, false) }))
+				}
+				menuItems = append(menuItems, ui.MenuItem(tr("Drain…"), func() { m.AskDrainNode(nodeName) }))
+			}
 			if !n.Server {
-				acts = append(acts, tip(iconButton(lucide.Trash, tr("Remove %s", n.Row.Spec.Name), func() { m.AskRemoveNode(id) }), tr("Remove node")))
+				if len(menuItems) > 0 {
+					menuItems = append(menuItems, ui.MenuSeparator())
+				}
+				menuItems = append(menuItems, ui.MenuItem(tr("Remove node"), func() { m.AskRemoveNode(id) }).Destructive())
+			}
+			if len(menuItems) > 0 {
+				acts = append(acts, moreMenu(tr("More actions for %s", n.Row.Spec.Name), menuItems...))
 			}
 			return widget.Row(acts...).Gap(2)
 		})
@@ -82,7 +135,7 @@ func nodesSection(m *Model) ggui.Widget {
 		if !any {
 			return widget.Column(hairline(), widget.Box(dimText(tr("Set up Kubernetes to add nodes.")).Size(13)).Pad(11, 0)).Stretch()
 		}
-		return flatTable(nodes, func(n ClusterNode) string { return n.Row.Spec.ID }, name, cols, actions,
+		return sortableFlatTable(nodes, func(n ClusterNode) string { return n.Row.Spec.ID }, name, cols, m.NodeSort, m.ToggleNodeSort, actions,
 			func(n ClusterNode) { m.ShowSandbox(n.Row.Spec.ID, 0) })
 	})
 	return widget.Column(
@@ -104,6 +157,8 @@ func nodeStatusLabel(n ClusterNode) ggui.Widget {
 		return stateLabel(colorAmber, tr("Stopping"), true, "")
 	case st.Paused:
 		return stateLabel(colorAmber, tr("Paused"), false, "")
+	case n.Ready && n.Unschedulable:
+		return stateLabel(colorAmber, tr("Cordoned"), false, tr("Scheduling disabled"))
 	case n.Ready:
 		return stateLabel(colorGreen, tr("Ready"), false, "")
 	case n.Registered:

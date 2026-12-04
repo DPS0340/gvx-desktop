@@ -52,12 +52,13 @@ func workloadsSection(m *Model) ggui.Widget {
 	st := ggui.Derived(func() emptyState {
 		total := m.Workloads.Get().Items
 		sys := m.SystemPods.Get()
+		ns := m.KubeNamespace.Get()
 		q := m.WorkloadQuery.Get()
-		vis := filterWorkloads(userWorkloads(total, sys), q)
+		vis := filterWorkloads(namespaceWorkloads(userWorkloads(total, sys), ns), q)
 		return emptyState{
 			visible:  len(vis),
 			total:    len(total),
-			filtered: strings.TrimSpace(q) != "",
+			filtered: strings.TrimSpace(q) != "" || ns != "",
 			system:   sys,
 		}
 	})
@@ -68,7 +69,10 @@ func workloadsSection(m *Model) ggui.Widget {
 		if s.filtered {
 			return widget.Padding(widget.Row(
 				widget.Expanded(ui.Caption(tr("No workloads match the current filter.")).Size(13)),
-				ui.Button(tr("Clear filter"), func() { m.WorkloadQuery.Set("") }).Outline().Size(ui.ButtonExtraSmall),
+				ui.Button(tr("Clear filter"), func() {
+					m.WorkloadQuery.Set("")
+					m.KubeNamespace.Set("")
+				}).Outline().Size(ui.ButtonExtraSmall),
 			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
 		}
 		if !s.system && s.total > 0 {
@@ -83,14 +87,16 @@ func workloadsSection(m *Model) ggui.Widget {
 }
 
 func workloadsTable(m *Model) ggui.Widget {
-	all := ggui.Combine(m.Workloads, m.SystemPods, func(l Listing[kubeapi.Workload], system bool) []kubeapi.Workload {
-		return userWorkloads(l.Items, system)
+	visible := ggui.Derived(func() []kubeapi.Workload {
+		items := userWorkloads(m.Workloads.Get().Items, m.SystemPods.Get())
+		items = namespaceWorkloads(items, m.KubeNamespace.Get())
+		items = filterWorkloads(items, m.WorkloadQuery.Get())
+		return sortWorkloadsBy(items, m.WorkloadSort.Get())
 	}).WithEqual(nil)
-	visible := ggui.Combine(all, m.WorkloadQuery, filterWorkloads).WithEqual(nil)
 	pods := ggui.Map(m.Pods, func(l Listing[kubeapi.Pod]) []kubeapi.Pod { return l.Items }).WithEqual(nil)
 	type W = kubeapi.Workload
 	cols := []flatCol[W]{
-		{tr("Kind"), listCol{width: 132}, func(r ggui.Readable[W]) ggui.Widget {
+		{title: tr("Kind"), sortKey: WorkloadSortKind, col: listCol{width: 132}, cell: func(r ggui.Readable[W]) ggui.Widget {
 			type state struct {
 				kind string
 				h    kubeapi.Health
@@ -103,24 +109,24 @@ func workloadsTable(m *Model) ggui.Widget {
 				return stateLabel(healthColor(s.h), s.kind, s.h == kubeapi.Changing, s.why)
 			})
 		}},
-		{tr("Name"), listCol{flex: 1.4}, func(r ggui.Readable[W]) ggui.Widget {
+		{title: tr("Name"), sortKey: WorkloadSortName, col: listCol{flex: 1.4}, cell: func(r ggui.Readable[W]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, W.Name)).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
 		}},
-		{tr("Namespace"), listCol{width: 116}, func(r ggui.Readable[W]) ggui.Widget {
+		{title: tr("Namespace"), sortKey: WorkloadSortNamespace, col: listCol{width: 116}, cell: func(r ggui.Readable[W]) ggui.Widget {
 			return quietText(ggui.Map(r, W.Namespace))
 		}},
-		{tr("Ready"), listCol{width: 56}, func(r ggui.Readable[W]) ggui.Widget {
+		{title: tr("Ready"), sortKey: WorkloadSortReady, col: listCol{width: 68}, cell: func(r ggui.Readable[W]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, W.ReadyText)).Size(13).NoWrap()
 		}},
-		{tr("Up to date"), listCol{width: 76}, func(r ggui.Readable[W]) ggui.Widget {
+		{title: tr("Up to date"), col: listCol{width: 76}, cell: func(r ggui.Readable[W]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, func(w W) string {
-				if w.Kind == kubeapi.KindJob {
+				if w.Kind == kubeapi.KindJob || w.Kind == kubeapi.KindCronJob {
 					return "—"
 				}
 				return itoa(w.UpToDate)
 			})).Size(13).NoWrap()
 		}},
-		{tr("Age"), listCol{width: 96}, func(r ggui.Readable[W]) ggui.Widget {
+		{title: tr("Age"), sortKey: WorkloadSortAge, col: listCol{width: 96}, cell: func(r ggui.Readable[W]) ggui.Widget {
 			return quietText(ggui.Combine(r, m.Now, func(w W, now time.Time) string {
 				if w.Metadata.Created.IsZero() {
 					return "—"
@@ -128,7 +134,7 @@ func workloadsTable(m *Model) ggui.Widget {
 				return since(w.Metadata.Created, now)
 			}))
 		}},
-		{tr("Images"), listCol{flex: 1}, func(r ggui.Readable[W]) ggui.Widget {
+		{title: tr("Images"), col: listCol{flex: 1}, cell: func(r ggui.Readable[W]) ggui.Widget {
 			return ggui.View(ggui.Map(r, func(w W) string { return strings.Join(w.Images, ", ") }), func(s string) ggui.Widget {
 				return tip(widget.Text(s).Size(13).Color(colorGray).NoWrap().Ellipsis(), s)
 			})
@@ -136,13 +142,19 @@ func workloadsTable(m *Model) ggui.Widget {
 	}
 	actions := func(r ggui.Readable[W]) ggui.Widget {
 		return ggui.View(r, func(w W) ggui.Widget {
+			if w.Triggerable() {
+				return widget.Row(
+					tip(iconButton(lucide.Play, tr("Run %s now", w.Name()), func() { m.TriggerCronJob(w) }), tr("Run now")),
+					workloadMenu(m, w),
+				).Gap(2)
+			}
 			return widget.Row(
 				tip(iconButton(lucide.Hexagon, tr("Pods of %s", w.Name()), func() { m.ShowWorkloadPods(w) }), tr("Show pods")),
 				workloadMenu(m, w),
 			).Gap(2)
 		})
 	}
-	return flatTable(visible, W.Key, W.Name, cols, actions, func(w W) { m.ShowWorkloadPods(w) })
+	return sortableFlatTable(visible, W.Key, W.Name, cols, m.WorkloadSort, m.ToggleWorkloadSort, actions, func(w W) { m.ShowWorkloadPods(w) })
 }
 
 // workloadMenu is what can be done to a workload.
@@ -151,6 +163,10 @@ func workloadMenu(m *Model, w kubeapi.Workload) ggui.Widget {
 	deleting := w.Metadata.Deleted != nil
 	items := []ggui.Widget{
 		ui.MenuItem(tr("Show pods"), func() { m.ShowWorkloadPods(w) }),
+		ui.MenuItem(tr("View YAML"), func() { m.OpenResourceYAML(w.Kind, w.Namespace(), w.Name()) }),
+	}
+	if w.Triggerable() {
+		items = append(items, ui.MenuItem(tr("Run now"), func() { m.TriggerCronJob(w) }).Disabled(deleting))
 	}
 	if w.Scalable() {
 		items = append(items, ui.MenuItem(tr("Scale…"), func() { m.AskScale(w) }).Disabled(deleting))
@@ -163,6 +179,9 @@ func workloadMenu(m *Model, w kubeapi.Workload) ggui.Widget {
 		ui.MenuItem(tr("Copy name"), func() { m.Copy(w.Name(), w.Name()) }),
 		ui.MenuItem(tr("Copy kubectl describe command"), func() { m.Copy(kubectlWorkload(link, w, "describe"), "kubectl describe") }),
 	)
+	if w.Triggerable() {
+		items = append(items, ui.MenuItem(tr("Run now"), func() { m.TriggerCronJob(w) }).Disabled(deleting))
+	}
 	if w.Scalable() {
 		cmd := kubectlWorkload(link, w, "scale", "--replicas="+itoa(w.Desired))
 		items = append(items, ui.MenuItem(tr("Copy kubectl scale command"), func() { m.Copy(cmd, "kubectl scale") }))

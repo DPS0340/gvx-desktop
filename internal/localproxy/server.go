@@ -459,12 +459,25 @@ func (s *Server) handleRoutesJSON(w http.ResponseWriter) {
 }
 
 func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, rt Route) {
+	targetHost := rt.Target
+	transport := s.transport
+	if rt.DialContext != nil {
+		// Custom-dialed routes (e.g. Kubernetes ServicePod -> DialPod) use a
+		// placeholder loopback host in the URL while DialContext supplies the
+		// real upstream stream.
+		targetHost = "127.0.0.1"
+		transport = &http.Transport{
+			Proxy:             nil,
+			DialContext:       rt.DialContext,
+			DisableKeepAlives: true,
+		}
+	}
 	targetURL := &url.URL{
 		Scheme: "http",
-		Host:   rt.Target,
+		Host:   targetHost,
 	}
 	proxy := &httputil.ReverseProxy{
-		Transport:     s.transport,
+		Transport:     transport,
 		FlushInterval: -1,
 		ErrorLog:      s.discard,
 		Rewrite: func(pr *httputil.ProxyRequest) {

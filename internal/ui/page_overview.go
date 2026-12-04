@@ -777,6 +777,22 @@ func portsTile(m *Model, live bool) tileBody {
 				break
 			}
 		}
+		for _, f := range m.Forwards.Get() {
+			if len(out) == tileLines {
+				break
+			}
+			col := colorGreen
+			if f.Err != "" {
+				col = colorAmber
+			}
+			out = append(out, tileItem{
+				key:   "",
+				col:   col,
+				name:  f.TargetText(),
+				note:  f.Target.Namespace,
+				value: f.Address(),
+			})
+		}
 		return out
 	}).WithEqual(nil)
 	return tileBody{content: itemLines(m, items, live, tr("Nothing is published on this computer."))}

@@ -553,6 +553,137 @@ func (m *Model) SetServiceLB(on bool) {
 	}
 }
 
+// Traefik reports whether the cluster runs k3s's bundled Traefik ingress controller.
+func (m *Model) Traefik() bool {
+	if row, ok := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes); ok {
+		return recipes.TraefikOf(row.Spec)
+	}
+	return ggui.Peek(m.Settings).K3sTraefik
+}
+
+// SetTraefik turns k3s's bundled Traefik ingress controller on or off.
+func (m *Model) SetTraefik(on bool) {
+	m.UpdateSettings(func(s *store.Settings) { s.K3sTraefik = on })
+	specs := slices.Clone(ggui.Peek(m.Specs))
+	for i, spec := range specs {
+		if spec.Recipe != recipes.Kubernetes {
+			continue
+		}
+		if recipes.TraefikOf(spec) == on {
+			return
+		}
+		specs[i] = recipes.WithTraefik(spec, on)
+		m.saveSpecs(specs)
+		if m.sup.State(spec.ID).Status.Active() {
+			m.Toasts.Push(ui.Toast(tr("Restart the cluster to apply the change"),
+				tr("It keeps running as it started until then.")).Duration(8 * time.Second))
+		}
+		return
+	}
+}
+
+// K3sImage returns the configured rancher/k3s image for the cluster.
+func (m *Model) K3sImage() string {
+	if row, ok := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes); ok && row.Spec.Image != "" {
+		return row.Spec.Image
+	}
+	if img := strings.TrimSpace(ggui.Peek(m.Settings).K3sImage); img != "" {
+		return img
+	}
+	return recipes.K3sImage
+}
+
+// SetK3sImage changes the rancher/k3s image for future and existing cluster nodes.
+func (m *Model) SetK3sImage(img string) {
+	img = strings.TrimSpace(img)
+	if img == "" {
+		img = recipes.K3sImage
+	}
+	m.UpdateSettings(func(s *store.Settings) { s.K3sImage = img })
+	specs := slices.Clone(ggui.Peek(m.Specs))
+	changed := false
+	active := false
+	for i, spec := range specs {
+		if !recipes.IsKubernetesNode(spec) {
+			continue
+		}
+		if spec.Image == img {
+			continue
+		}
+		specs[i] = recipes.WithK3sImage(spec, img)
+		changed = true
+		if m.sup.State(spec.ID).Status.Active() {
+			active = true
+		}
+	}
+	if changed {
+		m.saveSpecs(specs)
+		if active {
+			m.Toasts.Push(ui.Toast(tr("Restart the cluster to apply the change"),
+				tr("It keeps running as it started until then.")).Duration(8 * time.Second))
+		}
+	}
+}
+
+// AskResetCluster confirms and resets the Kubernetes cluster to a clean state
+// by stopping all nodes, deleting their k3s volumes, and starting fresh.
+func (m *Model) AskResetCluster() {
+	rows := ggui.Peek(m.Rows)
+	server, ok := m.RecipeSandbox(rows, recipes.Kubernetes)
+	if !ok {
+		return
+	}
+	m.Confirm(
+		tr("Reset Kubernetes cluster?"),
+		tr("Stops the cluster and removes all cluster data, workloads, and volumes (k3s), then starts a clean cluster."),
+		tr("Reset cluster"),
+		func() { m.resetCluster(server.Spec.ID) },
+	)
+}
+
+func (m *Model) resetCluster(serverID string) {
+	if m.Offline {
+		m.toastOK(tr("Cluster reset"), "")
+		return
+	}
+	specs := ggui.Peek(m.Specs)
+	var nodeIDs []string
+	var vols []string
+	for _, s := range specs {
+		if recipes.IsKubernetesNode(s) {
+			nodeIDs = append(nodeIDs, s.ID)
+			for _, mt := range s.Mounts {
+				if mt.Type == sandbox.MountVolume && mt.Target == "/var/lib/rancher" && mt.Source != "" {
+					vols = append(vols, mt.Source)
+				}
+			}
+		}
+	}
+	timeout := time.Duration(ggui.Peek(m.Settings).StopTimeout) * time.Second
+	client := m.Client()
+	toast := m.Toasts.Push(ui.Toast(tr("Resetting cluster…"), tr("Stopping nodes and clearing cluster state…")).Loading())
+	m.async(func(ctx context.Context) error {
+		for _, id := range nodeIDs {
+			if m.sup.State(id).Status.Active() {
+				_ = m.sup.Stop(id, timeout)
+			}
+		}
+		for _, vol := range vols {
+			_ = client.RemoveVolume(ctx, vol)
+		}
+		return nil
+	}, func(err error) {
+		if err != nil {
+			m.Toasts.Update(toast, ui.Toast(tr("Could not reset cluster"), err.Error()).Error())
+			return
+		}
+		m.clearCluster()
+		m.Toasts.Update(toast, ui.Toast(tr("Cluster reset"), tr("Starting a clean Kubernetes cluster…")).Success())
+		m.StartSandbox(serverID)
+		m.LoadVolumes()
+	})
+}
+
 // SetDockerExposeLAN toggles opt-in LAN port publishing (0.0.0.0) versus
 // loopback-only (127.0.0.1): containers started from then on use it.
 func (m *Model) SetDockerExposeLAN(on bool) {

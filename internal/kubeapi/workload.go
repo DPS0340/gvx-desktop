@@ -16,6 +16,7 @@ const (
 	KindStatefulSet = "StatefulSet"
 	KindDaemonSet   = "DaemonSet"
 	KindJob         = "Job"
+	KindCronJob     = "CronJob"
 )
 
 // Workload is a Deployment, StatefulSet, DaemonSet or Job, as far as the
@@ -36,7 +37,11 @@ type Workload struct {
 	// JobState is its Complete or Failed condition, or "" while it runs.
 	Active, Failed int
 	JobState       string
-	Images         []string
+	// Schedule, Suspend and LastSchedule describe a CronJob.
+	Schedule     string
+	Suspend      bool
+	LastSchedule *time.Time
+	Images       []string
 	// Rolling says the controller has yet to act on the latest change of
 	// its spec, or its pods have yet to catch up with it.
 	Rolling bool
@@ -54,16 +59,27 @@ func (w Workload) Namespace() string { return w.Metadata.Namespace }
 // Key is kind/namespace/name, which names a workload in the cluster.
 func (w Workload) Key() string { return w.Kind + "/" + w.Metadata.Namespace + "/" + w.Metadata.Name }
 
-// ReadyText is kubectl get's READY column, or a Job's COMPLETIONS.
-func (w Workload) ReadyText() string { return fmt.Sprintf("%d/%d", w.Ready, w.Desired) }
+// ReadyText is kubectl get's READY column, a Job's COMPLETIONS, or a CronJob's schedule.
+func (w Workload) ReadyText() string {
+	if w.Kind == KindCronJob {
+		if w.Schedule != "" {
+			return w.Schedule
+		}
+		return "—"
+	}
+	return fmt.Sprintf("%d/%d", w.Ready, w.Desired)
+}
 
 // Scalable reports whether the workload has a scale subresource the app
 // sets: a Deployment's or a StatefulSet's.
 func (w Workload) Scalable() bool { return w.Kind == KindDeployment || w.Kind == KindStatefulSet }
 
 // Restartable reports whether a rollout restart applies: to what keeps its
-// pods running from a template, not to a Job, whose pods run to an end.
-func (w Workload) Restartable() bool { return w.Kind != KindJob }
+// pods running from a template, not to a Job or CronJob.
+func (w Workload) Restartable() bool { return w.Kind != KindJob && w.Kind != KindCronJob }
+
+// Triggerable reports whether the workload can be manually triggered (CronJob).
+func (w Workload) Triggerable() bool { return w.Kind == KindCronJob }
 
 // Owns reports whether p is one of the workload's pods.
 func (w Workload) Owns(p Pod) bool {
@@ -84,6 +100,12 @@ func (w Workload) Health() Health {
 		return Failing
 	case w.Kind == KindJob:
 		return Changing
+	case w.Kind == KindCronJob && w.Suspend:
+		return Unknown
+	case w.Kind == KindCronJob && w.Active > 0:
+		return Changing
+	case w.Kind == KindCronJob:
+		return Healthy
 	case w.Desired == 0:
 		return Unknown
 	case w.Ready >= w.Desired && w.UpToDate >= w.Desired && !w.Rolling:
@@ -234,7 +256,37 @@ func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 	return l.Items, nil
 }
 
-// Workloads lists the Deployments, StatefulSets, DaemonSets and Jobs of
+type cronJob struct {
+	Metadata meta `json:"metadata"`
+	Spec     struct {
+		Schedule    string `json:"schedule"`
+		Suspend     *bool  `json:"suspend"`
+		JobTemplate struct {
+			Spec struct {
+				Template template `json:"template"`
+			} `json:"spec"`
+		} `json:"jobTemplate"`
+	} `json:"spec"`
+	Status struct {
+		Active           []ObjectRef `json:"active"`
+		LastScheduleTime *time.Time  `json:"lastScheduleTime"`
+	} `json:"status"`
+}
+
+func (cj cronJob) workload() Workload {
+	suspended := cj.Spec.Suspend != nil && *cj.Spec.Suspend
+	return Workload{
+		Kind:         KindCronJob,
+		Metadata:     cj.Metadata.Meta,
+		Active:       len(cj.Status.Active),
+		Schedule:     cj.Spec.Schedule,
+		Suspend:      suspended,
+		LastSchedule: cj.Status.LastScheduleTime,
+		Images:       cj.Spec.JobTemplate.Spec.Template.images(),
+	}
+}
+
+// Workloads lists the Deployments, StatefulSets, DaemonSets, Jobs and CronJobs of
 // every namespace, in that order.
 func (c *Client) Workloads(ctx context.Context) ([]Workload, error) {
 	var out []Workload
@@ -266,7 +318,66 @@ func (c *Client) Workloads(ctx context.Context) ([]Workload, error) {
 	for _, j := range jobs {
 		out = append(out, j.workload())
 	}
+	if cronJobs, err := list[cronJob](ctx, c, "/apis/batch/v1/cronjobs"); err == nil {
+		for _, cj := range cronJobs {
+			out = append(out, cj.workload())
+		}
+	}
 	return out, nil
+}
+
+// TriggerCronJob manually creates a one-off batch/v1 Job from a CronJob's
+// jobTemplate, equivalent to kubectl create job --from=cronjob/<name>.
+func (c *Client) TriggerCronJob(ctx context.Context, namespace, name string) (string, error) {
+	path, err := workloadPath(KindCronJob, namespace, name)
+	if err != nil {
+		return "", err
+	}
+	var raw struct {
+		Metadata Meta `json:"metadata"`
+		Spec     struct {
+			JobTemplate map[string]any `json:"jobTemplate"`
+		} `json:"spec"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, &raw); err != nil {
+		return "", err
+	}
+	jobName := fmt.Sprintf("%s-manual-%d", name, time.Now().Unix())
+	if len(jobName) > 63 {
+		jobName = jobName[len(jobName)-63:]
+	}
+	metaMap := map[string]any{
+		"name":      jobName,
+		"namespace": namespace,
+		"annotations": map[string]string{
+			"cronjob.kubernetes.io/instantiate": "manual",
+		},
+	}
+	if raw.Metadata.UID != "" {
+		metaMap["ownerReferences"] = []map[string]any{{
+			"apiVersion":         "batch/v1",
+			"kind":               KindCronJob,
+			"name":               name,
+			"uid":                raw.Metadata.UID,
+			"controller":         true,
+			"blockOwnerDeletion": true,
+		}}
+	}
+	jobObj := map[string]any{
+		"apiVersion": "batch/v1",
+		"kind":       KindJob,
+		"metadata":   metaMap,
+		"spec":       raw.Spec.JobTemplate["spec"],
+	}
+	body, err := json.Marshal(jobObj)
+	if err != nil {
+		return "", err
+	}
+	postPath := "/apis/batch/v1/namespaces/" + url.PathEscape(namespace) + "/jobs"
+	if err := c.doBody(ctx, http.MethodPost, postPath, "application/json", body, nil); err != nil {
+		return "", err
+	}
+	return jobName, nil
 }
 
 // workloadPath is the path of a workload's resource.
@@ -281,6 +392,8 @@ func workloadPath(kind, namespace, name string) (string, error) {
 		plural = "daemonsets"
 	case KindJob:
 		group, plural = "apis/batch/v1", "jobs"
+	case KindCronJob:
+		group, plural = "apis/batch/v1", "cronjobs"
 	default:
 		return "", fmt.Errorf("kubeapi: %q is not a workload kind", kind)
 	}
@@ -316,7 +429,7 @@ const RestartedAt = "kubectl.kubernetes.io/restartedAt"
 // kubectl rollout restart does: it marks the pod template with the time,
 // and the controller rolls out the changed template as it would any other.
 func (c *Client) Restart(ctx context.Context, kind, namespace, name string, at time.Time) error {
-	if kind == KindJob {
+	if kind == KindJob || kind == KindCronJob {
 		return fmt.Errorf("kubeapi: a %s is not restarted", kind)
 	}
 	path, err := workloadPath(kind, namespace, name)

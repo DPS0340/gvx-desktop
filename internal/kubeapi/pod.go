@@ -120,6 +120,22 @@ func (p Pod) Namespace() string { return p.Metadata.Namespace }
 // Key is namespace/name, which names a pod in the cluster.
 func (p Pod) Key() string { return p.Metadata.Namespace + "/" + p.Metadata.Name }
 
+// ContainerStatus returns the status of container name in the pod (checking
+// both regular and init containers).
+func (p Pod) ContainerStatus(name string) (ContainerStatus, bool) {
+	for _, s := range p.Status.Containers {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	for _, s := range p.Status.InitContainers {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return ContainerStatus{}, false
+}
+
 // Owner is the object that controls the pod, if any.
 func (p Pod) Owner() (OwnerRef, bool) {
 	for _, o := range p.Metadata.Owners {

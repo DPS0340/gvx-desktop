@@ -32,7 +32,6 @@ func localRegTestModel(t *testing.T, initSettings func(*store.Settings), specs .
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	if initSettings != nil {
 		initSettings(&set)
 	}
@@ -127,13 +126,13 @@ func pushOCIImageToAddr(t *testing.T, addr, repo, tag, osName, arch string, laye
 	}
 }
 
-// TestLocalRegistryAutoLifecycle verifies Auto-ON when Sandbox Engine,
-// docker:dind, or k3s is active, and Auto-OFF when none of them are active.
+// TestLocalRegistryAutoLifecycle verifies Auto-ON when the Docker engine or
+// k3s is active, and Auto-OFF when neither is. A sandbox of the user's own
+// that runs dockerd asks for nothing.
 func TestLocalRegistryAutoLifecycle(t *testing.T) {
-	dind := recipes.DockerEngine()
+	dind := dindSandbox()
 	k3s := recipes.KubernetesNode()
 	m, p, _ := localRegTestModel(t, func(s *store.Settings) {
-		s.SandboxEngine = false
 		s.LocalRegistry = store.LocalRegistryAuto
 	}, dind, k3s)
 
@@ -153,7 +152,6 @@ func TestLocalRegistryAutoLifecycle(t *testing.T) {
 	}
 
 	// 1. Sandbox Engine opening -> Auto-ON.
-	m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = true })
 	m.SandboxEngineStatus.Set(SandboxEngineStatus{Opening: true})
 	st = waitRunning(true, "auto-on on SandboxEngine Opening")
 	if !st.AutoDemand {
@@ -175,22 +173,20 @@ func TestLocalRegistryAutoLifecycle(t *testing.T) {
 		t.Fatal("expected registry to stay running when SandboxEngine becomes Ready")
 	}
 
-	// Sandbox Engine off -> Auto-OFF.
-	m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
+	// Sandbox Engine closed -> Auto-OFF.
 	m.SandboxEngineStatus.Set(SandboxEngineStatus{})
-	st = waitRunning(false, "auto-off when SandboxEngine turns off")
+	st = waitRunning(false, "auto-off when SandboxEngine closes")
 	if st.AutoDemand {
 		t.Errorf("expected AutoDemand=false: %+v", st)
 	}
 
-	// 2. docker:dind sandbox active -> Auto-ON; stopped -> Auto-OFF.
+	// 2. A docker:dind sandbox of the user's own asks for no registry.
 	m.States.Set(map[string]sandbox.State{dind.ID: {Status: sandbox.Running}})
-	st = waitRunning(true, "auto-on on docker:dind active")
-	if !st.AutoDemand {
-		t.Errorf("expected AutoDemand=true for docker:dind: %+v", st)
+	p.Frame()
+	if st := ggui.Peek(m.LocalRegistry); st.Running || st.AutoDemand {
+		t.Errorf("a sandbox running dockerd started the registry: %+v", st)
 	}
 	m.States.Set(map[string]sandbox.State{dind.ID: {Status: sandbox.Stopped}})
-	waitRunning(false, "auto-off when docker:dind stops")
 
 	// 3. k3s sandbox active -> Auto-ON; stopped -> Auto-OFF.
 	m.States.Set(map[string]sandbox.State{k3s.ID: {Status: sandbox.Running}})
@@ -207,7 +203,6 @@ func TestLocalRegistryAutoLifecycle(t *testing.T) {
 func TestLocalRegistryExplicitOnOffAndRetry(t *testing.T) {
 	k3s := recipes.KubernetesNode()
 	m, p, stStore := localRegTestModel(t, func(s *store.Settings) {
-		s.SandboxEngine = false
 		s.LocalRegistry = store.LocalRegistryAuto
 	}, k3s)
 
@@ -245,7 +240,6 @@ func TestLocalRegistryExplicitOnOffAndRetry(t *testing.T) {
 	st2 := store.Store{Dir: dir2}
 	set2 := store.DefaultSettings()
 	set2.Language = LangEnglish
-	set2.SandboxEngine = false
 	set2.LocalRegistry = store.LocalRegistryOn
 	_ = st2.SaveSettings(set2)
 
@@ -480,7 +474,6 @@ func TestSidebarPaletteAndDockerImageMenuCleanup(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 
 	var m *Model

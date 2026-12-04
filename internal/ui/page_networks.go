@@ -12,7 +12,6 @@ import (
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
 )
 
 // The states of the Networks page, past the engine's: dockerd did not
@@ -58,8 +57,7 @@ func networksPage(m *Model) ggui.Widget {
 	body := ggui.View(state, func(s netViewState) ggui.Widget {
 		switch s.state {
 		case 0:
-			stage := ggui.Map(m.ContainersAccess, func(a ContainersAccess) int { return int(a) })
-			return ggui.View(gateOf(m, recipes.Docker, stage), func(g engineGate) ggui.Widget { return engineNotRunning(m, g, networksGate()) })
+			return dockerStarting(m, networksGate())
 		case networksFailed:
 			return ui.Alert(tr("Could not list networks"), s.err).Destructive().Icon(icons.Alert)
 		case networksLoading:
@@ -82,14 +80,11 @@ func networksPage(m *Model) ggui.Widget {
 	)
 }
 
-// networksGate words the Networks page while the engine does not run.
+// networksGate words the Networks page while the engine opens.
 func networksGate() gateWords {
 	g := dockerGate()
 	g.icon = lucide.Network
-	g.notSetUp[1] = tr("Set it up to run containers with the docker CLI on this machine. Their networks show here while it runs.")
 	g.starting[1] = tr("Its networks show here once dockerd is ready.")
-	g.stopped[1] = tr("Start it to see its networks here.")
-	g.paused[1] = tr("Resume it to see its networks here.")
 	return g
 }
 
@@ -243,20 +238,19 @@ func networkDetail(m *Model) ggui.Widget {
 		type view struct {
 			n       dockerapi.Network
 			members []NetworkMember
-			se      bool
 			busy    bool
 		}
 		v := ggui.Derived(func() view {
 			n := m.Network.Get()
-			return view{n, networkMembers(n, m.DockerContainers.Get().Items), m.Settings.Get().SandboxEngine, m.BusyOps.Get()["net:"+n.ID]}
+			return view{n, networkMembers(n, m.DockerContainers.Get().Items), m.BusyOps.Get()["net:"+n.ID]}
 		}).WithEqual(func(a, b view) bool {
-			return a.n.Equal(b.n) && a.se == b.se && a.busy == b.busy && slicesEqualMembers(a.members, b.members)
+			return a.n.Equal(b.n) && a.busy == b.busy && slicesEqualMembers(a.members, b.members)
 		})
 		return ggui.View(v, func(v view) ggui.Widget {
 			if v.n.ID == "" {
 				return ggui.Empty()
 			}
-			return ui.Card(networkDetailBody(m, v.n, v.members, v.se, v.busy))
+			return ui.Card(networkDetailBody(m, v.n, v.members, v.busy))
 		})
 	})
 }
@@ -274,7 +268,7 @@ func slicesEqualMembers(a, b []NetworkMember) bool {
 	return true
 }
 
-func networkDetailBody(m *Model, n dockerapi.Network, members []NetworkMember, se, busy bool) ggui.Widget {
+func networkDetailBody(m *Model, n dockerapi.Network, members []NetworkMember, busy bool) ggui.Widget {
 	meta := []string{n.Driver}
 	if sub, gw := n.Subnet(); sub != "" {
 		meta = append(meta, sub)
@@ -309,13 +303,13 @@ func networkDetailBody(m *Model, n dockerapi.Network, members []NetworkMember, s
 	actions = append(actions, networkMenu(m, n, busy))
 	head := detailHead(n.Name, state, ui.Caption(strings.Join(meta, " · ")).Size(12), actions...)
 
-	parts := []ggui.Widget{head, ui.Caption(networkReach(n, se)).Size(12)}
+	parts := []ggui.Widget{head, ui.Caption(networkReach(n)).Size(12)}
 	parts = append(parts, sectionTitle(tr("Containers"), ""))
 	if len(members) == 0 {
 		parts = append(parts, ui.Caption(tr("No container is on this network. Put one on it with docker run --network %s.", n.Name)).Size(12))
 	}
 	for _, mem := range members {
-		parts = append(parts, networkMemberRow(m, n, mem, se))
+		parts = append(parts, networkMemberRow(m, n, mem))
 	}
 	parts = append(parts, sectionTitle(tr("Commands"), tr("For a terminal where docker uses the gvx context.")))
 	if n.Name != "none" {
@@ -326,18 +320,14 @@ func networkDetailBody(m *Model, n dockerapi.Network, members []NetworkMember, s
 }
 
 // networkReach says how the containers on n reach each other.
-func networkReach(n dockerapi.Network, se bool) string {
+func networkReach(n dockerapi.Network) string {
 	switch {
-	case n.Name == "host" && se:
-		return tr("Host networking is not available in the sandbox engine: containers asking for it get a network of their own.")
 	case n.Name == "host":
-		return tr("Containers on it share the network of the Docker Engine's sandbox.")
+		return tr("Host networking is not available in the sandbox engine: containers asking for it get a network of their own.")
 	case n.Name == "none" || n.Driver == "null":
 		return tr("Containers on it have no network at all.")
-	case n.Builtin() && se:
-		return tr("Containers only on the default bridge each have a network of their own and cannot reach each other. Put them on a network of their own to have them reach each other by name.")
 	case n.Builtin():
-		return tr("Containers on the default bridge reach each other by address, not by name.")
+		return tr("Containers only on the default bridge each have a network of their own and cannot reach each other. Put them on a network of their own to have them reach each other by name.")
 	case n.Internal:
 		return tr("Containers on it reach each other by name (container name, Compose service and aliases), and have no way out to the internet.")
 	}
@@ -346,7 +336,7 @@ func networkReach(n dockerapi.Network, se bool) string {
 
 // networkMemberRow is a container on a network: its state, name, address
 // and the names others reach it by.
-func networkMemberRow(m *Model, n dockerapi.Network, mem NetworkMember, se bool) ggui.Widget {
+func networkMemberRow(m *Model, n dockerapi.Network, mem NetworkMember) ggui.Widget {
 	col := colorGray
 	switch mem.State {
 	case "running":
@@ -357,7 +347,7 @@ func networkMemberRow(m *Model, n dockerapi.Network, mem NetworkMember, se bool)
 		col = colorRed
 	}
 	addr := mem.Address
-	if se && n.Builtin() {
+	if n.Builtin() {
 		addr = "" // the sandbox's own NAT, the same in every container
 	}
 	displayName := mem.Name

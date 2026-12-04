@@ -3,9 +3,6 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,10 +10,8 @@ import (
 
 	"github.com/ironpark/ggui"
 
-	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
-	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 )
@@ -115,99 +110,6 @@ func TestLoadBalancerReach(t *testing.T) {
 	}
 }
 
-// The shared folders are the settings' until there is an engine, the home
-// folder unless they say otherwise, and its sandbox's from then on; a
-// change rewrites the sandbox's shared mounts and nothing else of it.
-func TestSharedFoldersMoveTheSettingAndTheSandbox(t *testing.T) {
-	// Home and the folder shared besides it are side by side, neither in
-	// the other, wherever the test runs.
-	t.Setenv("HOME", shareableDir(t))
-	m, p, st := recipeModel(t)
-	home := rungv.ExpandHome("~")
-	if got := m.SharedFolders(); !slices.Equal(got, []string{home}) {
-		t.Fatalf("with no engine and no setting: %v", got)
-	}
-	m.SetSharedFolders(nil)
-	if got := m.SharedFolders(); len(got) != 0 {
-		t.Fatalf("none is not the default: %v", got)
-	}
-	if set, _ := st.Settings(); set.DockerSharedFolders == nil {
-		t.Error("none was saved as the default")
-	}
-
-	dir := shareableDir(t)
-	m.ShareFolder(dir)
-	spec := recipes.WithSharedFolders(recipes.DockerEngine(), sharedSetting(ggui.Peek(m.Settings)))
-	if got := recipes.SharedFoldersOf(spec); !slices.Equal(got, []string{dir}) {
-		t.Fatalf("a new engine shares %v", got)
-	}
-	m.saveSpecs([]sandbox.Spec{spec})
-	p.Frame()
-
-	inside := filepath.Join(dir, "src")
-	os.Mkdir(inside, 0o755)
-	m.ShareFolder(inside) // shared already, through dir
-	if got := m.SharedFolders(); !slices.Equal(got, []string{dir}) {
-		t.Errorf("a folder inside one was added: %v", got)
-	}
-	m.ShareFolder(home)
-	saved, _ := st.Sandboxes()
-	if got := recipes.SharedFoldersOf(saved[0]); !slices.Equal(got, []string{dir, home}) {
-		t.Errorf("saved %v", got)
-	}
-	if saved[0].Mounts[0].Target != "/var/lib/docker" || saved[0].Mounts[1].Target != "/etc/docker" || len(saved[0].Mounts) != 4 {
-		t.Errorf("the other mounts: %+v", saved[0].Mounts)
-	}
-	m.UnshareFolder(dir)
-	if got := m.SharedFolders(); !slices.Equal(got, []string{home}) {
-		t.Errorf("after unsharing %v", got)
-	}
-	// The sandbox's mounts count over the setting.
-	m.UpdateSettings(func(s *store.Settings) { s.DockerSharedFolders = nil })
-	if got := m.SharedFolders(); !slices.Equal(got, []string{home}) {
-		t.Errorf("the setting won over the sandbox: %v", got)
-	}
-}
-
-func TestShareProblem(t *testing.T) {
-	SetLanguage(LangEnglish)
-	for _, c := range []struct {
-		dir, want string
-	}{
-		{"/usr/local", "The sandbox's own system is at that path, or inside it. Share a folder of your own."},
-		{"relative", "Choose a folder by its full path, on a drive of this computer."},
-		{filepath.Join(shareableDir(t), "gone"), "No folder is at that path."},
-	} {
-		_, err := recipes.AddSharedFolder(nil, c.dir)
-		if got := shareProblem(err); got != c.want {
-			t.Errorf("%s: %q", c.dir, got)
-		}
-	}
-	dir := shareableDir(t)
-	_, err := recipes.AddSharedFolder([]string{dir}, dir)
-	if got := shareProblem(err); got != "It is shared already, through "+tildePath(dir)+"." {
-		t.Errorf("shared: %q", got)
-	}
-}
-
-// A container's bind mount outside the shared folders is flagged, unless
-// it is of the sandbox's own system.
-func TestUnsharedBinds(t *testing.T) {
-	engine := recipes.WithSharedFolders(recipes.DockerEngine(), []string{"/Users/me"})
-	c := dockerapi.Container{Mounts: []dockerapi.Mount{
-		{Type: "bind", Source: "/Users/me/shop/site", Destination: "/usr/share/nginx/html"},
-		{Type: "bind", Source: "/Volumes/work/db", Destination: "/data"},
-		{Type: "bind", Source: "/var/run/docker.sock", Destination: "/var/run/docker.sock"},
-		{Type: "volume", Source: "/var/lib/docker/volumes/x/_data", Destination: "/x"},
-	}}
-	if got := unsharedBinds(c, engine); len(got) != 1 || got[0].Source != "/Volumes/work/db" {
-		t.Errorf("unshared %+v", got)
-	}
-	if got := unsharedBinds(c, sandbox.Spec{}); got != nil {
-		t.Errorf("with no engine %+v", got)
-	}
-}
-
 func TestRegistryRef(t *testing.T) {
 	for _, c := range []struct{ repo, tag, want string }{
 		{"app", "dev", "host.docker.internal:5001/app:dev"},
@@ -224,15 +126,17 @@ func TestRegistryRef(t *testing.T) {
 }
 
 // Recipe sandboxes saved by an earlier version start with the registry's
-// flags (the engine: daemon.json from this computer, which names the
-// registry) from then on, kept as the user had them otherwise; the store is
-// written once.
+// flags from then on, kept as the user had them otherwise; the Docker Engine
+// recipe's sandbox, which the app runs no more, becomes a sandbox of the
+// user's own with everything it had. The store is written once.
 func TestOldRecipesAreUpgradedAtLoad(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
-	engine := recipes.DockerEngine()
-	engine.Command, engine.Memory = "--tls=false --insecure-registry=host.docker.internal:5001", "6g"
-	engine.Mounts = slices.DeleteFunc(engine.Mounts, func(m sandbox.Mount) bool { return m.Target == "/etc/docker" })
+	engine := dindSandbox()
+	engine.Recipe, engine.Memory = recipes.Docker, "6g"
+	engine.Ports = append([]string{"unix:~/.gvx/engine/dockerd.sock:2375"}, engine.Ports...)
+	retired := engine.Clone()
+	retired.Recipe = ""
 	k3s := recipes.KubernetesNode()
 	k3s.Command = "server --disable=traefik,servicelb --write-kubeconfig=/output/kubeconfig.yaml --write-kubeconfig-mode=644"
 	web := sandbox.Spec{ID: "w", Name: "web", Image: "nginx", Command: "nginx -g 'daemon off;'", CreatedAt: k3s.CreatedAt.Add(time.Second)}
@@ -249,13 +153,20 @@ func TestOldRecipesAreUpgradedAtLoad(t *testing.T) {
 	defer p.Close()
 	p.Frame()
 	saved, _ := st.Sandboxes()
-	if len(saved) != 3 || saved[0].Command != "--tls=false" || !recipes.HasDockerConfig(saved[0]) || saved[0].Memory != "6g" ||
+	if len(saved) != 3 || !saved[0].Equal(retired) ||
 		!strings.HasSuffix(saved[1].Command, " --private-registry=/output/registries.yaml") || recipes.ServiceLBOf(saved[1]) ||
 		!saved[2].Equal(web) {
 		t.Errorf("saved %+v", saved)
 	}
 	if got := ggui.Peek(m.Specs); len(got) != 3 || !got[0].Equal(saved[0]) {
 		t.Errorf("the model has %+v", got)
+	}
+	// It is listed with the user's sandboxes, and is no engine of the app's.
+	if got := sandboxScope(saved[0]); got != ScopeStandalone {
+		t.Errorf("listed under %q", got)
+	}
+	if got := ggui.Peek(m.ContainersAccess); got != ContainersOpen {
+		t.Errorf("containers %v with the old engine stopped", got)
 	}
 }
 
@@ -329,21 +240,4 @@ func TestPushOffersTheRegistry(t *testing.T) {
 	if gotPushes != 2 {
 		t.Errorf("dangling image triggered push: count=%d, want 2", gotPushes)
 	}
-}
-
-// shareableDir is a temporary folder a test can share: t.TempDir is under
-// /tmp on Linux, where the sandbox's own system is, so it is made in the
-// package's folder instead.
-func shareableDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp(".", "share-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return abs
 }

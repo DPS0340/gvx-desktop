@@ -38,7 +38,6 @@ func bulkTestModel(t *testing.T, specs []sandbox.Spec, dockerd http.HandlerFunc)
 	}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	if err := st.SaveSettings(set); err != nil {
 		t.Fatal(err)
 	}

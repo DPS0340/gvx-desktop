@@ -37,7 +37,6 @@ func labsTestModel(t *testing.T, initSettings func(*store.Settings), specs ...sa
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	if initSettings != nil {
 		initSettings(&set)
 	}
@@ -78,19 +77,11 @@ func semanticsContains(p *ggui.Probe, substr string) bool {
 }
 
 func TestDeriveLocalProxyRoutes(t *testing.T) {
-	dind := recipes.DockerEngine()
 	k3s := recipes.KubernetesNode()
 	reg := recipes.ImageRegistry()
 
 	rows := []Row{
 		// Recipe sandboxes must be skipped.
-		{
-			Spec: dind,
-			State: sandbox.State{
-				Status: sandbox.Running,
-				Ports:  []sandbox.PublishedPort{{Host: "127.0.0.1:2375", Guest: 2375, Proto: "tcp"}},
-			},
-		},
 		{
 			Spec: k3s,
 			State: sandbox.State{

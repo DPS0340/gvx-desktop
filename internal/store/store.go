@@ -64,10 +64,6 @@ type Settings struct {
 	// release of it the user chose to skip, which is not offered again.
 	NoAppUpdateCheck bool   `json:"noAppUpdateCheck,omitempty"`
 	SkipAppVersion   string `json:"skipAppVersion,omitempty"`
-	// DockerSharedFolders are the host folders the Docker Engine recipe
-	// shares at their own paths: nil for the default, the home folder, and
-	// empty for none.
-	DockerSharedFolders []string `json:"dockerSharedFolders"`
 	// Resume names, by ID, the recipe sandboxes the user left running: the
 	// app starts them again when it next starts. Quitting, which stops every
 	// sandbox, leaves it as it is; the user stopping one takes it out.
@@ -76,23 +72,17 @@ type Settings struct {
 	// switched docker to gvx, to switch back to.
 	DockerContextBefore string `json:"dockerContextBefore,omitempty"`
 	// DockerBuilderBefore is the buildx builder selected for the gvx context
-	// before the experimental sandbox engine switched it to gvx-desktop.
+	// before the sandbox engine switched it to gvx-desktop.
 	DockerBuilderBefore string `json:"dockerBuilderBefore,omitempty"`
-	// DockerBuilderAliasInstalled records that the experimental sandbox engine
-	// ran `docker buildx install` (setting aliases.builder="buildx") so turning
-	// the mode off can undo it with `docker buildx uninstall`.
+	// DockerBuilderAliasInstalled records that the sandbox engine ran
+	// `docker buildx install` (setting aliases.builder="buildx").
 	DockerBuilderAliasInstalled bool `json:"dockerBuilderAliasInstalled,omitempty"`
 	// KubeContextBefore is kubectl's current context when the app switched
 	// kubectl to gvx-k3s, to switch back to.
 	KubeContextBefore string `json:"kubeContextBefore,omitempty"`
-	// SandboxEngine runs containers directly as individual gvx sandboxes
-	// served by the in-app Docker API (default). When false, the app uses
-	// compatibility mode with the docker:dind sandbox recipe.
-	SandboxEngine bool `json:"sandboxEngine"`
 	// Amd64Builds adds a linux/amd64 node to the sandbox engine's
 	// gvx-desktop builder, served by a small Virtualization.framework VM
-	// with Rosetta (experimental, macOS on Apple silicon; meaningful only
-	// with SandboxEngine on).
+	// with Rosetta (experimental, macOS on Apple silicon).
 	Amd64Builds bool `json:"amd64Builds,omitempty"`
 	// MicroVMContainers enables the per-container Linux micro-VM runtime
 	// (Labs, Apple silicon macOS): runs linux/amd64 containers automatically
@@ -202,12 +192,12 @@ func (s Settings) Equal(o Settings) bool {
 	}
 	s.Resume, o.Resume = nil, nil
 	s.MicroVMImages, o.MicroVMImages = nil, nil
-	return reflect.DeepEqual(s, o) // which tells a nil list of shared folders from an empty one
+	return reflect.DeepEqual(s, o)
 }
 
 // DefaultSettings are the settings of a first launch.
 func DefaultSettings() Settings {
-	return Settings{Theme: "system", StopOnQuit: true, HideOnClose: true, StopTimeout: 15, SandboxEngine: true}
+	return Settings{Theme: "system", StopOnQuit: true, HideOnClose: true, StopTimeout: 15}
 }
 
 // Store reads and writes the files under Dir.

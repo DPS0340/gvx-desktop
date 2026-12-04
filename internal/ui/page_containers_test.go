@@ -8,48 +8,46 @@ import (
 	"github.com/ironpark/ggui"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 )
 
 func TestContainersAccess(t *testing.T) {
-	docker := recipes.DockerEngine()
-	other := sandbox.Spec{ID: "web", Name: "web", Image: "nginx"}
+	SetLanguage(LangEnglish)
+	dir := t.TempDir()
+	st := store.Store{Dir: dir}
+	// A sandbox of the user's own that runs dockerd is no engine of the
+	// app's: the page neither waits for it nor closes with it.
+	if err := st.SaveSandboxes([]sandbox.Spec{dindSandbox()}); err != nil {
+		t.Fatal(err)
+	}
+	var m *Model
+	p := ggui.ProbeBuilder(func() ggui.Widget { return Build(m) }, ggui.Sz(900, 700))
+	p.Setup(func() {
+		m = NewModel(st, dir)
+		m.Offline = true
+		m.Attach(p)
+	})
+	defer p.Close()
+	p.Frame()
 	for _, tc := range []struct {
-		name string
-		rows []Row
-		want ContainersAccess
+		name   string
+		status SandboxEngineStatus
+		want   ContainersAccess
 	}{
-		{"no sandboxes", nil, ContainersNoEngine},
-		{"no engine", []Row{{Spec: other, State: sandbox.State{Status: sandbox.Running}}}, ContainersNoEngine},
-		{"never started", []Row{{Spec: docker}}, ContainersStopped},
-		{"starting", []Row{{Spec: docker, State: sandbox.State{Status: sandbox.Starting}}}, ContainersStarting},
-		{"running", []Row{{Spec: other}, {Spec: docker, State: sandbox.State{Status: sandbox.Running}}}, ContainersOpen},
-		{"stopping", []Row{{Spec: docker, State: sandbox.State{Status: sandbox.Stopping}}}, ContainersStopped},
-		{"exited", []Row{{Spec: docker, State: sandbox.State{Status: sandbox.Exited}}}, ContainersStopped},
-		{"failed", []Row{{Spec: docker, State: sandbox.State{Status: sandbox.Failed, ExitCode: 1}}}, ContainersStopped},
+		{"not opened", SandboxEngineStatus{}, ContainersOpen},
+		{"opening", SandboxEngineStatus{Opening: true}, ContainersStarting},
+		{"ready", SandboxEngineStatus{Ready: true}, ContainersOpen},
+		{"failed", SandboxEngineStatus{Err: "no rungvx"}, ContainersOpen},
 	} {
-		got := containersAccess(tc.rows, store.Settings{})
+		m.SandboxEngineStatus.Set(tc.status)
+		p.Frame()
+		got := ggui.Peek(m.ContainersAccess)
 		if got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 		if open := got == ContainersOpen; open != (got.Reason() == "") {
 			t.Errorf("%s: open %v with the reason %q", tc.name, open, got.Reason())
-		}
-	}
-	// In experimental sandbox-engine mode, ContainersAccess is always open
-	// regardless of the Docker Engine recipe sandbox state.
-	se := store.Settings{SandboxEngine: true}
-	for _, rows := range [][]Row{
-		nil,
-		{{Spec: other, State: sandbox.State{Status: sandbox.Running}}},
-		{{Spec: docker}},
-		{{Spec: docker, State: sandbox.State{Status: sandbox.Stopped}}},
-		{{Spec: docker, State: sandbox.State{Status: sandbox.Failed, ExitCode: 1}}},
-	} {
-		if got := containersAccess(rows, se); got != ContainersOpen {
-			t.Errorf("sandbox-engine mode with %d rows: got %v, want ContainersOpen", len(rows), got)
 		}
 	}
 }
@@ -119,13 +117,12 @@ func TestContainerLogLinesKeepTheirNumbers(t *testing.T) {
 func TestTheContainersItemFollowsTheEngine(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
-	docker := recipes.DockerEngine()
+	docker := dindSandbox()
 	if err := st.SaveSandboxes([]sandbox.Spec{docker}); err != nil {
 		t.Fatal(err)
 	}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	_ = st.SaveSettings(set)
 	var m *Model
 	p := ggui.ProbeBuilder(func() ggui.Widget { return ggui.Provide(ggui.ReducedMotionKey, true, Build(m)) }, ggui.Sz(1200, 800))
@@ -141,7 +138,11 @@ func TestTheContainersItemFollowsTheEngine(t *testing.T) {
 		m.States.Set(map[string]sandbox.State{docker.ID: {Status: s}})
 		p.Frame()
 	}
-	// The engine's networks open from the sidebar while it runs, and its
+	engine := func(st SandboxEngineStatus) {
+		m.SandboxEngineStatus.Set(st)
+		p.Frame()
+	}
+	// The engine's networks open from the sidebar once it is open, and its
 	// containers are rows of the Sandboxes page then.
 	listed := func() bool {
 		n, ok := p.Semantics().Find(ggui.RoleTab, "Networks")
@@ -156,28 +157,32 @@ func TestTheContainersItemFollowsTheEngine(t *testing.T) {
 		return false
 	}
 
-	for _, s := range []sandbox.Status{sandbox.Stopped, sandbox.Starting, sandbox.Stopping, sandbox.Exited, sandbox.Failed} {
-		status(s)
-		if listed() {
-			t.Errorf("%v: the sidebar opens the engine's networks", s)
-		}
-		m.Go(PageContainers)
-		if ggui.Peek(m.Page) == PageContainers {
-			t.Errorf("%v: Go opened the page", s)
-			m.Page.Set(PageDashboard)
-		}
+	// While the app's engine opens, there is nothing to list yet.
+	engine(SandboxEngineStatus{Opening: true})
+	if listed() {
+		t.Error("opening: the sidebar opens the engine's networks")
+	}
+	m.Go(PageContainers)
+	if ggui.Peek(m.Page) == PageContainers {
+		t.Error("opening: Go opened the page")
+		m.Page.Set(PageDashboard)
 	}
 
-	status(sandbox.Running)
-	if !listed() {
-		t.Fatalf("running: the sidebar does not open the engine's networks:\n%s", p.Semantics())
+	// Open, it stays so whatever a sandbox that runs dockerd does: that one
+	// is the user's own, and no engine of the app's.
+	engine(SandboxEngineStatus{Ready: true})
+	for _, s := range []sandbox.Status{sandbox.Stopped, sandbox.Starting, sandbox.Running, sandbox.Stopping, sandbox.Exited, sandbox.Failed} {
+		status(s)
+		if !listed() {
+			t.Fatalf("%v: the sidebar does not open the engine's networks:\n%s", s, p.Semantics())
+		}
 	}
 	m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Items: []dockerapi.Container{
 		{ID: "3f2a9c1b7d4e5f60", Names: []string{"/web"}, Image: "nginx:alpine", State: "running"},
 	}})
 	m.Go(PageContainers)
 	if ggui.Peek(m.Page) != PageContainers {
-		t.Fatal("running: Go did not open the page")
+		t.Fatal("open: Go did not open the page")
 	}
 	if n := ggui.Peek(m.RunningContainers); n != 1 {
 		t.Errorf("the item's badge counts %d running containers", n)
@@ -198,25 +203,25 @@ func TestTheContainersItemFollowsTheEngine(t *testing.T) {
 		return ggui.SemNode{}
 	}
 	if entry().Disabled {
-		t.Error("running: the palette's entry is disabled")
+		t.Error("open: the palette's entry is disabled")
 	}
-	status(sandbox.Stopping)
+	engine(SandboxEngineStatus{Opening: true})
 	if !entry().Disabled {
-		t.Error("stopping: the palette's entry is enabled")
+		t.Error("opening: the palette's entry is enabled")
 	}
 	m.PaletteOpen.Set(false)
 
-	// The engine stopped under the page: it stays, and Docker's rows say
-	// what to do.
+	// The engine opening again under the page: it stays, and Docker's rows
+	// say what it waits for.
 	m.DockerContainers.Set(Listing[dockerapi.Container]{})
-	status(sandbox.Stopped)
+	p.Frame()
 	if ggui.Peek(m.Page) != PageContainers {
 		t.Errorf("the page closed: %s", ggui.Peek(m.Page))
 	}
 	m.Scope.Set(ScopeDocker)
 	p.Frame()
-	if !shows("The Docker Engine is not running") || !shows("Start Docker Engine") {
-		t.Errorf("the page does not tell the engine stopped:\n%s", p.Semantics())
+	if !shows("The Docker Engine is starting") || shows("Start Docker Engine") {
+		t.Errorf("the page does not tell the engine is starting:\n%s", p.Semantics())
 	}
 }
 

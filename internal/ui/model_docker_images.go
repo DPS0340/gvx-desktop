@@ -18,9 +18,9 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/store"
 )
 
-// The views of the Images page: gvx's own EROFS layer cache for sandboxes,
-// the images stored inside the Docker Engine, and the built-in local OCI
-// registry.
+// The views of the Images page: the cached images, which are gvx's own EROFS
+// layer cache and the Docker engine's images in one list (ImagesGVX and
+// ImagesDocker both open it), and the built-in local OCI registry.
 const (
 	ImagesGVX = iota
 	ImagesDocker
@@ -166,21 +166,6 @@ func dockerImageRows(images []dockerapi.Image) []DockerImageRow {
 	return out
 }
 
-// filterDockerImages keeps rows whose repository, tag, architecture or ID matches q.
-func filterDockerImages(rows []DockerImageRow, q string) []DockerImageRow {
-	q = strings.ToLower(strings.TrimSpace(q))
-	if q == "" {
-		return rows
-	}
-	var out []DockerImageRow
-	for _, r := range rows {
-		if strings.Contains(strings.ToLower(r.Repository+":"+r.Tag+" "+r.Arch+" "+r.ShortID+" "+r.ID), q) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 // dockerImageUsers returns the names of containers referencing row. A
 // foreign-arch row never matches containers by repo:tag because the same tag
 // may also exist for the host architecture that containers actually run.
@@ -258,13 +243,10 @@ func sandboxUsesImage(img string, row DockerImageRow, ref string) bool {
 	return row.Tag == "latest" && row.Repository != "<none>" && nImg == norm(row.Repository)
 }
 
-// dockerImageAllUsers returns container users of row, plus user sandbox users
-// when the shared rungv image cache is active in sandbox-engine mode.
-func dockerImageAllUsers(containers []dockerapi.Container, rows []Row, sandboxEngine bool, row DockerImageRow) []string {
+// dockerImageAllUsers returns container users of row, plus the user's
+// sandboxes that use it: they share the rungv image cache with the engine.
+func dockerImageAllUsers(containers []dockerapi.Container, rows []Row, row DockerImageRow) []string {
 	users := dockerImageUsers(containers, row)
-	if !sandboxEngine {
-		return users
-	}
 	for _, sb := range sandboxImageUsers(rows, row) {
 		if !slices.Contains(users, sb) {
 			users = append(users, sb)
@@ -289,7 +271,7 @@ func (m *Model) GoImages(view int) {
 }
 
 // LoadDockerImages reads the images stored inside the Docker Engine sandbox
-// or served by the experimental sandbox engine. Asked for while a listing
+// or served by the sandbox engine. Asked for while a listing
 // runs, it lists them again after it.
 func (m *Model) LoadDockerImages() {
 	if m.Offline {
@@ -299,15 +281,13 @@ func (m *Model) LoadDockerImages() {
 		m.DockerImages.Set(Listing[dockerapi.Image]{})
 		return
 	}
-	if ggui.Peek(m.Settings).SandboxEngine {
-		if pe := ggui.Peek(m.DockerProxyErr); pe != "" {
-			m.DockerImages.Set(Listing[dockerapi.Image]{Loaded: true, Err: pe})
-			return
-		}
-		if seErr := ggui.Peek(m.SandboxEngineStatus).Err; seErr != "" {
-			m.DockerImages.Set(Listing[dockerapi.Image]{Loaded: true, Err: seErr})
-			return
-		}
+	if pe := ggui.Peek(m.DockerProxyErr); pe != "" {
+		m.DockerImages.Set(Listing[dockerapi.Image]{Loaded: true, Err: pe})
+		return
+	}
+	if seErr := ggui.Peek(m.SandboxEngineStatus).Err; seErr != "" {
+		m.DockerImages.Set(Listing[dockerapi.Image]{Loaded: true, Err: seErr})
+		return
 	}
 	if m.dockerImagesLoading {
 		m.dockerImagesAgain = true
@@ -363,7 +343,7 @@ func (m *Model) InspectDockerImage(img DockerImageRow) {
 }
 
 // AskRemoveDockerImage confirms and removes a Docker image (or untags one tag).
-// In sandbox-engine mode (shared rungv image cache), images referenced by user
+// The engine and the sandboxes share rungv's image cache, so images referenced by user
 // sandboxes are refused rather than force-deleted.
 func (m *Model) AskRemoveDockerImage(img DockerImageRow) {
 	ref := img.Ref()
@@ -371,14 +351,12 @@ func (m *Model) AskRemoveDockerImage(img DockerImageRow) {
 	if m.isBusy(busyKey) {
 		return
 	}
-	if ggui.Peek(m.Settings).SandboxEngine {
-		if sbs := sandboxImageUsers(ggui.Peek(m.Rows), img); len(sbs) > 0 {
-			m.Toasts.Push(ui.Toast(
-				tr("Cannot remove %s", ref),
-				tr("Used by sandbox %s. Remove it from Cached Images if you want to re-pull it later.", strings.Join(sbs, ", ")),
-			).Warning().Duration(8 * time.Second))
-			return
-		}
+	if sbs := sandboxImageUsers(ggui.Peek(m.Rows), img); len(sbs) > 0 {
+		m.Toasts.Push(ui.Toast(
+			tr("Cannot remove %s", ref),
+			tr("Used by sandbox %s. Remove it from Cached Images if you want to re-pull it later.", strings.Join(sbs, ", ")),
+		).Warning().Duration(8 * time.Second))
+		return
 	}
 	users := dockerImageUsers(ggui.Peek(m.DockerContainers).Items, img)
 	text := tr("The image is removed from the Docker Engine (%s).", formatBytes(img.Size))
@@ -409,16 +387,14 @@ func (m *Model) AskRemoveDockerImage(img DockerImageRow) {
 			}
 			m.LoadDockerImages()
 			m.LoadDocker()
-			if ggui.Peek(m.Settings).SandboxEngine {
-				m.LoadImages()
-				m.LoadDisk()
-			}
+			m.LoadImages()
+			m.LoadDisk()
 		})
 	})
 }
 
 // AskRemoveCachedImage confirms and removes an image from the unified shared
-// image cache in Sandbox Engine mode. Images referenced only by containers or
+// image cache. Images referenced only by containers or
 // foreign-arch namespaces go through the Docker API; images also referenced by
 // GVX sandboxes warn explicitly and remove via rungv's cache (unless a running
 // Docker container currently uses them).
@@ -479,7 +455,7 @@ func (m *Model) AskRemoveCachedImage(img DockerImageRow) {
 }
 
 // AskPruneCachedImages prunes dangling images from the unified shared image
-// cache in Sandbox Engine mode, preferring the Sandbox Engine's prune endpoint
+// cache, preferring the Sandbox Engine's prune endpoint
 // (which protects user sandboxes, containers, and builder images) when open.
 func (m *Model) AskPruneCachedImages() {
 	if !ggui.Peek(m.ContainersOpen) {
@@ -519,47 +495,6 @@ func (m *Model) AskPruneCachedImages() {
 				m.LoadDockerImages()
 				m.LoadImages()
 				m.LoadDisk()
-			})
-		})
-}
-
-// AskPruneDockerImages removes dangling images from the Docker Engine.
-func (m *Model) AskPruneDockerImages() {
-	const busyKey = "dimg:prune"
-	if m.isBusy(busyKey) {
-		return
-	}
-	m.Confirm(tr("Remove unused Docker images?"),
-		tr("Dangling images in the Docker Engine are deleted."),
-		tr("Prune images"), func() {
-			if m.isBusy(busyKey) {
-				return
-			}
-			m.setBusy(busyKey, true)
-			host := m.dockerBackendHost()
-			var res dockerapi.PruneResult
-			m.async(func(ctx context.Context) error {
-				c, err := dockerapi.New(host)
-				if err != nil {
-					return err
-				}
-				defer c.Close()
-				ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-				defer cancel()
-				res, err = c.PruneImages(ctx, false)
-				return err
-			}, func(err error) {
-				m.setBusy(busyKey, false)
-				if err != nil {
-					m.toastError(tr("Prune failed"), err)
-				} else {
-					m.toastOK(tr("Docker images pruned"), tr("Reclaimed %s.", formatBytes(res.SpaceReclaimed)))
-				}
-				m.LoadDockerImages()
-				if ggui.Peek(m.Settings).SandboxEngine {
-					m.LoadImages()
-					m.LoadDisk()
-				}
 			})
 		})
 }

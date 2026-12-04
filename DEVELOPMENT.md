@@ -148,9 +148,9 @@ Because the gvx Go SDK constrains the calling process, GVX Desktop runs one `run
 | [internal/overlay](internal/overlay) | Userspace overlay networking, DNS resolution, and `netinit` plumbing for inter-container communication across sandboxes. |
 | [internal/nodenet](internal/nodenet) | Multi-node Kubernetes networking and image import (`ctr -n k8s.io images import`) joining k3s server and agent sandboxes. |
 | [internal/kubeapi](internal/kubeapi) | Lightweight Kubernetes API client (over plain `net/http` using kubeconfig credentials) for pods, metrics, workloads, services, logs, and port forwarding. |
-| [internal/dockerapi](internal/dockerapi) | Docker Engine HTTP API client used by the UI and compatibility `docker:dind` mode. |
+| [internal/dockerapi](internal/dockerapi) | Docker Engine HTTP API client the UI reaches the engine with. |
 | [internal/dockercli](internal/dockercli) | Locate and expose bundled `docker`, `docker-buildx`, and `docker-compose` binaries and manage `~/.gvx/bin` terminal `PATH` registration. |
-| [internal/dockerproxy](internal/dockerproxy) | Host-facing Docker Engine API proxy forwarding requests to a `docker:dind` sandbox Unix socket and translating shared host bind mounts. |
+| [internal/dockerproxy](internal/dockerproxy) | Host-facing Docker Engine API endpoint: it serves the in-app sandbox engine's handler. |
 | [internal/localreg](internal/localreg) | Embedded loopback-only OCI Distribution v1.1 / Registry V2 server (`127.0.0.1:5001`) with disk persistence, upload staging, and garbage collection. |
 | [internal/localproxy](internal/localproxy) | Embedded loopback HTTP/HTTPS reverse proxy (`:18080` / `:18443`) for `*.localhost` domains with persistent local dev CA and dynamic TLS leaf certificates. |
 | [internal/mcpserver](internal/mcpserver) | Embedded loopback Streamable HTTP MCP server (`http://127.0.0.1:18787/mcp`, powered by `modelcontextprotocol/go-sdk`) exposing 14 tools for AI coding agents. |
@@ -161,7 +161,7 @@ Because the gvx Go SDK constrains the calling process, GVX Desktop runs one `run
 | [internal/ghrelease](internal/ghrelease) | GitHub Releases API client and SHA-256-verified artifact downloader shared by `rungv` and app updaters. |
 | [internal/procstat](internal/procstat) | Cross-platform process CPU, memory, and I/O statistics collection for running sandboxes. |
 | [internal/term](internal/term) | Interactive PTY/terminal session bridge for container and pod shells. |
-| [internal/recipes](internal/recipes) | Built-in Docker Engine (`Sandbox Engine` and `docker:dind`), Kubernetes (`k3s` server/agent), and helper presets. |
+| [internal/recipes](internal/recipes) | Built-in Kubernetes (`k3s` server/agent) preset, the Docker API endpoint's settings, and helper presets. |
 | [internal/store](internal/store) | Persist `sandboxes.json` and `settings.json` in the user configuration directory. |
 | [internal/ui](internal/ui) | All `ggui` application screens, dialogs, sidebar navigation, tray integration, Command Palette, and i18n catalogs. |
 | [cmd/installer](cmd/installer) | Self-contained Windows GUI setup and uninstaller wizard (`gvx-desktop-<version>-windows-<arch>-setup.exe`) built with `ggui/installer`. |

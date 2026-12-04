@@ -364,7 +364,7 @@ func TestDockerLinkActions(t *testing.T) {
 }
 
 func TestMenuState(t *testing.T) {
-	engine := Row{Spec: sandbox.Spec{ID: "e", Recipe: recipes.Docker}, State: sandbox.State{Status: sandbox.Running, LogSeq: 1}}
+	engine := Row{Spec: sandbox.Spec{ID: "e", Recipe: recipes.Kubernetes}, State: sandbox.State{Status: sandbox.Running, LogSeq: 1}}
 	var items []dockerapi.Container
 	for i := range 14 {
 		state := "exited"
@@ -393,10 +393,15 @@ func TestMenuState(t *testing.T) {
 	if s.Equal(menuState([]Row{engine}, list, Listing[kubeapi.Pod]{}, false, LinkView{}, LinkView{})) {
 		t.Error("a container that stopped left the menus as they were")
 	}
-	// A stopped engine lists none.
+	// The containers are the app's own engine's: no sandbox stopping takes
+	// them from the menu, and a listing that failed lists none.
 	engine.State.Status = sandbox.Stopped
-	if s := menuState([]Row{engine}, list, Listing[kubeapi.Pod]{}, false, LinkView{}, LinkView{}); s.Listed || len(s.Containers) != 0 {
-		t.Errorf("a stopped engine lists %d", len(s.Containers))
+	if s := menuState([]Row{engine}, list, Listing[kubeapi.Pod]{}, false, LinkView{}, LinkView{}); !s.Listed || len(s.Containers) != maxMenuContainers {
+		t.Errorf("with a sandbox stopped: %d listed", len(s.Containers))
+	}
+	failed := Listing[dockerapi.Container]{Items: items, Loaded: true, Err: "no engine"}
+	if s := menuState(nil, failed, Listing[kubeapi.Pod]{}, false, LinkView{}, LinkView{}); s.Listed || !s.ListErr || len(s.Containers) != 0 {
+		t.Errorf("a failed listing lists %d", len(s.Containers))
 	}
 }
 

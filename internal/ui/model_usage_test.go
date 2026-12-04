@@ -14,7 +14,6 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 )
@@ -184,7 +183,7 @@ func usageModel(t *testing.T, dockerd http.HandlerFunc) (*Model, *ggui.Probe, sa
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
-	engine := recipes.DockerEngine()
+	engine := dindSandbox()
 	web := sandbox.Spec{ID: "w1", Name: "web", Image: "nginx:alpine", Memory: "512m"}
 	if err := st.SaveSandboxes([]sandbox.Spec{engine, web}); err != nil {
 		t.Fatal(err)

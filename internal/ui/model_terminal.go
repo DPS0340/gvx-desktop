@@ -191,8 +191,8 @@ func (m *Model) drainContainerSweeps(ctx context.Context, c *dockerapi.Client, i
 
 // containerShellTarget decides what the Containers page's Terminal tab runs or
 // explains for container c.
-func containerShellTarget(c dockerapi.Container, sandboxEngine bool, features rungv.Features, canControl, offline bool, start func(cols, rows uint16) (term.Program, error)) shellTarget {
-	if sandboxEngine && !features.Control {
+func containerShellTarget(c dockerapi.Container, features rungv.Features, canControl, offline bool, start func(cols, rows uint16) (term.Program, error)) shellTarget {
+	if !features.Control {
 		return shellTarget{
 			Why:     tr("Needs rungvx v0.20 or later"),
 			WhyText: tr("Container exec in the sandbox engine needs rungvx v0.20 or later. Update rungvx in Settings, then restart the container."),
@@ -210,7 +210,7 @@ func containerShellTarget(c dockerapi.Container, sandboxEngine bool, features ru
 			WhyText: tr("Start it to open a shell in it."),
 		}
 	}
-	if sandboxEngine && !canControl {
+	if !canControl {
 		return shellTarget{
 			Why:     tr("Restart the container to open a shell"),
 			WhyText: tr("It started before rungvx was updated to v0.20."),
@@ -236,15 +236,10 @@ func (m *Model) containerShell() ggui.Readable[shellTarget] {
 		if m.Page.Get() != PageContainers || m.ContainerDetail.Get() != containerTerminalTab || !m.ContainersOpen.Get() || c.ID == "" {
 			return shellTarget{}
 		}
-		se := m.Settings.Get().SandboxEngine
-		var features rungv.Features
-		var canControl bool
-		if se {
-			features = m.engineFeatures()
-			canControl = m.canControlContainer(c.ID)
-		}
+		features := m.engineFeatures()
+		canControl := m.canControlContainer(c.ID)
 		id, host := c.ID, m.dockerBackendHost()
-		return containerShellTarget(c, se, features, canControl, m.Offline, func(cols, rows uint16) (term.Program, error) {
+		return containerShellTarget(c, features, canControl, m.Offline, func(cols, rows uint16) (term.Program, error) {
 			return dockerShell(host, id, cols, rows, func(mark string) {
 				m.recordPendingSweep(containerTermTarget(id), mark)
 			})

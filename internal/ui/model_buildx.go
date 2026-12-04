@@ -507,49 +507,6 @@ func configureAmd64Node(ctx context.Context, cli string, run cliRunner, amd64Soc
 	return true, nil
 }
 
-// restoreBuildx restores the previous builder for the gvx context, clears the
-// per-endpoint default for dockerHost, and undoes `docker buildx install` when
-// the sandbox engine turns off (only if the app installed the alias and it
-// still points to buildx). Never deletes any builder or touches other contexts.
-func restoreBuildx(ctx context.Context, cli string, run cliRunner, dockerHost, prevRecorded string, aliasInstalled bool) (clearPrev, clearAlias bool) {
-	if cli == "" {
-		return false, false
-	}
-	if _, err := run(ctx, cli, "buildx", "version"); err != nil {
-		return false, false
-	}
-	if aliasInstalled {
-		if dockerBuilderAlias(dockerConfigPath()) == "buildx" {
-			if _, err := run(ctx, cli, "buildx", "uninstall"); err == nil {
-				clearAlias = true
-			}
-		} else {
-			clearAlias = true
-		}
-	}
-	if dockerHost != "" {
-		if out, err := run(ctx, cli, "-H", dockerHost, "buildx", "inspect"); err == nil && parseBuildxInspect(out).Name == engine.BuilderName {
-			_, _ = run(ctx, cli, "-H", dockerHost, "buildx", "use", "--default", "default")
-		}
-	}
-	if _, err := run(ctx, cli, "context", "inspect", DockerContextName); err != nil {
-		return false, clearAlias
-	}
-	curOut, _ := run(ctx, cli, "--context", DockerContextName, "buildx", "inspect")
-	curName := parseBuildxInspect(curOut).Name
-	if curName != engine.BuilderName {
-		return prevRecorded != "", clearAlias
-	}
-	target := strings.TrimSpace(prevRecorded)
-	if target == "" || target == engine.BuilderName {
-		target = DockerContextName
-	}
-	if _, err := run(ctx, cli, "--context", DockerContextName, "buildx", "use", "--default", target); err != nil && target != DockerContextName {
-		_, _ = run(ctx, cli, "--context", DockerContextName, "buildx", "use", "--default", DockerContextName)
-	}
-	return true, clearAlias
-}
-
 // amd64BuildxMu serializes buildx CLI mutations so rapid toggles execute in
 // order without racing on BUILDX_CONFIG. amd64NodeGenMu tracks the latest
 // syncAmd64Node generation and desired state per Model without adding fields
@@ -607,9 +564,9 @@ func (m *Model) amd64Socket() string {
 	return ""
 }
 
-// syncSandboxBuilder configures or restores docker buildx quietly in the
-// background, surfacing problems as a short status note in Settings.
-func (m *Model) syncSandboxBuilder(on bool) {
+// syncSandboxBuilder configures docker buildx quietly in the background,
+// surfacing problems as a short status note in Settings.
+func (m *Model) syncSandboxBuilder() {
 	if m.Offline || m.sandboxEngine == nil {
 		return
 	}
@@ -624,39 +581,7 @@ func (m *Model) syncSandboxBuilder(on bool) {
 	if sockPath == "" {
 		return
 	}
-	if !on {
-		nextAmd64NodeSync(m, false)
-		m.BuildxStatus.Set(BuildxStatus{})
-		m.async(func(ctx context.Context) error {
-			cli, ok := findCLI("docker", set.DockerPath)
-			if !ok {
-				return nil
-			}
-			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
-			amd64BuildxMu.Lock()
-			_, _ = configureAmd64Node(ctx, cli, run, amd64Sock, false)
-			clearPrev, clearAlias := restoreBuildx(ctx, cli, run, dockerHost, set.DockerBuilderBefore, set.DockerBuilderAliasInstalled)
-			amd64BuildxMu.Unlock()
-			if clearPrev || clearAlias {
-				m.post(func() {
-					if !ggui.Peek(m.Settings).SandboxEngine {
-						m.UpdateSettings(func(s *store.Settings) {
-							if clearPrev {
-								s.DockerBuilderBefore = ""
-							}
-							if clearAlias {
-								s.DockerBuilderAliasInstalled = false
-							}
-						})
-					}
-				})
-			}
-			return nil
-		}, func(error) {})
-		return
-	}
-	amd64Want := set.SandboxEngine && set.Amd64Builds
+	amd64Want := set.Amd64Builds
 	nextAmd64NodeSync(m, amd64Want)
 	m.BuildxStatus.Update(func(s BuildxStatus) BuildxStatus { s.Busy = true; return s })
 	var (
@@ -685,7 +610,7 @@ func (m *Model) syncSandboxBuilder(on bool) {
 		amd64BuildxMu.Unlock()
 		return nil
 	}, func(error) {
-		if m.buildxSyncGen != gen || !ggui.Peek(m.Settings).SandboxEngine {
+		if m.buildxSyncGen != gen {
 			return
 		}
 		if (savePrev && prevSave != "") || installedAlias {
@@ -704,9 +629,7 @@ func (m *Model) syncSandboxBuilder(on bool) {
 
 // UseSandboxBuilder re-runs buildx configuration on demand from Settings.
 func (m *Model) UseSandboxBuilder() {
-	if ggui.Peek(m.Settings).SandboxEngine {
-		m.syncSandboxBuilder(true)
-	}
+	m.syncSandboxBuilder()
 }
 
 // syncAmd64Node appends the amd64 builder's node (engine.Amd64NodeName,
@@ -724,7 +647,7 @@ func (m *Model) syncAmd64Node(on bool) {
 		return
 	}
 	set := ggui.Peek(m.Settings)
-	wantInitial := on && set.SandboxEngine && set.Amd64Builds
+	wantInitial := on && set.Amd64Builds
 	gen := nextAmd64NodeSync(m, wantInitial)
 	run := m.runCLI
 	amd64Sock := m.amd64Socket()
@@ -772,7 +695,7 @@ func (m *Model) syncAmd64Node(on bool) {
 			return
 		}
 		curSet := ggui.Peek(m.Settings)
-		if present && (!curSet.SandboxEngine || !curSet.Amd64Builds) {
+		if present && !curSet.Amd64Builds {
 			return
 		}
 		m.BuildxStatus.Update(func(s BuildxStatus) BuildxStatus {

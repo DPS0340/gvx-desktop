@@ -30,7 +30,7 @@ func TestClusterNodes(t *testing.T) {
 	running := sandbox.State{Status: sandbox.Running, Control: true}
 	rows := []Row{
 		{Spec: a2, State: running},
-		{Spec: recipes.DockerEngine(), State: running},
+		{Spec: dindSandbox(), State: running},
 		{Spec: server, State: running},
 		{Spec: a1},
 	}

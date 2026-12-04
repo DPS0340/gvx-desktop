@@ -15,9 +15,9 @@ import (
 )
 
 // What the Containers and the Pods pages have in common: each shows what
-// runs inside a recipe's engine (the Docker Engine's containers, the k3s
-// cluster's pods), only while that engine's sandbox runs, as a table with
-// the details of the chosen row and its logs beneath.
+// runs inside an engine (the Docker engine's containers, the k3s cluster's
+// pods), only while that engine answers, as a table with the details of the
+// chosen row and its logs beneath.
 
 // The stages of a recipe's engine, as ContainersAccess and PodsAccess
 // count them: it runs, it is not set up, its sandbox is starting, it is
@@ -101,6 +101,12 @@ func engineNotRunning(m *Model, g engineGate, w gateWords) ggui.Widget {
 	}
 	return ui.EmptyState(w.stopped[0], w.stopped[1]).
 		Media(media).Action(widget.Row(start(w.start).Disabled(g.stopping), open).Gap(8)).Outline()
+}
+
+// dockerStarting stands in for a Docker page's table while the sandbox
+// engine opens, the one state in which it does not answer.
+func dockerStarting(m *Model, w gateWords) ggui.Widget {
+	return engineNotRunning(m, engineGate{stage: engineStarting}, w)
 }
 
 // stateLabel is a row's state as the sandboxes' is shown: a dot of its

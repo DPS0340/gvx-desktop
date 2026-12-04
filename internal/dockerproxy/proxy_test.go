@@ -21,8 +21,6 @@ import (
 	"time"
 
 	"github.com/ironpark/gvx-desktop/internal/netx"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
-	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
 // shortSock returns a short Unix socket path so macOS's ~104-byte limit is
@@ -1167,56 +1165,16 @@ func TestProxyCloseUnblocksTrackedBackendAndNonUpgradedHopHeaders(t *testing.T) 
 }
 
 // TestRealProxyServe is an env-gated harness for real verification against a
-// throwaway docker:dind sandbox. Set GVXD_PROXY_BACKEND to the backend Unix
-// socket path and GVXD_PROXY_FRONTEND to the frontend Unix socket path.
-// Optionally set GVXD_PROXY_SHARED to comma-separated shared host folders to
-// enable the unshared bind-mount check hook.
+// throwaway dockerd. Set GVXD_PROXY_BACKEND to the backend Unix socket path
+// and GVXD_PROXY_FRONTEND to the frontend Unix socket path.
 func TestRealProxyServe(t *testing.T) {
 	backend := os.Getenv("GVXD_PROXY_BACKEND")
 	frontend := os.Getenv("GVXD_PROXY_FRONTEND")
 	if backend == "" || frontend == "" {
 		t.Skip("set GVXD_PROXY_BACKEND and GVXD_PROXY_FRONTEND to run the real proxy harness")
 	}
-	var engine sandbox.Spec
-	if sharedEnv := os.Getenv("GVXD_PROXY_SHARED"); sharedEnv != "" {
-		var folders []string
-		for s := range strings.SplitSeq(sharedEnv, ",") {
-			if s = strings.TrimSpace(s); s != "" {
-				folders = append(folders, s)
-			}
-		}
-		engine = recipes.WithSharedFolders(recipes.DockerEngine(), folders)
-	}
 
 	p := New(DialAddress("unix", backend))
-	if engine.Recipe == recipes.Docker {
-		p.Check = func(_ *http.Request, body []byte) error {
-			var req struct {
-				HostConfig *struct {
-					Binds  []string `json:"Binds"`
-					Mounts []struct {
-						Type   string `json:"Type"`
-						Source string `json:"Source"`
-					} `json:"Mounts"`
-				} `json:"HostConfig"`
-			}
-			if err := json.Unmarshal(body, &req); err != nil || req.HostConfig == nil {
-				return nil
-			}
-			for _, b := range req.HostConfig.Binds {
-				src, _, ok := strings.Cut(b, ":")
-				if ok && strings.HasPrefix(src, "/") && recipes.UnsharedBind(src, engine) {
-					return fmt.Errorf("%s is not in a folder shared with the Docker Engine. Share it in GVX Desktop → Settings → Docker, restart the engine, and run this again.", src)
-				}
-			}
-			for _, m := range req.HostConfig.Mounts {
-				if strings.EqualFold(m.Type, "bind") && strings.HasPrefix(m.Source, "/") && recipes.UnsharedBind(m.Source, engine) {
-					return fmt.Errorf("%s is not in a folder shared with the Docker Engine. Share it in GVX Desktop → Settings → Docker, restart the engine, and run this again.", m.Source)
-				}
-			}
-			return nil
-		}
-	}
 	if err := p.Listen("unix", frontend); err != nil {
 		t.Fatal(err)
 	}

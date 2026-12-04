@@ -666,6 +666,10 @@ Pause/Unpause/Update/Shutdown/LiveUpdate.
 
 ## 12. The Docker Engine recipe on v0.20 (follow-up)
 
+> The Docker Engine recipe (docker:dind) and its harness were removed with the
+> compatibility mode: the app's sandbox engine is the only Docker engine. This
+> section is kept as the record of what was verified then.
+
 Verified against docker:dind under rungv v0.20 by `TestDockerEngineHarness`
 (`internal/sandbox/dind_harness_test.go`, `GVX_SANDBOX_HARNESS=1 GVX_DIND_HARNESS=1`). The
 guest's PID 1 is `docker-init` (tini), which forwards signals to dockerd.

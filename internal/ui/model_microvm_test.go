@@ -134,7 +134,6 @@ func TestMicroVMGatingWithAndWithoutRosettaAndLabsUI(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	_ = st.SaveSettings(set)
 
 	var m *Model
@@ -180,21 +179,8 @@ func TestMicroVMGatingWithAndWithoutRosettaAndLabsUI(t *testing.T) {
 		t.Fatalf("Labs missing Cross-architecture & micro-VMs heading:\n%s", p.Semantics())
 	}
 
-	// 1. Sandbox engine off: both switches disabled; SetMicroVMContainers(true) ignored.
-	if !switchDisabled("amd64 builds with Rosetta") {
-		t.Error("amd64 builds switch should be disabled when SandboxEngine is off")
-	}
-	if !switchDisabled("Micro-VM container runtime") {
-		t.Error("Micro-VM switch should be disabled when SandboxEngine is off")
-	}
-	m.SetMicroVMContainers(true)
-	if ggui.Peek(m.Settings).MicroVMContainers {
-		t.Error("SetMicroVMContainers(true) should be ignored while SandboxEngine is off")
-	}
-
-	// 2. Sandbox engine on, Rosetta NOT installed:
+	// 1. Rosetta NOT installed:
 	//    amd64 builds remains disabled, while Micro-VM container runtime IS enabled!
-	m.SetSandboxEngine(true)
 	p.Frame()
 	if !switchDisabled("amd64 builds with Rosetta") {
 		t.Error("amd64 builds switch should remain disabled without Rosetta")
@@ -300,7 +286,7 @@ func TestMicroVMGatingWithAndWithoutRosettaAndLabsUI(t *testing.T) {
 	}
 }
 
-func TestMicroVMLifecycleSandboxToggleAndResourceClamping(t *testing.T) {
+func TestMicroVMLifecycleAndResourceClamping(t *testing.T) {
 	prevCPUs := microVMHostCPUs
 	microVMHostCPUs = func() int { return 8 }
 	defer func() { microVMHostCPUs = prevCPUs }()
@@ -309,7 +295,6 @@ func TestMicroVMLifecycleSandboxToggleAndResourceClamping(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 
 	var m *Model
@@ -433,45 +418,14 @@ func TestMicroVMLifecycleSandboxToggleAndResourceClamping(t *testing.T) {
 		t.Fatalf("after clamping (-3, 999999): cfg = %+v, want (4, 65536)", cfg4)
 	}
 
-	// 3. Turning SandboxEngine OFF stops micro-VMs while preserving MicroVMContainers setting.
-	fake.mu.Lock()
-	fake.microVMState.RunningVMs = 2
-	fake.mu.Unlock()
-	m.SetSandboxEngine(false)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		_, closes, _, _ := fake.counts()
-		if closes >= 1 && ggui.Peek(m.MicroVMState).RunningVMs == 0 {
-			break
-		}
-		p.Frame()
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !ggui.Peek(m.Settings).MicroVMContainers {
-		t.Fatal("closing sandbox engine cleared Settings.MicroVMContainers")
-	}
-	if got := ggui.Peek(m.MicroVMState).RunningVMs; got != 0 {
-		t.Fatalf("MicroVMState.RunningVMs after close = %d, want 0", got)
-	}
-
-	// 4. Turning SandboxEngine back ON reapplies SetMicroVM with preserved resources.
-	m.SetSandboxEngine(true)
+	// 3. Turning MicroVMContainers OFF calls SetMicroVM(nil) and persists false.
+	m.SetMicroVMContainers(false)
 	waitConfigs(5)
 	fake.mu.Lock()
 	cfg5 := fake.microVMConfigs[4]
 	fake.mu.Unlock()
-	if cfg5 == nil || cfg5.DefaultCPUs != 4 || cfg5.DefaultMemMB != 65536 {
-		t.Fatalf("after reopening SandboxEngine: cfg = %+v, want non-nil (4, 65536)", cfg5)
-	}
-
-	// 5. Turning MicroVMContainers OFF calls SetMicroVM(nil) and persists false.
-	m.SetMicroVMContainers(false)
-	waitConfigs(6)
-	fake.mu.Lock()
-	cfg6 := fake.microVMConfigs[5]
-	fake.mu.Unlock()
-	if cfg6 != nil {
-		t.Fatalf("after toggle OFF: SetMicroVM cfg = %+v, want nil", cfg6)
+	if cfg5 != nil {
+		t.Fatalf("after toggle OFF: SetMicroVM cfg = %+v, want nil", cfg5)
 	}
 	if saved, _ := st.Settings(); saved.MicroVMContainers {
 		t.Error("MicroVMContainers=false was not persisted")
@@ -482,7 +436,6 @@ func TestMicroVMRosettaReadyFallbackWhenUnchecked(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
-	set.SandboxEngine = true
 	set.MicroVMContainers = true
 	_ = st.SaveSettings(set)
 
@@ -555,7 +508,6 @@ func TestImagesPageMicroVMActions(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	set.MicroVMContainers = true
 	_ = st.SaveSettings(set)
 
@@ -659,7 +611,6 @@ func TestContainersPageMicroVMAndAmd64Badges(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	set.MicroVMContainers = true
 	_ = st.SaveSettings(set)
 
@@ -715,7 +666,6 @@ func TestRefreshAllOnLabsRefreshesMicroVMState(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
-	set.SandboxEngine = true
 	set.MicroVMContainers = true
 	set.RungvPath = dir + "/missing-rungv"
 	_ = st.SaveSettings(set)
@@ -756,7 +706,6 @@ func TestMicroVMImagesRegistrationPersistenceLiveSyncAndUI(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	set.MicroVMContainers = true
 	set.RungvPath = dir + "/missing-rungv"
 	_ = st.SaveSettings(set)

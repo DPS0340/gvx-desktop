@@ -28,8 +28,7 @@ type EngineState struct {
 // the same menus, so the menus are built again only when it changes: not
 // for a line of a log, nor for a container's uptime.
 type MenuState struct {
-	Docker, Kube        EngineState
-	SandboxEngine       bool
+	Kube                EngineState
 	SandboxEngineStatus SandboxEngineStatus
 	// Containers are the ones the Docker menu lists, running first, and
 	// More the number left out.
@@ -59,7 +58,7 @@ type MenuPod struct {
 // Equal makes MenuState comparable for signals. Containers and pods are
 // equal when the menu tells the same of them.
 func (s MenuState) Equal(o MenuState) bool {
-	return s.Docker == o.Docker && s.Kube == o.Kube && s.SandboxEngine == o.SandboxEngine && s.SandboxEngineStatus == o.SandboxEngineStatus && s.More == o.More && s.Listed == o.Listed && s.ListErr == o.ListErr &&
+	return s.Kube == o.Kube && s.SandboxEngineStatus == o.SandboxEngineStatus && s.More == o.More && s.Listed == o.Listed && s.ListErr == o.ListErr &&
 		s.PodsMore == o.PodsMore && s.PodsListed == o.PodsListed && s.PodsErr == o.PodsErr && s.PodsWaiting == o.PodsWaiting &&
 		slices.EqualFunc(s.Pods, o.Pods, func(a, b MenuPod) bool {
 			return a.Pod.Key() == b.Pod.Key() && a.Status == b.Status && a.Health == b.Health
@@ -87,13 +86,11 @@ func menuState(rows []Row, containers Listing[dockerapi.Container], pods Listing
 		}
 		return EngineState{}
 	}
-	s := MenuState{Docker: engine(recipes.Docker), Kube: engine(recipes.Kubernetes), DockerLink: docker, KubeLink: kube}
+	s := MenuState{Kube: engine(recipes.Kubernetes), DockerLink: docker, KubeLink: kube}
 	if s.Kube.Status == sandbox.Running && !s.Kube.Paused {
 		s.menuPods(pods, podsWaiting)
 	}
-	if s.Docker.Status == sandbox.Running && !s.Docker.Paused {
-		s.menuContainers(containers)
-	}
+	s.menuContainers(containers)
 	return s
 }
 
@@ -123,20 +120,17 @@ func (s *MenuState) menuContainers(containers Listing[dockerapi.Container]) {
 	s.Containers = list
 }
 
-// RecipeMenu is the menu of a recipe's engine, in the menu bar and the
-// tray: its state and the actions on it, the context of its command-line
-// tool, and for the Docker Engine its containers. show brings the window
+// RecipeMenu is the menu of Docker or of the Kubernetes recipe's engine, in
+// the menu bar and the tray: its state and the actions on it, the context of
+// its command-line tool, and for Docker its containers. show brings the window
 // up, for what opens in it. Build it again when Menus changes.
 func (m *Model) RecipeMenu(recipe string, show func()) []ggui.MenuItem {
 	s := ggui.Peek(m.Menus)
-	e, v, l, title, page := s.Docker, s.DockerLink, m.DockerLink, "Docker Engine", PageDocker
-	if recipe == recipes.Kubernetes {
-		e, v, l, title, page = s.Kube, s.KubeLink, m.KubeLink, "Kubernetes", PageKubernetes
-	}
+	e, v, l, title, page := s.Kube, s.KubeLink, m.KubeLink, "Kubernetes", PageKubernetes
 	id := e.ID
 	var items []ggui.MenuItem
-	if recipe == recipes.Docker && s.SandboxEngine {
-		title = "Docker"
+	if recipe == recipes.Docker {
+		v, l, title, page = s.DockerLink, m.DockerLink, "Docker", PageDocker
 		switch {
 		case s.SandboxEngineStatus.Opening:
 			items = append(items, off(tr("Docker · Sandbox Engine (starting…)")))
@@ -183,7 +177,7 @@ func (m *Model) RecipeMenu(recipe string, show func()) []ggui.MenuItem {
 	if label, run := linkMenuAction(m, l, v); run != nil {
 		items = append(items, ggui.MenuSeparator(), ggui.MenuAction(label, "", run).BindEnabled(ggui.Const(!v.C.Busy)))
 	}
-	if recipe == recipes.Docker && (s.SandboxEngine || (e.Status == sandbox.Running && !e.Paused)) {
+	if recipe == recipes.Docker {
 		items = append(items, containerItems(m, s, show)...)
 	}
 	if recipe == recipes.Kubernetes && e.Status == sandbox.Running && !e.Paused {
@@ -223,10 +217,7 @@ func containerItems(m *Model, s MenuState, show func()) []ggui.MenuItem {
 	items := []ggui.MenuItem{ggui.MenuSeparator()}
 	switch {
 	case s.ListErr:
-		if s.SandboxEngine {
-			return append(items, off(tr("Could not reach the sandbox engine")))
-		}
-		return append(items, off(tr("Could not reach dockerd")))
+		return append(items, off(tr("Could not reach the sandbox engine")))
 	case !s.Listed:
 		return nil
 	case len(s.Containers) == 0:
@@ -239,7 +230,7 @@ func containerItems(m *Model, s MenuState, show func()) []ggui.MenuItem {
 		switch c.State {
 		case "running":
 			label = "● " + c.Name()
-			if !s.SandboxEngine || m.canControlContainer(c.ID) {
+			if m.canControlContainer(c.ID) {
 				acts = append(acts, ggui.MenuAction(tr("Pause"), "", func() { m.DockerAction("pause", c) }))
 			}
 			acts = append(acts,
@@ -248,7 +239,7 @@ func containerItems(m *Model, s MenuState, show func()) []ggui.MenuItem {
 			)
 		case "paused":
 			label = "● " + c.Name() + " · " + tr("Paused")
-			if !s.SandboxEngine || m.canControlContainer(c.ID) {
+			if m.canControlContainer(c.ID) {
 				acts = append(acts, ggui.MenuAction(tr("Resume"), "", func() { m.DockerAction("unpause", c) }))
 			}
 			acts = append(acts, ggui.MenuAction(tr("Stop"), "", func() { m.DockerAction("stop", c) }))

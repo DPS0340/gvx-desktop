@@ -72,99 +72,59 @@ func recipeHead(m *Model, key string, row ggui.Readable[Row], title string, extr
 
 // ---- Docker -------------------------------------------------------------
 
-// dockerPage is the Docker Engine as a source of sandboxes: the engine and
+// dockerPage is the Docker engine as a source of sandboxes: the engine and
 // how it runs, what it has started, and how docker in a terminal reaches
 // it. Its containers are rows of the Sandboxes page.
 func dockerPage(m *Model) ggui.Widget {
-	row := recipeRow(m, recipes.Docker)
-	sandboxMode := ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine })
-	return ggui.View(sandboxMode, func(se bool) ggui.Widget {
-		return flatPage(
-			widget.Box(pageTitleRow("Docker", nil)).Pad(18, 0, 0, 0),
-			dockerNotice(m, row, se),
-			twoColumns(
-				func() []ggui.Widget {
-					return []ggui.Widget{dockerEngineSection(m, row, se), dockerContainersSection(m)}
-				},
-				func() []ggui.Widget { return []ggui.Widget{dockerCLISection(m), dockerNotes(m, se)} },
-			),
-		)
-	})
+	return flatPage(
+		widget.Box(pageTitleRow("Docker", nil)).Pad(18, 0, 0, 0),
+		twoColumns(
+			func() []ggui.Widget {
+				return []ggui.Widget{dockerEngineSection(m), dockerContainersSection(m)}
+			},
+			func() []ggui.Widget { return []ggui.Widget{dockerCLISection(m), dockerNotes(m)} },
+		),
+	)
 }
 
-// dockerNotice is the line across the page's top: the mode the engine is
-// in where that is not the usual one, or the engine of the other mode left
-// running.
-func dockerNotice(m *Model, dindRow ggui.Readable[Row], se bool) ggui.Widget {
-	if !se {
-		return noticeStrip(colorBlue, tr("Compatibility mode (docker:dind)"),
-			tr("Containers run inside an unmodified dockerd sandbox. Switch back to the default sandbox engine to run each container directly as a gvx sandbox."),
-			smallButton(tr("Use sandbox engine"), func() { m.SwitchSandboxEngine(true) }))
+// dockerEngineSection is the engine: its state, what it is, and where its
+// API is served.
+func dockerEngineSection(m *Model) ggui.Widget {
+	refresh := func() ggui.Widget {
+		return tip(iconButton(lucide.RefreshCw, tr("Refresh containers"), func() {
+			m.LoadDocker()
+			m.LoadDockerImages()
+			m.LoadDockerNetworks()
+			m.CheckLink(m.DockerLink)
+		}), tr("Refresh"))
 	}
-	dindActive := ggui.Map(dindRow, func(r Row) string {
-		if r.Spec.ID != "" && r.State.Status.Active() {
-			return r.Spec.ID
-		}
-		return ""
+	type heroState struct {
+		engine   Engine
+		status   SandboxEngineStatus
+		proxyErr string
+	}
+	hs := ggui.Derived(func() heroState {
+		return heroState{engine: m.Engine.Get(), status: m.SandboxEngineStatus.Get(), proxyErr: m.DockerProxyErr.Get()}
 	})
-	return ggui.View(dindActive, func(id string) ggui.Widget {
-		if id == "" {
-			return ggui.Empty()
+	head := ggui.View(hs, func(s heroState) ggui.Widget {
+		state := stateLabel(colorGreen, tr("Running"), false, "")
+		var actions []ggui.Widget
+		switch {
+		case s.engine.Checked && !s.engine.Ready():
+			state = stateLabel(colorRed, tr("Engine unavailable"), false, s.engine.Err)
+			actions = append(actions, smallButton(tr("Retry"), func() { m.DetectEngine(nil) }))
+		case s.status.Opening:
+			state = stateLabel(colorAmber, tr("Starting"), true, "")
+		case s.status.Err != "":
+			state = stateLabel(colorRed, tr("Failed"), false, s.status.Err)
+			actions = append(actions, smallButton(tr("Retry"), m.RetrySandboxEngine))
+		case s.proxyErr != "":
+			state = stateLabel(colorAmber, tr("Listener failed"), false, s.proxyErr)
+			actions = append(actions, smallButton(tr("Retry"), m.RetrySandboxEngine))
 		}
-		return noticeStrip(colorAmber, tr("Compatibility docker:dind sandbox is still running"),
-			tr("Your Docker Engine sandbox is still running, but docker no longer reaches it while this mode is on. Stop it manually if you do not need it."),
-			quietLink(tr("Show in Sandboxes"), func() { m.Scope.Set(ScopeAll); m.ShowSandbox(id, 0) }),
-			smallButton(tr("Stop"), func() { m.StopSandbox(id) }))
+		return sectionHead(tr("Sandbox engine"), state, append(actions, refresh())...)
 	})
-}
-
-// dockerEngineSection is the engine: its state, the mode it runs in, what
-// it is, and where its API is served.
-func dockerEngineSection(m *Model, row ggui.Readable[Row], se bool) ggui.Widget {
-	tools := func() []ggui.Widget {
-		return []ggui.Widget{
-			dockerModeToggle(m, ui.ButtonSmall),
-			tip(iconButton(lucide.RefreshCw, tr("Refresh containers"), func() {
-				m.LoadDocker()
-				m.LoadDockerImages()
-				m.LoadDockerNetworks()
-				m.CheckLink(m.DockerLink)
-			}), tr("Refresh")),
-		}
-	}
-	var head, text ggui.Widget
-	if se {
-		type heroState struct {
-			engine   Engine
-			status   SandboxEngineStatus
-			proxyErr string
-		}
-		hs := ggui.Derived(func() heroState {
-			return heroState{engine: m.Engine.Get(), status: m.SandboxEngineStatus.Get(), proxyErr: m.DockerProxyErr.Get()}
-		})
-		head = ggui.View(hs, func(s heroState) ggui.Widget {
-			state := stateLabel(colorGreen, tr("Running"), false, "")
-			var actions []ggui.Widget
-			switch {
-			case s.engine.Checked && !s.engine.Ready():
-				state = stateLabel(colorRed, tr("Engine unavailable"), false, s.engine.Err)
-				actions = append(actions, smallButton(tr("Retry"), func() { m.DetectEngine(nil) }))
-			case s.status.Opening:
-				state = stateLabel(colorAmber, tr("Starting"), true, "")
-			case s.status.Err != "":
-				state = stateLabel(colorRed, tr("Failed"), false, s.status.Err)
-				actions = append(actions, smallButton(tr("Retry"), m.RetrySandboxEngine))
-			case s.proxyErr != "":
-				state = stateLabel(colorAmber, tr("Listener failed"), false, s.proxyErr)
-				actions = append(actions, smallButton(tr("Retry"), m.RetrySandboxEngine))
-			}
-			return sectionHead(tr("Sandbox engine"), state, append(actions, tools()...)...)
-		})
-		text = partText(tr("Each container runs as its own unprivileged gvx sandbox, with no dockerd between them: the docker CLI talks to GVX Desktop."))
-	} else {
-		head = recipeHead(m, recipes.Docker, row, "docker:dind", tools()...)
-		text = partText(tr("An unmodified dockerd in one sandbox. Images and containers persist in the gvx-docker volume."))
-	}
+	text := partText(tr("Each container runs as its own unprivileged gvx sandbox, with no dockerd between them: the docker CLI talks to GVX Desktop."))
 	type facts struct {
 		open bool
 		v    dockerapi.Version
@@ -186,14 +146,12 @@ func dockerEngineSection(m *Model, row ggui.Readable[Row], se bool) ggui.Widget 
 		return widget.Column(out...).Stretch()
 	})
 	parts := []ggui.Widget{head, text, rows, hairline()}
-	if se {
-		// What builds images, and what runs those the engine cannot itself.
-		parts = append(parts, widget.Box(widget.Column(
-			sandboxBuilderStatus(m),
-			ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.Amd64Builds }), func() ggui.Widget { return amd64BuilderStatus(m) }),
-			ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.MicroVMContainers }), func() ggui.Widget { return microVMStatus(m) }),
-		).Gap(8).Stretch()).Pad(12, 0, 0, 0))
-	}
+	// What builds images, and what runs those the engine cannot itself.
+	parts = append(parts, widget.Box(widget.Column(
+		sandboxBuilderStatus(m),
+		ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.Amd64Builds }), func() ggui.Widget { return amd64BuilderStatus(m) }),
+		ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.MicroVMContainers }), func() ggui.Widget { return microVMStatus(m) }),
+	).Gap(8).Stretch()).Pad(12, 0, 0, 0))
 	return widget.Column(parts...).Stretch()
 }
 
@@ -337,38 +295,24 @@ func dockerCLISection(m *Model) ggui.Widget {
 	).Stretch()
 }
 
-// dockerNotes are what is worth knowing of the mode the engine runs in.
-func dockerNotes(m *Model, se bool) ggui.Widget {
+// dockerNotes are what is worth knowing of how the engine runs containers.
+func dockerNotes(m *Model) ggui.Widget {
 	parts := []ggui.Widget{sectionHead(tr("Good to know"), nil)}
-	if se {
-		parts = append(parts,
-			noteRow(tr("Host bind mounts"), tr("Host paths in docker run -v and Compose bind mounts mount directly into each container's sandbox — no shared-folder list is needed.")),
-			noteRow(tr("Ports"), tr("Published ports default to 127.0.0.1 only. Opt in to local network (0.0.0.0) publishing in Settings → Docker.")),
-			noteRow(tr("Architecture"), tr("The engine runs images for this CPU (linux/%s) natively.", goarch())),
-			ggui.View(m.RungvFeatures, func(f rungv.Features) ggui.Widget {
-				var text string
-				switch {
-				case f.Control && f.KeepBlobs:
-					text = tr("Supports docker run, exec, cp, pause, top, update, stats (with BLOCK I/O), diff, export, commit, build (BuildKit and Compose), push, offline save, networks, and host Unix socket bind mounts (including /var/run/docker.sock).")
-				case f.Control:
-					text = tr("Works: docker run (-d, -i, -t, --rm), exec, cp, pause, top, update, stats, build (BuildKit and Compose), ps, logs, stop, start, rm, ports on 127.0.0.1, volumes, bind mounts, pull/images, networks between containers, and Compose with several services.")
-				default:
-					text = tr("Update rungvx to v0.20 or later for exec, cp, diff, export, commit, pause, top and update.")
-				}
-				return noteRow(tr("Capabilities"), text)
-			}),
-		)
-		return widget.Column(parts...).Stretch()
-	}
 	parts = append(parts,
-		noteRow(tr("Paths in docker run -v"), tr("A -v path names a path in the sandbox. The folders shared in Settings → Docker, your home folder unless you changed them, are at the same paths there, so -v and compose bind mounts of what is in them work; bind mounts outside them are rejected.")),
-		noteRow(tr("Ports"), tr("A port a container publishes reaches this computer at 127.0.0.1 under the same number once the container listens on it, unless something here has that port. The container's Connect tab says which.")),
+		noteRow(tr("Host bind mounts"), tr("Host paths in docker run -v and Compose bind mounts mount directly into each container's sandbox — no shared-folder list is needed.")),
+		noteRow(tr("Ports"), tr("Published ports default to 127.0.0.1 only. Opt in to local network (0.0.0.0) publishing in Settings → Docker.")),
 		noteRow(tr("Architecture"), tr("The engine runs images for this CPU (linux/%s) natively.", goarch())),
 		ggui.View(m.RungvFeatures, func(f rungv.Features) ggui.Widget {
-			if f.KeepBlobs {
-				return noteRow(tr("Limits"), tr("docker run -m and --cpus are enforced, and docker stats reports per-container BLOCK I/O."))
+			var text string
+			switch {
+			case f.Control && f.KeepBlobs:
+				text = tr("Supports docker run, exec, cp, pause, top, update, stats (with BLOCK I/O), diff, export, commit, build (BuildKit and Compose), push, offline save, networks, and host Unix socket bind mounts (including /var/run/docker.sock).")
+			case f.Control:
+				text = tr("Works: docker run (-d, -i, -t, --rm), exec, cp, pause, top, update, stats, build (BuildKit and Compose), ps, logs, stop, start, rm, ports on 127.0.0.1, volumes, bind mounts, pull/images, networks between containers, and Compose with several services.")
+			default:
+				text = tr("Update rungvx to v0.20 or later for exec, cp, diff, export, commit, pause, top and update.")
 			}
-			return noteRow(tr("Limits"), tr("docker run -m and --cpus are enforced; BLOCK I/O reads 0B because the guest has no io controller."))
+			return noteRow(tr("Capabilities"), text)
 		}),
 	)
 	return widget.Column(parts...).Stretch()
@@ -613,7 +557,7 @@ func kubernetesPage(m *Model) ggui.Widget {
 			return widget.Row(
 				quietSwitch(m.SystemPods, tr("System services")),
 				quietFilter(m.ServiceQuery, tr("Filter"), tr("Filter by name, namespace, type or selector")),
-			).Gap(20).Align(widget.AlignCenter)
+			).Gap(14).Align(widget.AlignCenter)
 		}
 		return ggui.Empty()
 	})

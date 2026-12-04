@@ -10,7 +10,6 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/imagefs"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
@@ -44,17 +43,11 @@ func TestDockerImageRows(t *testing.T) {
 	}
 }
 
-func TestFilterAndUsersOfDockerImages(t *testing.T) {
+func TestUsersOfDockerImages(t *testing.T) {
 	rows := dockerImageRows([]dockerapi.Image{
 		{ID: "sha256:1111222233334444", RepoTags: []string{"nginx:alpine"}},
 		{ID: "sha256:aaaabbbbccccdddd", RepoTags: []string{"myapp:latest"}},
 	})
-	if got := filterDockerImages(rows, "NGINX"); len(got) != 1 || got[0].Ref() != "nginx:alpine" {
-		t.Errorf("filter by repo: %+v", got)
-	}
-	if got := filterDockerImages(rows, "aaaabbbb"); len(got) != 1 || got[0].Ref() != "myapp:latest" {
-		t.Errorf("filter by id: %+v", got)
-	}
 	ctrs := []dockerapi.Container{
 		{ID: "c1", Names: []string{"/web"}, Image: "nginx:alpine", ImageID: "sha256:1111222233334444"},
 		{ID: "c2", Names: []string{"/worker"}, Image: "myapp"},
@@ -67,16 +60,12 @@ func TestFilterAndUsersOfDockerImages(t *testing.T) {
 	}
 }
 
-func TestImagesPageDockerTabFollowsEngine(t *testing.T) {
+// The engine's images are listed with no sandbox of dockerd to wait for.
+func TestImagesPageListsTheEnginesImages(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
-	docker := recipes.DockerEngine()
-	if err := st.SaveSandboxes([]sandbox.Spec{docker}); err != nil {
-		t.Fatal(err)
-	}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	_ = st.SaveSettings(set)
 
 	var m *Model
@@ -100,11 +89,10 @@ func TestImagesPageDockerTabFollowsEngine(t *testing.T) {
 
 	m.GoImages(ImagesDocker)
 	p.Frame()
-	if !shows("The Docker Engine is not running") {
-		t.Fatalf("expected stopped gate on Docker images tab:\n%s", p.Semantics())
+	if shows("The Docker Engine is not running") {
+		t.Fatalf("a gate for an engine that is the app's own:\n%s", p.Semantics())
 	}
 
-	m.States.Set(map[string]sandbox.State{docker.ID: {Status: sandbox.Running}})
 	m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Items: []dockerapi.Container{
 		{ID: "c1", Names: []string{"/web"}, Image: "myapp:dev", ImageID: "sha256:1a2b3c4d5e6f7081"},
 	}})
@@ -314,7 +302,7 @@ func TestFormatSizeAndBytes(t *testing.T) {
 	}
 }
 
-func TestImagesPageUnifiedInSandboxEngineAndSplitInCompat(t *testing.T) {
+func TestImagesPageUnified(t *testing.T) {
 	t.Cleanup(func() { SetLanguage(LangEnglish) })
 	SetLanguage(LangEnglish)
 
@@ -322,7 +310,6 @@ func TestImagesPageUnifiedInSandboxEngineAndSplitInCompat(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 	sb := sandbox.Spec{ID: "sb1", Name: "my-pg", Image: "postgres:17-alpine"}
 	_ = st.SaveSandboxes([]sandbox.Spec{sb})
@@ -353,11 +340,11 @@ func TestImagesPageUnifiedInSandboxEngineAndSplitInCompat(t *testing.T) {
 		return false
 	}
 
-	// 1. Default Sandbox Engine mode: unified 2-tab layout (Cached Images + Local Registry).
+	// 1. One list of images beside the registry: Cached Images + Local Registry.
 	m.GoImages(ImagesGVX)
 	p.Frame()
 	if got := tabNames(); !slices.Contains(got, "Cached Images") || !slices.Contains(got, "Local Registry") || slices.Contains(got, "GVX Sandboxes") {
-		t.Fatalf("Sandbox Engine tabs = %v, want Cached Images + Local Registry (no GVX Sandboxes)", got)
+		t.Fatalf("tabs = %v, want Cached Images + Local Registry (no GVX Sandboxes)", got)
 	}
 
 	// 2. Fallback to m.Images works when m.DockerImages is not loaded yet.
@@ -408,28 +395,15 @@ func TestImagesPageUnifiedInSandboxEngineAndSplitInCompat(t *testing.T) {
 	m.OpenRegistry()
 	p.Frame()
 	if ggui.Peek(m.ImageView) != ImagesRegistry || !shows("No images in the local registry") {
-		t.Fatalf("OpenRegistry failed in Sandbox Engine mode (view=%d):\n%s", ggui.Peek(m.ImageView), p.Semantics())
+		t.Fatalf("OpenRegistry failed (view=%d):\n%s", ggui.Peek(m.ImageView), p.Semantics())
 	}
 
-	// 6. Command Palette hides duplicate "Docker images" in Sandbox Engine mode.
+	// 6. The command palette has one Images entry, not a "Docker images" beside it.
 	m.PaletteOpen.Set(true)
 	p.Frame()
 	if _, ok := p.Semantics().Find(ggui.RoleMenuItem, "Docker images"); ok {
-		t.Errorf("command palette unexpectedly offered duplicate Docker images in Sandbox Engine mode")
+		t.Errorf("command palette unexpectedly offered duplicate Docker images")
 	}
 	m.PaletteOpen.Set(false)
 	p.Frame()
-
-	// 7. Switching to Compatibility mode (docker:dind) splits into 3 tabs + shows Docker images in palette.
-	m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-	m.GoImages(ImagesGVX)
-	p.Frame()
-	if got := tabNames(); !slices.Contains(got, "GVX Sandboxes") || !slices.Contains(got, "Docker") || !slices.Contains(got, "Local Registry") || slices.Contains(got, "Cached Images") {
-		t.Fatalf("Compat mode tabs = %v, want GVX Sandboxes + Docker + Local Registry", got)
-	}
-	m.PaletteOpen.Set(true)
-	p.Frame()
-	if _, ok := p.Semantics().Find(ggui.RoleMenuItem, "Docker images"); !ok {
-		t.Errorf("command palette missing Docker images in Compatibility mode")
-	}
 }

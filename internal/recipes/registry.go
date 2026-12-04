@@ -30,13 +30,12 @@ const (
 // A guest reaches this computer's loopback address as host.docker.internal,
 // and its own as localhost. So the local registry is
 //
-//   - host.docker.internal:5001 to the Docker Engine, which pushes to it,
-//     and to the cluster's nodes, which pull from it;
+//   - host.docker.internal:5001 to sandboxes: containers, which push to
+//     it, and the cluster's nodes, which pull from it;
 //   - localhost:5001 to tools that run on this computer, and to the
 //     cluster's nodes too, whose containerd is told that it is the other.
 //
-// The cluster reaches it over plain HTTP, and the engine is told to push to
-// it so.
+// The cluster reaches it over plain HTTP.
 
 // RegistryHost is the local registry as sandboxes name it.
 func RegistryHost() string { return fmt.Sprintf("host.docker.internal:%d", RegistryPort) }
@@ -60,10 +59,6 @@ func ImageRegistry() sandbox.Spec {
 		CreatedAt:    time.Now(),
 	}
 }
-
-// insecureRegistry is the dockerd flag that lets the engine push to the
-// registry over HTTP.
-func insecureRegistry() string { return "--insecure-registry=" + RegistryHost() }
 
 // registriesFile is where the k3s recipe's node reads its registries.yaml,
 // in the folder it writes its kubeconfig to, which is this computer's.
@@ -101,43 +96,22 @@ func flagValue(args []string, name string) (string, bool) {
 
 // Upgrade brings a recipe's sandbox saved by an earlier version of the app
 // to what the recipe makes now, keeping what the user changed of it: the
-// engine pushes to the image registry, publishes dockerd on its app-private
-// socket, and publishes its containers' ports by itself, and the cluster's
-// nodes pull from the registry. It reports whether it changed anything; the
-// change takes a restart.
+// cluster's nodes pull from the registry. The Docker Engine recipe
+// (docker:dind) is no more, the app serving the Docker API itself: its
+// sandbox is kept as one of the user's own, with its volume, to run or
+// delete. It reports whether it changed anything; the change takes a
+// restart.
 func Upgrade(spec sandbox.Spec) (sandbox.Spec, bool) {
+	if spec.Recipe == Docker {
+		spec = spec.Clone()
+		spec.Recipe = ""
+		return spec, true
+	}
 	args, err := rungv.SplitArgs(spec.Command)
 	if err != nil {
 		return spec, false
 	}
-	cmdChanged := false
 	switch spec.Recipe {
-	case Docker:
-		changed := false
-		if !HasDockerConfig(spec) {
-			// dockerd reads daemon.json from this computer, which names
-			// the registry: the flag would clash with it.
-			spec = spec.Clone()
-			spec.Mounts = append(spec.Mounts, dockerConfigMount())
-			if i := slices.Index(args, insecureRegistry()); i >= 0 {
-				args = slices.Delete(args, i, i+1)
-				cmdChanged = true
-			}
-			changed = true
-		}
-		// -auto-publish=false in the extra flags keeps it off.
-		if _, err := rungv.SplitArgs(spec.ExtraArgs); err == nil && !sandbox.AutoPublishSet(spec) {
-			spec = sandbox.WithAutoPublish(spec, true)
-			changed = true
-		}
-		if ports, ok := upgradeDockerPorts(spec.Ports); ok {
-			spec = spec.Clone()
-			spec.Ports = ports
-			changed = true
-		}
-		if !changed {
-			return spec, false
-		}
 	case Kubernetes:
 		if _, ok := flagValue(args, "--private-registry"); ok {
 			return spec, false
@@ -146,70 +120,19 @@ func Upgrade(spec sandbox.Spec) (sandbox.Spec, bool) {
 			return spec, false // the folder the file goes in is not this computer's
 		}
 		args = append(args, privateRegistry())
-		cmdChanged = true
 	default:
 		return spec, false
 	}
 	spec = spec.Clone()
-	if cmdChanged {
-		spec.Command = rungv.FormatArgs(args)
-	}
+	spec.Command = rungv.FormatArgs(args)
 	return spec, true
 }
 
-// EnsureDockerBackendPort returns a copy of spec with DockerBackendPublish
-// carrying guest port 2375, replacing any legacy API publish and restoring it
-// if missing while keeping every other port untouched.
-func EnsureDockerBackendPort(spec sandbox.Spec) sandbox.Spec {
-	ports, changed := upgradeDockerPorts(spec.Ports)
-	if !changed {
-		return spec
-	}
-	spec = spec.Clone()
-	spec.Ports = ports
-	return spec
-}
-
-// upgradeDockerPorts rewrites an engine spec's API port entry (an old host-facing
-// Unix socket or TCP publish) to the app-private backend socket, or prepends it
-// when no API port entry is present, keeping every other port untouched.
-func upgradeDockerPorts(ports []string) ([]string, bool) {
-	out := make([]string, 0, len(ports)+1)
-	placed := false
-	changed := false
-	for _, p := range ports {
-		if isDockerAPI(p) {
-			if !placed {
-				out = append(out, DockerBackendPublish)
-				placed = true
-				if p != DockerBackendPublish {
-					changed = true
-				}
-			} else {
-				changed = true
-			}
-			continue
-		}
-		out = append(out, p)
-	}
-	if !placed {
-		out = append([]string{DockerBackendPublish}, out...)
-		changed = true
-	}
-	if !changed {
-		return ports, false
-	}
-	return out, true
-}
-
-// Prepare writes the files of this computer a recipe's sandbox reads as it
-// starts: the engine's daemon.json, and the cluster's registries.yaml, in the folder of this computer its
+// Prepare writes the file of this computer a recipe's sandbox reads as it
+// starts: the cluster's registries.yaml, in the folder of this computer its
 // --private-registry is in. It leaves alone a sandbox that names no such
 // file.
 func Prepare(spec sandbox.Spec) error {
-	if spec.Recipe == Docker {
-		return prepareDockerConfig(spec)
-	}
 	if !IsKubernetesNode(spec) {
 		return nil
 	}

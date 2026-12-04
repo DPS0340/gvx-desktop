@@ -22,7 +22,7 @@ type LocalRegistryState struct {
 	Running          bool   // built-in server is actively listening
 	LegacyActive     bool   // a legacy registry:2 sandbox is active (built-in yields port 5001)
 	LegacyPaused     bool   // a legacy registry:2 sandbox is paused
-	AutoDemand       bool   // Docker (sandbox engine or docker:dind) or Kubernetes (k3s) is active
+	AutoDemand       bool   // Docker (the sandbox engine) or Kubernetes (k3s) is active
 	Addr             string // e.g. "127.0.0.1:5001" while running
 	Err              string // last start error if binding failed
 	TotalBytes       int64
@@ -163,12 +163,10 @@ func (m *Model) syncLocalRegistryWith(set store.Settings, seStatus SandboxEngine
 	legacyActive := hasLegacy && legacyRow.State.Status.Active()
 	legacyPaused := legacyActive && legacyRow.State.Paused
 
-	dockerRow, hasDocker := m.RecipeSandbox(rows, recipes.Docker)
-	dockerSandboxActive := hasDocker && dockerRow.State.Status.Active()
 	kubeRow, hasKube := m.RecipeSandbox(rows, recipes.Kubernetes)
 	kubeSandboxActive := hasKube && kubeRow.State.Status.Active()
 
-	autoDemand := (set.SandboxEngine && (seStatus.Ready || seStatus.Opening)) || dockerSandboxActive || kubeSandboxActive
+	autoDemand := seStatus.Ready || seStatus.Opening || kubeSandboxActive
 	wantRunning := !legacyActive && (mode == store.LocalRegistryOn || (mode == store.LocalRegistryAuto && autoDemand))
 
 	wasWant := m.localRegWant

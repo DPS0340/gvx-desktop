@@ -14,23 +14,14 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/engine"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
-	"github.com/ironpark/gvx-desktop/internal/rungv"
-	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
-// dockerGate words the Containers page while the engine does not run.
+// dockerGate words the Containers page while the engine opens.
 func dockerGate() gateWords {
 	return gateWords{
-		recipe: recipes.Docker, page: PageDocker, icon: lucide.Container,
+		page: PageDocker, icon: lucide.Container,
 		openPage: tr("Open Docker page"),
-		notSetUp: [2]string{tr("The Docker Engine is not set up"),
-			tr("Set it up to run containers with the docker CLI on this machine. They show here while it runs.")},
 		starting: [2]string{tr("The Docker Engine is starting"), tr("Its containers show here once dockerd is ready.")},
-		stopped:  [2]string{tr("The Docker Engine is not running"), tr("Start it to see and manage its containers here.")},
-		paused:   [2]string{tr("The Docker Engine is paused"), tr("Resume it to see and manage its containers here.")},
-		start:    tr("Start Docker Engine"),
-		resume:   tr("Resume Docker Engine"),
 	}
 }
 
@@ -190,9 +181,10 @@ func containerPortsSummary(c dockerapi.Container) string {
 	return strings.Join(parts, ", ")
 }
 
-// containerPauseAction returns "pause", "unpause", or "" for container c.
-func containerPauseAction(c dockerapi.Container, sandboxEngine, canControl bool) string {
-	if sandboxEngine && !canControl {
+// containerPauseAction returns "pause", "unpause", or "" for container c:
+// nothing while its sandbox has no control socket to pause it through.
+func containerPauseAction(c dockerapi.Container, canControl bool) string {
+	if !canControl {
 		return ""
 	}
 	switch c.State {
@@ -208,7 +200,7 @@ func containerPauseAction(c dockerapi.Container, sandboxEngine, canControl bool)
 // stops a running one.
 func containerQuickAction(m *Model, c dockerapi.Container, busy bool) ggui.Widget {
 	if c.State == "paused" {
-		if !ggui.Peek(m.Settings).SandboxEngine || m.canControlContainer(c.ID) {
+		if m.canControlContainer(c.ID) {
 			return tip(iconButton(lucide.Play, tr("Resume"), func() { m.DockerAction("unpause", c) }).Disabled(busy), tr("Resume"))
 		}
 		return tip(iconButton(lucide.Square, tr("Stop %s", c.Name()), func() { m.DockerAction("stop", c) }).Disabled(busy), tr("Stop"))
@@ -222,12 +214,11 @@ func containerQuickAction(m *Model, c dockerapi.Container, busy bool) ggui.Widge
 // containerMenu is the rest of what can be done to a container.
 func containerMenu(m *Model, c dockerapi.Container) ggui.Widget {
 	name := c.Name()
-	se := ggui.Peek(m.Settings).SandboxEngine
 	busy := m.isBusy("ctr:" + c.ID)
 	entries := []ggui.Widget{
 		ui.MenuItem(tr("Logs"), func() { m.ShowContainerLogs(c.ID) }),
 	}
-	switch containerPauseAction(c, se, m.canControlContainer(c.ID)) {
+	switch containerPauseAction(c, m.canControlContainer(c.ID)) {
 	case "pause":
 		entries = append(entries, ui.MenuItem(tr("Pause"), func() { m.DockerAction("pause", c) }).Disabled(busy))
 	case "unpause":
@@ -240,7 +231,7 @@ func containerMenu(m *Model, c dockerapi.Container) ggui.Widget {
 		ui.MenuItem(tr("Copy ID"), func() { m.Copy(c.ID, c.ShortID()) }),
 		ui.MenuItem(tr("Copy docker logs command"), func() { m.Copy("docker logs -f "+name, "docker logs") }),
 	)
-	if !se || m.peekEngineFeatures().Control {
+	if m.peekEngineFeatures().Control {
 		entries = append(entries, ui.MenuItem(tr("Copy docker exec command"), func() { m.Copy("docker exec -it "+name+" sh", "docker exec") }))
 	}
 	entries = append(entries,
@@ -262,44 +253,33 @@ func containerDetail(m *Model) ggui.Widget {
 		}
 		type hdrState struct {
 			c    dockerapi.Container
-			se   bool
 			ctrl bool
 			busy bool
 			rt   runtimeBadgeView
 		}
 		hdr := ggui.Derived(func() hdrState {
 			c := m.Container.Get()
-			se := m.Settings.Get().SandboxEngine
 			ctrl := m.engineFeatures().Control
-			var rt runtimeBadgeView
-			if se {
-				rt = containerRuntimeBadgeView(c, m.EngineContainerRuntimes.Get())
-			}
-			return hdrState{c: c, se: se, ctrl: ctrl, busy: m.BusyOps.Get()["ctr:"+c.ID], rt: rt}
+			rt := containerRuntimeBadgeView(c, m.EngineContainerRuntimes.Get())
+			return hdrState{c: c, ctrl: ctrl, busy: m.BusyOps.Get()["ctr:"+c.ID], rt: rt}
 		})
-		header := ggui.View(hdr, func(h hdrState) ggui.Widget { return containerHeader(m, h.c, h.se, h.busy, h.rt) })
+		header := ggui.View(hdr, func(h hdrState) ggui.Widget { return containerHeader(m, h.c, h.busy, h.rt) })
 		type connState struct {
-			c      dockerapi.Container
-			se     bool
-			lan    bool
-			ctrl   bool
-			engine Row
+			c    dockerapi.Container
+			lan  bool
+			ctrl bool
 		}
 		conn := ggui.Derived(func() connState {
-			set := m.Settings.Get()
-			eng, _ := m.RecipeSandbox(m.Rows.Get(), recipes.Docker)
 			return connState{
-				c:      m.Container.Get(),
-				se:     set.SandboxEngine,
-				lan:    set.DockerExposeLAN,
-				ctrl:   m.engineFeatures().Control,
-				engine: eng,
+				c:    m.Container.Get(),
+				lan:  m.Settings.Get().DockerExposeLAN,
+				ctrl: m.engineFeatures().Control,
 			}
 		})
 		tabs := ui.Tabs(m.ContainerDetail,
 			headTab(tr("Logs"), containerLogsView(m)),
 			headTab(tr("Connect"), sheetScroll(ggui.View(conn, func(v connState) ggui.Widget {
-				return containerConnect(m, v.c, v.se, v.lan, v.ctrl, v.engine)
+				return containerConnect(m, v.c, v.lan, v.ctrl)
 			}))),
 			headTab(tr("Terminal"), containerTerminal(m)),
 		).Line().Name(tr("Container details"))
@@ -338,16 +318,16 @@ func containerRuntimeBadges(v runtimeBadgeView) ggui.Widget {
 	return widget.Row(badges...).Gap(4).Align(widget.AlignCenter)
 }
 
-func containerHeader(m *Model, c dockerapi.Container, se, busy bool, rt runtimeBadgeView) ggui.Widget {
+func containerHeader(m *Model, c dockerapi.Container, busy bool, rt runtimeBadgeView) ggui.Widget {
 	var actions []ggui.Widget
 	switch {
 	case c.State == "paused":
-		if !se || m.canControlContainer(c.ID) {
+		if m.canControlContainer(c.ID) {
 			actions = append(actions, ui.Button(tr("Resume"), func() { m.DockerAction("unpause", c) }).Icon(glyph(lucide.Play, 14)).Disabled(busy))
 		}
 		actions = append(actions, ui.Button(tr("Stop"), func() { m.DockerAction("stop", c) }).Outline().Icon(glyph(lucide.Square, 14)).Disabled(busy))
 	case c.State == "running" || c.State == "restarting":
-		if containerPauseAction(c, se, m.canControlContainer(c.ID)) == "pause" {
+		if containerPauseAction(c, m.canControlContainer(c.ID)) == "pause" {
 			actions = append(actions, ui.Button(tr("Pause"), func() { m.DockerAction("pause", c) }).Outline().Icon(glyph(lucide.Pause, 14)).Disabled(busy))
 		}
 		actions = append(actions,
@@ -402,93 +382,22 @@ func containerTerminal(m *Model) ggui.Widget {
 		}), tr("Copy")))
 }
 
-// engineSpecOf follows the spec of the Docker Engine's sandbox.
-func engineSpecOf(m *Model) ggui.Readable[sandbox.Spec] {
-	return ggui.Map(m.Rows, func(rows []Row) sandbox.Spec {
-		r, _ := m.RecipeSandbox(rows, recipes.Docker)
-		return r.Spec
-	}).WithEqual(sandbox.Spec.Equal)
-}
-
-// dockerLiveMountsOf reports whether shared-folder changes apply live to the
-// Docker Engine without restarting (v0.21+ bind attach or Windows mount serve).
-func dockerLiveMountsOf(m *Model) ggui.Readable[bool] {
-	row := recipeRow(m, recipes.Docker)
-	return ggui.Combine(row, m.RungvFeatures, func(r Row, f rungv.Features) bool {
-		return r.State.BindAttach || r.State.LiveMounts || f.BindAttach || f.KeepBlobs
-	})
-}
-
-type unsharedView struct {
-	binds []dockerapi.Mount
-	live  bool
-}
-
-func (u unsharedView) equal(o unsharedView) bool {
-	return u.live == o.live && slices.Equal(u.binds, o.binds)
-}
-
-// unsharedBinds are a container's bind mounts that look like folders of
-// this computer the engine does not share, which dockerd made empty
-// folders in the sandbox.
-func unsharedBinds(c dockerapi.Container, engine sandbox.Spec) []dockerapi.Mount {
-	var out []dockerapi.Mount
-	for _, b := range c.Binds() {
-		if recipes.UnsharedBind(b.Source, engine) {
-			out = append(out, b)
-		}
-	}
-	return out
-}
-
-// unsharedWhy says what a bind mount of a folder the engine does not share
-// does, and what to do.
-func unsharedWhy(src string, liveMounts bool) string {
-	if liveMounts {
-		return tr("%s is not in a folder shared with the Docker Engine, so the container sees an empty folder there. Share it in Settings → Docker and create the container again.", src)
-	}
-	return tr("%s is not in a folder shared with the Docker Engine, so the container sees an empty folder there. Share it in Settings → Docker, restart the engine, and create the container again.", src)
-}
-
-// unsharedMark warns of a container's bind mounts of folders the engine
-// does not share, or is nothing.
-func unsharedMark(v unsharedView) ggui.Widget {
-	if len(v.binds) == 0 {
-		return ggui.Empty()
-	}
-	return tip(glyph(lucide.TriangleExclamationPoint, 13).Color(colorAmber), unsharedWhy(v.binds[0].Source, v.live))
-}
-
-// containerBinds lists a container's bind mounts, warning of those of
-// folders the engine does not share (in Docker Engine sandbox mode).
-func containerBinds(c dockerapi.Container, engine sandbox.Spec, sandboxEngine bool, liveMounts ggui.Readable[bool]) []ggui.Widget {
+// containerBinds lists a container's bind mounts.
+func containerBinds(c dockerapi.Container) []ggui.Widget {
 	binds := c.Binds()
 	if len(binds) == 0 {
 		return nil
 	}
-	var unshared []dockerapi.Mount
-	desc := tr("Paths in the Docker Engine's sandbox, mounted into the container.")
-	if sandboxEngine {
-		desc = tr("Host paths mounted directly into the container's sandbox.")
-	} else {
-		unshared = unsharedBinds(c, engine)
-	}
-	parts := []ggui.Widget{sectionTitle(tr("Bind mounts"), desc)}
+	parts := []ggui.Widget{sectionTitle(tr("Bind mounts"), tr("Host paths mounted directly into the container's sandbox."))}
 	for _, b := range binds {
 		label := b.Source + " → " + b.Destination
 		if !b.RW {
 			label += " (ro)"
 		}
-		mark := glyph(lucide.Folder, 14).Color(colorGray)
-		row := []ggui.Widget{mark, widget.Expanded(ui.Mono(label).Size(12).NoWrap().Ellipsis())}
-		if slices.Contains(unshared, b) {
-			src := b.Source
-			row[0] = glyph(lucide.TriangleExclamationPoint, 14).Color(colorAmber)
-			parts = append(parts, widget.Row(row...).Gap(10).Align(widget.AlignCenter),
-				ui.CaptionOf(ggui.Map(liveMounts, func(live bool) string { return unsharedWhy(src, live) })))
-			continue
-		}
-		parts = append(parts, widget.Row(row...).Gap(10).Align(widget.AlignCenter))
+		parts = append(parts, widget.Row(
+			glyph(lucide.Folder, 14).Color(colorGray),
+			widget.Expanded(ui.Mono(label).Size(12).NoWrap().Ellipsis()),
+		).Gap(10).Align(widget.AlignCenter))
 	}
 	return parts
 }
@@ -537,9 +446,8 @@ func containerOtherMounts(c dockerapi.Container) []ggui.Widget {
 
 // containerConnect tells how to reach what the container serves, and the
 // commands that reach the container itself.
-func containerConnect(m *Model, c dockerapi.Container, se, exposeLAN, canExec bool, engine Row) ggui.Widget {
-	parts := []ggui.Widget{sectionTitle(tr("Published ports"), publishedPortsNoteFor(se, exposeLAN, engine))}
-	hostPorts := engineHostPorts(m, se, engine)
+func containerConnect(m *Model, c dockerapi.Container, exposeLAN, canExec bool) ggui.Widget {
+	parts := []ggui.Widget{sectionTitle(tr("Published ports"), publishedPortsNote(exposeLAN))}
 	ports := containerPorts(c)
 	inside := false
 	for _, p := range ports {
@@ -549,24 +457,13 @@ func containerConnect(m *Model, c dockerapi.Container, se, exposeLAN, canExec bo
 		}
 		host := fmt.Sprintf("127.0.0.1:%d", p.PublicPort)
 		label := fmt.Sprintf("%s → %d/%s", host, p.PrivatePort, p.Type)
-		reach := portReached
-		if c.State == "running" {
-			reach = hostPorts.reach(p)
-		}
-		open := c.State == "running" && reach != portBusy
+		open := c.State == "running"
 		mark := glyph(lucide.Plug, 14).Color(colorGray)
-		var text ggui.Widget = ui.Mono(label).Size(12)
-		switch reach {
-		case portBusy:
-			mark = glyph(lucide.TriangleExclamationPoint, 14).Color(colorAmber)
-			text = widget.Column(text, ui.Caption(tr("Something on this computer has port %d, so this one does not reach it.", p.PublicPort)).Size(11)).Gap(1)
-		case portWaiting:
-			text = widget.Column(text, ui.Caption(tr("Not published on this computer yet: the engine publishes it once the container listens on it.")).Size(11)).Gap(1)
-		}
+		text := ui.Mono(label).Size(12)
 		var act ggui.Widget = tip(iconButton(lucide.Copy, tr("Copy address"), func() { m.Copy(host, host) }), tr("Copy address"))
 		if p.Type == "tcp" {
 			url := "http://" + host
-			if open && reach == portReached {
+			if open {
 				mark = glyph(lucide.Plug, 14).Color(colorGreen)
 			}
 			act = widget.Row(
@@ -587,15 +484,15 @@ func containerConnect(m *Model, c dockerapi.Container, se, exposeLAN, canExec bo
 	if len(ports) == 0 {
 		parts = append(parts, ui.Caption(tr("No ports are published. Publish one with docker run -p 9000:80.")))
 	}
-	parts = append(parts, containerNetworks(m, c, se)...)
-	parts = append(parts, containerBinds(c, engine.Spec, se, dockerLiveMountsOf(m))...)
+	parts = append(parts, containerNetworks(m, c)...)
+	parts = append(parts, containerBinds(c)...)
 	parts = append(parts, containerOtherMounts(c)...)
 	name := c.Name()
 	parts = append(parts,
 		sectionTitle(tr("Commands"), tr("For a terminal where docker uses the gvx context.")),
 		copyable(m, "docker logs -f "+name, "docker logs"),
 	)
-	if !se || canExec {
+	if canExec {
 		parts = append(parts, copyable(m, "docker exec -it "+name+" sh", "docker exec"))
 	}
 	parts = append(parts, copyable(m, "docker inspect "+name, "docker inspect"))
@@ -604,7 +501,7 @@ func containerConnect(m *Model, c dockerapi.Container, se, exposeLAN, canExec bo
 
 // containerNetworks lists the networks a container is on, with its
 // address on each and the names other containers reach it by there.
-func containerNetworks(m *Model, c dockerapi.Container, se bool) []ggui.Widget {
+func containerNetworks(m *Model, c dockerapi.Container) []ggui.Widget {
 	nets := c.Networks()
 	if len(nets) == 0 {
 		return nil
@@ -621,12 +518,10 @@ func containerNetworks(m *Model, c dockerapi.Container, se bool) []ggui.Widget {
 			names = slices.DeleteFunc(slices.Clone(n.Aliases), func(a string) bool { return a == c.Name() })
 		}
 		caption := tr("Reached as %s", strings.Join(append([]string{c.Name()}, names...), ", "))
-		switch {
-		case se && (n.Name == "bridge" || n.Name == "host"):
+		switch n.Name {
+		case "bridge", "host":
 			caption = tr("A network of its own; other containers cannot reach it here.")
-		case n.Name == "bridge":
-			caption = tr("Reached by address only on the default bridge.")
-		case n.Name == "host" || n.Name == "none":
+		case "none":
 			caption = ""
 		}
 		label := []ggui.Widget{widget.Text(n.Name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()}
@@ -635,7 +530,7 @@ func containerNetworks(m *Model, c dockerapi.Container, se bool) []ggui.Widget {
 		}
 		row := []ggui.Widget{glyph(lucide.Network, 14).Color(colorGray), widget.Expanded(widget.Column(label...).Gap(1))}
 		addr := n.IPAddress
-		if se && (n.Name == "bridge" || n.Name == "host") {
+		if n.Name == "bridge" || n.Name == "host" {
 			addr = ""
 		}
 		if addr != "" {
@@ -648,62 +543,10 @@ func containerNetworks(m *Model, c dockerapi.Container, se bool) []ggui.Widget {
 	return parts
 }
 
-// portReach is whether a container's published port reaches this computer,
-// as the Docker Engine's sandbox publishes it.
-type portReach int
-
-const (
-	portReached portReach = iota // it does, or the sandbox does not say
-	portBusy                     // something on this computer has it
-	portWaiting                  // not published yet
-)
-
-// hostPorts are the ports the Docker Engine's sandbox has on this computer,
-// and those it could not take; known is false when it tells nothing of
-// them: the sandbox engine, or the engine not running.
-type hostPorts struct {
-	known       bool
-	auto        bool // -auto-publish publishes ports as containers listen
-	ports, busy []sandbox.PublishedPort
-}
-
-func engineHostPorts(m *Model, se bool, engine Row) hostPorts {
-	if se || engine.State.Status != sandbox.Running {
-		return hostPorts{}
-	}
-	spec, ok := m.activeSpec(engine.Spec.ID)
-	return hostPorts{known: true, auto: ok && sandbox.HasAutoPublish(spec), ports: engine.State.Ports, busy: engine.State.Busy}
-}
-
-// reach finds a container's published port among them: it is the same
-// number there, whether -auto-publish published it or the range opened at
-// start. Without -auto-publish only that range reaches this computer.
-func (h hostPorts) reach(p dockerapi.Port) portReach {
-	match := func(q sandbox.PublishedPort) bool { return q.Proto == p.Type && q.HostPort() == int(p.PublicPort) }
-	switch {
-	case !h.known || p.PublicPort == 0 || slices.ContainsFunc(h.ports, match):
-		return portReached
-	case slices.ContainsFunc(h.busy, match):
-		return portBusy
-	case h.auto:
-		return portWaiting
-	}
-	return portReached
-}
-
-// publishedPortsNoteFor tells where a container's published port is reached.
-func publishedPortsNoteFor(se, exposeLAN bool, engine Row) string {
-	if se {
-		if exposeLAN {
-			return tr("Published container ports reach this computer on 127.0.0.1 and your local network (0.0.0.0).")
-		}
-		return tr("Published container ports reach this computer on 127.0.0.1.")
-	}
-	if engine.Spec.ID != "" && !sandbox.HasAutoPublish(engine.Spec) {
-		return tr("Published container ports must be inside 9000–9019, the range the sandbox opened at start.")
-	}
+// publishedPortsNote tells where a container's published port is reached.
+func publishedPortsNote(exposeLAN bool) string {
 	if exposeLAN {
-		return tr("Published container ports reach this computer and your local network (0.0.0.0) under the same number, unless something here has that port already.")
+		return tr("Published container ports reach this computer on 127.0.0.1 and your local network (0.0.0.0).")
 	}
-	return tr("A published container port reaches this computer at 127.0.0.1 under the same number, unless something here has that port already.")
+	return tr("Published container ports reach this computer on 127.0.0.1.")
 }

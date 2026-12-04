@@ -204,7 +204,7 @@ discovered ─► invalid (매니페스트/소스 오류)
 | **3. 사전 빌드 OCI 이미지 (선택)** | `ghcr.io/ironpark/gvx-ext-github-actions:0.1.0` (또는 저장소 내 `runtime.image` 채널 선택) | 빌드 없이 `rungv pull`로 즉시 설치 (`rungv` 업데이트의 *Releases* vs *main, built here* 채널과 동일한 UX) |
 
 #### 저장소 빌드 세부 설계 (`internal/engine/build.go` 재사용)
-- **격리된 빌드**: 빌드는 호스트 쉘이 아니라 GVX Desktop의 **lazy BuildKit 빌더 샌드박스**(`internal/engine/build.go`의 `POST /build`, 호환 모드에서는 `docker:dind`의 `POST /build`) 안에서 수행됩니다. 호스트에 Go/Node/Rust 툴체인이 전혀 설치되어 있지 않아도 멀티스테이지 `Dockerfile`로 빌드됩니다.
+- **격리된 빌드**: 빌드는 호스트 쉘이 아니라 GVX Desktop의 **lazy BuildKit 빌더 샌드박스**(`internal/engine/build.go`의 `POST /build`) 안에서 수행됩니다. 호스트에 Go/Node/Rust 툴체인이 전혀 설치되어 있지 않아도 멀티스테이지 `Dockerfile`로 빌드됩니다.
 - **빌드 전 승인 원칙**: `Dockerfile`의 `RUN` 단계도 코드 실행이므로, `git clone` 직후 자동 빌드하지 않고 **반드시 사용자가 저장소 URL, 커밋 SHA, `Dockerfile` 위치, 요청 권한을 확인하고 승인(`Allow & Build`)한 뒤** 빌드를 시작합니다.
 - **컨텍스트 패키징 & 보안**:
   - 저장소 루트의 `.dockerignore`를 존중하고 `.git/`은 기본 제외해 tar 스트림으로 전송합니다(`maxBuildContextBytes = 512 MiB` 준수).
@@ -265,7 +265,7 @@ discovered ─► invalid (매니페스트/소스 오류)
 
 #### 시스템 & 설정
 - `GET /v1/host/info`
-  - 응답: `{ app_version, os, arch, locale, theme, docker_mode: "sandbox"|"dind"|"off", docker_ready, rungv_version }`
+  - 응답: `{ app_version, os, arch, locale, theme, docker_mode: "sandbox"|"off", docker_ready, rungv_version }`
 - `GET /v1/settings`
   - 비시크릿 설정값 맵 반환. `secret` 타입 설정은 `{ "github_pat": { "set": true } }` 형태로 여부만 반환(실제 값은 `/v1/secrets/setting:<key>`로 `secrets` 권한 검사 후 조회).
 
@@ -286,7 +286,7 @@ discovered ─► invalid (매니페스트/소스 오류)
   - `POST /containers/create` 요청 시 `Labels["io.gvx.extension"] = <ext-id>` 자동 주입 (이미 다른 확장 라벨이 있으면 거부).
   - **바인드 마운트 경로 검증**: `HostConfig.Binds` / `Mounts`의 호스트 경로가 해당 확장의 `allowed_folders` 또는 `extension-data/<id>/files` 하위인지 검사해 미승인 호스트 경로 접근을 차단.
   - GVX Desktop의 Containers 화면에서 어떤 확장이 띄운 컨테이너인지 배지로 표시 가능.
-  - Docker Engine(`sandbox` 또는 `dind`)이 꺼져 있으면 명확한 503 에러 반환 (또는 사용자 설정에 따라 자동 시작 요청).
+  - Docker Engine(`sandbox`)이 꺼져 있으면 명확한 503 에러 반환 (또는 사용자 설정에 따라 자동 시작 요청).
 
 #### Sandbox & Snapshot API (`sandboxes`, `snapshots` 권한 필요)
 `internal/mcpserver`의 `Backend` 메서드를 확장 소유권 스코프로 감싸 노출합니다.
@@ -425,7 +425,7 @@ flowchart TB
     UI --> Store
     RunnerMgr --> EngineA
     RunnerMgr --> EngineB
-    Local -->|GVX_DOCKER_HOST| DockerAPI["GVX Sandbox Engine / dind"]
+    Local -->|GVX_DOCKER_HOST| DockerAPI["GVX Sandbox Engine"]
     EngineB -->|GVX_DOCKER_HOST| DockerAPI
     EngineA -->|Host Sandbox and Snapshot API| GVX["rungv Sandboxes + Checkpoints"]
 ```

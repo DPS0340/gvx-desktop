@@ -201,7 +201,6 @@ func TestContainerShellTargetGating(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		state      string
-		se         bool
 		features   rungv.Features
 		canControl bool
 		offline    bool
@@ -210,67 +209,44 @@ func TestContainerShellTargetGating(t *testing.T) {
 		wantKey    bool
 	}{
 		{
-			name:     "dind stopped",
-			state:    "exited",
-			wantWhy:  "The container is not running",
-			wantText: "Start it to open a shell in it.",
-		},
-		{
-			name:     "dind paused",
-			state:    "paused",
-			wantWhy:  "The container is paused",
-			wantText: "Resume it to open a shell in it.",
-		},
-		{
-			name:    "dind running",
-			state:   "running",
-			wantKey: true,
-		},
-		{
-			name:     "engine mode v0.19 running",
+			name:     "v0.19 running",
 			state:    "running",
-			se:       true,
 			features: rungv.Features{Control: false},
 			wantWhy:  "Needs rungvx v0.20 or later",
 			wantText: "Container exec in the sandbox engine needs rungvx v0.20 or later. Update rungvx in Settings, then restart the container.",
 		},
 		{
-			name:     "engine mode v0.20 paused",
+			name:     "v0.20 paused",
 			state:    "paused",
-			se:       true,
 			features: rungv.Features{Control: true},
 			wantWhy:  "The container is paused",
 			wantText: "Resume it to open a shell in it.",
 		},
 		{
-			name:     "engine mode v0.20 stopped",
+			name:     "v0.20 stopped",
 			state:    "exited",
-			se:       true,
 			features: rungv.Features{Control: true},
 			wantWhy:  "The container is not running",
 			wantText: "Start it to open a shell in it.",
 		},
 		{
-			name:       "engine mode v0.20 old run without control",
+			name:       "v0.20 old run without control",
 			state:      "running",
-			se:         true,
 			features:   rungv.Features{Control: true},
 			canControl: false,
 			wantWhy:    "Restart the container to open a shell",
 			wantText:   "It started before rungvx was updated to v0.20.",
 		},
 		{
-			name:       "engine mode v0.20 running with control",
+			name:       "v0.20 running with control",
 			state:      "running",
-			se:         true,
 			features:   rungv.Features{Control: true},
 			canControl: true,
 			wantKey:    true,
 		},
 		{
-			name:       "engine mode v0.20 offline",
+			name:       "v0.20 offline",
 			state:      "running",
-			se:         true,
 			features:   rungv.Features{Control: true},
 			canControl: true,
 			offline:    true,
@@ -278,7 +254,7 @@ func TestContainerShellTargetGating(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := containerShellTarget(ctr(tc.state), tc.se, tc.features, tc.canControl, tc.offline, dummyStart)
+			got := containerShellTarget(ctr(tc.state), tc.features, tc.canControl, tc.offline, dummyStart)
 			if got.Why != tc.wantWhy || got.WhyText != tc.wantText {
 				t.Errorf("Why=(%q, %q), want (%q, %q)", got.Why, got.WhyText, tc.wantWhy, tc.wantText)
 			}
@@ -309,19 +285,16 @@ func TestPauseActionVisibility(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		state      string
-		se         bool
 		canControl bool
 		want       string
 	}{
-		{"dind running", "running", false, false, "pause"},
-		{"dind paused", "paused", false, false, "unpause"},
-		{"dind exited", "exited", false, false, ""},
-		{"engine running no control", "running", true, false, ""},
-		{"engine running with control", "running", true, true, "pause"},
-		{"engine paused with control", "paused", true, true, "unpause"},
-		{"engine paused no control", "paused", true, false, ""},
+		{"running no control", "running", false, ""},
+		{"running with control", "running", true, "pause"},
+		{"paused with control", "paused", true, "unpause"},
+		{"paused no control", "paused", false, ""},
+		{"exited", "exited", true, ""},
 	} {
-		if got := containerPauseAction(dockerapi.Container{State: tc.state}, tc.se, tc.canControl); got != tc.want {
+		if got := containerPauseAction(dockerapi.Container{State: tc.state}, tc.canControl); got != tc.want {
 			t.Errorf("containerPauseAction(%s) = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -711,7 +684,6 @@ func TestV020UIScreensAndGating(t *testing.T) {
 	p.Frame()
 
 	// 3. Docker page: sandbox engine notes for v0.20 vs v0.19.
-	m.SetSandboxEngine(true)
 	m.Go(PageDocker)
 	p.Frame()
 	if !shows("Works: docker run (-d, -i, -t, --rm), exec, cp, pause, top, update, stats") {
@@ -724,7 +696,6 @@ func TestV020UIScreensAndGating(t *testing.T) {
 	}
 
 	// 4. Containers page in sandbox-engine mode: Terminal gating with fakeSandboxEngine.
-	m.SetSandboxEngine(true)
 	ctr := dockerapi.Container{ID: "c1", Names: []string{"/web"}, Image: "nginx:alpine", State: "running"}
 	m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Items: []dockerapi.Container{ctr}})
 	m.Go(PageContainers)
@@ -986,23 +957,16 @@ func TestEngineFeaturesNoUIBlockAndDetectCleanup(t *testing.T) {
 func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
-	dockerSpec := recipes.DockerEngine()
 	k3sSpec := recipes.KubernetesNode()
 	regSpec := recipes.ImageRegistry()
-	if err := st.SaveSandboxes([]sandbox.Spec{dockerSpec, k3sSpec, regSpec}); err != nil {
+	if err := st.SaveSandboxes([]sandbox.Spec{k3sSpec, regSpec}); err != nil {
 		t.Fatal(err)
 	}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	_ = st.SaveSettings(set)
 
-	dockerHits := 0
-	var hitMu sync.Mutex
 	srv := newLocalTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		hitMu.Lock()
-		dockerHits++
-		hitMu.Unlock()
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 
@@ -1013,9 +977,8 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 		m.dockerBackend = srv
 		m.Attach(p)
 		m.States.Set(map[string]sandbox.State{
-			dockerSpec.ID: {Status: sandbox.Running, Control: true},
-			k3sSpec.ID:    {Status: sandbox.Running, Control: true},
-			regSpec.ID:    {Status: sandbox.Running, Control: true},
+			k3sSpec.ID: {Status: sandbox.Running, Control: true},
+			regSpec.ID: {Status: sandbox.Running, Control: true},
 		})
 	})
 	defer p.Close()
@@ -1030,29 +993,15 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 		return false
 	}
 
-	// Open Containers and seed data, then pause Docker Engine.
-	m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Items: []dockerapi.Container{{ID: "c1", Names: []string{"/web"}, State: "running"}}})
-	m.Go(PageContainers)
-	p.Frame()
-	// Wait for any in-flight LoadDocker triggered by Go(PageContainers) while running,
-	// then pause the recipe sandboxes and reset the backend hit counter.
-	settle(t, p, func() bool { return !m.dockerLoading }, "in-flight load before pause")
-
 	m.States.Set(map[string]sandbox.State{
-		dockerSpec.ID: {Status: sandbox.Running, Control: true, Paused: true},
-		k3sSpec.ID:    {Status: sandbox.Running, Control: true, Paused: true},
-		regSpec.ID:    {Status: sandbox.Running, Control: true, Paused: true},
+		k3sSpec.ID: {Status: sandbox.Running, Control: true, Paused: true},
+		regSpec.ID: {Status: sandbox.Running, Control: true, Paused: true},
 	})
 	p.Frame()
-	hitMu.Lock()
-	dockerHits = 0
-	hitMu.Unlock()
 
-	if got := ggui.Peek(m.ContainersAccess); got != ContainersPaused {
-		t.Fatalf("ContainersAccess = %v, want ContainersPaused", got)
-	}
-	if ggui.Peek(m.ContainersOpen) {
-		t.Error("ContainersOpen should be false while Docker Engine is paused")
+	// The Docker engine is the app's own: a paused sandbox closes nothing of it.
+	if got := ggui.Peek(m.ContainersAccess); got != ContainersOpen {
+		t.Fatalf("ContainersAccess = %v, want ContainersOpen", got)
 	}
 	if got := ggui.Peek(m.PodsAccess); got != PodsPaused {
 		t.Fatalf("PodsAccess = %v, want PodsPaused", got)
@@ -1060,35 +1009,15 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 	if ggui.Peek(m.PodsOpen) {
 		t.Error("PodsOpen should be false while Kubernetes is paused")
 	}
-	if d := ggui.Untrack(func() time.Duration { return m.recipePageInterval(recipes.Docker, PageContainers) }); d != 0 {
+	if d := ggui.Untrack(func() time.Duration { return m.recipePageInterval(recipes.Kubernetes, PagePods) }); d != 0 {
 		t.Errorf("recipePageInterval while paused = %v, want 0", d)
 	}
 
-	// LoadDocker and LoadPods must stop polling and clear listings rather than hit backend.
-	m.LoadDocker()
+	// LoadPods must stop polling rather than hit the cluster.
 	m.LoadPods()
 	p.Frame()
-	hitMu.Lock()
-	hits := dockerHits
-	hitMu.Unlock()
-	if hits != 0 {
-		t.Errorf("LoadDocker hit backend %d times while paused, want 0", hits)
-	}
-	if len(ggui.Peek(m.DockerContainers).Items) != 0 {
-		t.Error("LoadDocker should clear containers while paused")
-	}
 	if ggui.Untrack(m.wantsPodUsage) {
 		t.Error("wantsPodUsage should be false while Kubernetes is paused")
-	}
-
-	// Docker's rows show the paused gate (with Resume button, not red error).
-	m.Scope.Set(ScopeDocker)
-	p.Frame()
-	if !shows("The Docker Engine is paused") || !shows("Resume Docker Engine") {
-		t.Errorf("Containers paused gate missing expected text:\n%s", p.Semantics())
-	}
-	if shows("Could not reach") {
-		t.Errorf("Containers paused gate should not show error:\n%s", p.Semantics())
 	}
 
 	// Kubernetes's rows are the paused node's sandbox, to resume it by.
@@ -1099,26 +1028,12 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 		t.Errorf("the paused node's row missing expected text:\n%s", p.Semantics())
 	}
 
-	// Docker recipe page hero shows Paused + Resume.
-	m.Go(PageDocker)
-	p.Frame()
-	if !shows("Paused") || !shows("Resume") {
-		t.Errorf("Docker recipe hero missing Paused/Resume:\n%s", p.Semantics())
-	}
-
 	// Dashboard recipe cards show Paused + Resume, on the presets' tile.
 	m.Overview.Set(append(defaultOverview(), Tile{TileQuick, TileFull}))
 	m.Go(PageDashboard)
 	p.Frame()
 	if !shows("Paused") || !shows("Resume") {
 		t.Errorf("Dashboard paused recipe card missing Paused/Resume:\n%s", p.Semantics())
-	}
-
-	// Sandboxes Connect tab for Docker does not claim dockerd is listening.
-	m.ShowSandbox(dockerSpec.ID, connectTab)
-	p.Frame()
-	if !shows("The Docker Engine is paused.") || shows("dockerd is listening") {
-		t.Errorf("Docker Connect tab wrong while paused:\n%s", p.Semantics())
 	}
 
 	// Registry Connect tab disables "List images" while paused; PushToRegistry offers Resume.
@@ -1134,18 +1049,15 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 	}
 
 	// Menu state & RecipeMenu show Paused + Resume instead of Running.
-	ms := ggui.Peek(m.Menus)
-	if !ms.Docker.Paused || len(ms.Containers) != 0 {
-		t.Errorf("MenuState.Docker = %+v containers=%d, want Paused=true containers=0", ms.Docker, len(ms.Containers))
+	if ms := ggui.Peek(m.Menus); !ms.Kube.Paused {
+		t.Errorf("MenuState.Kube = %+v, want Paused", ms.Kube)
 	}
-	items := m.RecipeMenu(recipes.Docker, func() {})
 	var labels []string
-	for _, it := range items {
+	for _, it := range m.RecipeMenu(recipes.Kubernetes, func() {}) {
 		labels = append(labels, it.Label)
 	}
-	joined := strings.Join(labels, " | ")
-	if !strings.Contains(joined, "Paused") || !strings.Contains(joined, "Resume Docker Engine") {
-		t.Errorf("RecipeMenu(Docker) while paused = %v", labels)
+	if joined := strings.Join(labels, " | "); !strings.Contains(joined, "Paused") || !strings.Contains(joined, "Resume") {
+		t.Errorf("RecipeMenu(Kubernetes) while paused = %v", labels)
 	}
 }
 
@@ -1203,8 +1115,12 @@ func TestPausedContainersActionsMenuAndUsage(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// containerItems paused branch: "● worker · Paused", Resume + Stop (not Start).
+	// containerItems paused branch: "● worker · Paused", Resume + Stop (not
+	// Start). Resume is the engine's to do, over the container's control socket.
+	realEngine := m.sandboxEngine
+	m.sandboxEngine = &fakeSandboxEngine{canControl: map[string]bool{"c-pause": true}}
 	menuItems := containerItems(m, MenuState{Listed: true, Containers: members[:2]}, func() {})
+	m.sandboxEngine = realEngine
 	var pausedItem ggui.MenuItem
 	for _, it := range menuItems {
 		if it.Label == "● worker · Paused" {

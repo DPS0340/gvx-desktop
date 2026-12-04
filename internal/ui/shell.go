@@ -116,7 +116,6 @@ func build(m *Model) ggui.Widget {
 		pullDialog(m),
 		explorerDialog(m),
 		volumeDialog(m),
-		dockerConfigDialog(m),
 		forwardDialog(m),
 		scaleDialog(m),
 		quitDialog(m),
@@ -500,7 +499,7 @@ func statusBar(m *Model) ggui.Widget {
 		return fmt.Sprintf(tr("rungvx %s · %s · %s lockdown"), engineVersion(e), e.Info.DefaultBackend, e.Info.HostLockdown)
 	})).Size(11.5).Color(colorDim).NoWrap()
 	usage := ui.CaptionOf(ggui.Derived(func() string {
-		return usageTotal(m.SandboxUsage.Get(), m.ContainerUsage.Get(), m.Settings.Get().SandboxEngine)
+		return usageTotal(m.SandboxUsage.Get(), m.ContainerUsage.Get())
 	})).Size(11.5).Color(colorDim).NoWrap()
 	disk := ui.CaptionOf(ggui.Map(m.Disk, func(rows []rungv.DiskUsage) string {
 		var parts []string
@@ -515,16 +514,12 @@ func statusBar(m *Model) ggui.Widget {
 }
 
 // usageTotal is what everything running uses together, in a line; nothing
-// while no page samples it. The containers count only where the engine
-// runs each as a sandbox of its own (apart): those of a Docker Engine
-// sandbox are in what that sandbox uses already.
-func usageTotal(sandboxes, containers map[string]Usage, apart bool) string {
+// while no page samples it. The containers count beside the sandboxes: the
+// engine runs each as a sandbox of its own.
+func usageTotal(sandboxes, containers map[string]Usage) string {
 	var cpu float64
 	var mem int64
 	known, hasCPU := false, false
-	if !apart {
-		containers = nil
-	}
 	for _, all := range []map[string]Usage{sandboxes, containers} {
 		for _, u := range all {
 			known = true
@@ -602,7 +597,7 @@ func pullDialog(m *Model) ggui.Widget {
 
 	suggestions := widget.Wrap(
 		suggestion(m, "alpine:3.20"), suggestion(m, "nginx:alpine"), suggestion(m, "python:3.12-alpine"),
-		suggestion(m, "postgres:17-alpine"), suggestion(m, "redis:alpine"), suggestion(m, "docker:dind"),
+		suggestion(m, "postgres:17-alpine"), suggestion(m, "redis:alpine"),
 	).Gap(6)
 
 	// 0: nothing searched, 1: results, 2: none found, 3: the search failed.
@@ -667,18 +662,8 @@ func pullDialog(m *Model) ggui.Widget {
 	logs := ggui.If(ggui.Map(m.PullLog, func(s string) bool { return s != "" }), func() ggui.Widget {
 		return ui.CodeBlockOf(m.PullLog).Height(180).Small().CopyButton(false)
 	})
-	heading := ui.HeadingOf(ggui.Combine(m.PullTarget, m.Settings, func(t int, s storeSettings) string {
-		if t == PullTargetDocker && !s.SandboxEngine {
-			return tr("Pull an image into Docker Engine")
-		}
-		return tr("Pull an image")
-	})).Size(17)
-	help := ui.CaptionOf(ggui.Combine(m.PullTarget, m.Settings, func(t int, s storeSettings) string {
-		if t == PullTargetDocker && !s.SandboxEngine {
-			return tr("Images run natively on this CPU (linux/%s) inside the Docker Engine sandbox.", goarch())
-		}
-		return tr("Images run natively on this CPU (linux/%s). Layers are compiled to read-only EROFS files once and cached.", goarch())
-	})).Size(12)
+	heading := ui.Heading(tr("Pull an image")).Size(17)
+	help := ui.Caption(tr("Images run natively on this CPU (linux/%s). Layers are compiled to read-only EROFS files once and cached.", goarch())).Size(12)
 	return ui.Dialog(m.PullOpen, widget.Column(
 		heading,
 		widget.Column(
@@ -832,7 +817,6 @@ type paletteExtCmd struct {
 
 type paletteState struct {
 	containers, pods  bool
-	sandboxEngine     bool
 	extensionsEnabled bool
 	hideOverview      bool
 	active            int
@@ -843,7 +827,6 @@ type paletteState struct {
 func (a paletteState) equal(b paletteState) bool {
 	return a.containers == b.containers &&
 		a.pods == b.pods &&
-		a.sandboxEngine == b.sandboxEngine &&
 		a.extensionsEnabled == b.extensionsEnabled &&
 		a.hideOverview == b.hideOverview &&
 		a.active == b.active &&
@@ -857,29 +840,16 @@ func palette(m *Model) ggui.Widget {
 	}
 	ic := func(g *icons.Glyph) ggui.Widget { return glyph(g, 14).Color(colorGray) }
 	entries := func(st paletteState) []ui.CommandEntry {
-		dockerAction := ui.CommandItem(tr("Start Docker Engine"), close(m.OpenDocker)).Icon(ic(dockerIcon)).Group(tr("Recipes")).Keywords("dind dockerd")
-		if st.sandboxEngine {
-			dockerAction = ui.CommandItem(tr("Open Docker"), close(m.OpenDocker)).Icon(ic(dockerIcon)).Group(tr("Recipes")).Keywords("docker engine sandbox")
-		}
+		dockerAction := ui.CommandItem(tr("Open Docker"), close(m.OpenDocker)).Icon(ic(dockerIcon)).Group(tr("Recipes")).Keywords("docker engine sandbox")
 		imagesNav := []ui.CommandEntry{
 			ui.CommandItem(tr("Images"), close(func() { m.GoImages(ImagesGVX) })).Icon(ic(lucide.Layers)).Group(tr("Go to")).Shortcut("cmd+3").Keywords("docker images rmi pull cache"),
-		}
-		if !st.sandboxEngine {
-			imagesNav = []ui.CommandEntry{
-				ui.CommandItem(tr("Images"), close(func() { m.GoImages(ImagesGVX) })).Icon(ic(lucide.Layers)).Group(tr("Go to")).Shortcut("cmd+3"),
-				ui.CommandItem(tr("Docker images"), close(func() { m.GoImages(ImagesDocker) })).Icon(ic(dockerIcon)).Group(tr("Go to")).Keywords("docker images rmi pull"),
-			}
 		}
 		out := []ui.CommandEntry{
 			ui.CommandItem(tr("New sandbox"), close(func() { m.NewSandbox("") })).Icon(ic(lucide.Plus)).Group(tr("Sandboxes")).Shortcut("cmd+n").Keywords("create run"),
 			ui.CommandItem(tr("Stop all sandboxes"), close(m.StopAll)).Icon(ic(lucide.Square)).Group(tr("Sandboxes")).Disabled(st.active == 0),
 			ui.CommandItem(tr("Pull image"), close(func() { m.OpenPull("") })).Icon(ic(lucide.Download)).Group(tr("Images")).Shortcut("cmd+shift+p").Keywords("download"),
 			ui.CommandItem(tr("Prune images"), close(func() {
-				if ggui.Peek(m.Settings).SandboxEngine {
-					m.AskPruneCachedImages()
-				} else {
-					m.AskPruneImages()
-				}
+				m.AskPruneCachedImages()
 			})).Icon(ic(lucide.Eraser)).Group(tr("Images")).Keywords("clean unused"),
 			dockerAction,
 			ui.CommandItem(tr("Start Kubernetes (k3s)"), close(func() { m.CreateFromRecipe(recipes.Kubernetes); m.Go(PageKubernetes) })).Icon(ic(lucide.ShipWheel)).Group(tr("Recipes")).Keywords("k8s cluster kubectl"),
@@ -899,7 +869,7 @@ func palette(m *Model) ggui.Widget {
 			ui.CommandItem(tr("Builds"), close(func() { m.Go(PageBuilds) })).Icon(ic(lucide.Hammer)).Group(tr("Go to")).Keywords("build buildx buildkit history logs trace"),
 			ui.CommandItem(tr("Volumes"), close(func() { m.Go(PageVolumes) })).Icon(ic(lucide.HardDrive)).Group(tr("Go to")).Shortcut("cmd+4"),
 			ui.CommandItem(tr("Snapshots"), close(func() { m.Go(PageSnapshots) })).Icon(ic(lucide.Camera)).Group(tr("Go to")).Shortcut("cmd+5"),
-			ui.CommandItem("Docker", close(func() { m.Go(PageDocker) })).Icon(ic(dockerIcon)).Group(tr("Go to")).Shortcut("cmd+6").Keywords("docker engine dind dockerd"),
+			ui.CommandItem("Docker", close(func() { m.Go(PageDocker) })).Icon(ic(dockerIcon)).Group(tr("Go to")).Shortcut("cmd+6").Keywords("docker engine containers"),
 			ui.CommandItem(tr("Networks"), close(func() { m.Go(PageNetworks) })).Icon(ic(lucide.Network)).Group(tr("Go to")).Keywords("docker network ls").Disabled(!st.containers),
 			ui.CommandItem(tr("Containers"), close(func() { m.ShowScope(ScopeDocker) })).Icon(ic(lucide.Container)).Group(tr("Go to")).Shortcut("cmd+7").Keywords("docker ps sandboxes").Disabled(!st.containers),
 			ui.CommandItem(tr("Remove unused networks"), close(m.AskPruneNetworks)).Icon(ic(lucide.Eraser)).Group(tr("Networks")).Keywords("docker network prune clean").Disabled(!st.containers),
@@ -981,7 +951,6 @@ func palette(m *Model) ggui.Widget {
 		return paletteState{
 			containers:        m.ContainersOpen.Get(),
 			pods:              m.PodsOpen.Get(),
-			sandboxEngine:     settings.SandboxEngine,
 			extensionsEnabled: settings.Extensions,
 			hideOverview:      settings.HideOverview,
 			active:            m.TotalRunning.Get(),

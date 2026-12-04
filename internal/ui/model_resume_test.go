@@ -17,15 +17,15 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/store"
 )
 
-// fakeRungv writes a rungv that runs no sandbox: it says the Docker
-// Engine's ready line and waits to be stopped, or, while a file named fail
-// is beside it, fails at once.
+// fakeRungv writes a rungv that runs no sandbox: it says the ready lines of
+// the recipes' sandboxes and waits to be stopped, or, while a file named
+// fail is beside it, fails at once.
 func fakeRungv(t *testing.T) (path string, fail func(bool)) {
 	t.Helper()
 	dir := t.TempDir()
 	path = filepath.Join(dir, "rungv")
 	script := "#!/bin/sh\ncase \"$*\" in *-help*) exit 2 ;; esac\n[ -f '" + filepath.Join(dir, "fail") + "' ] && { echo 'rungv: boom' >&2; exit 3; }\n" +
-		"echo 'API listen on /var/run/docker.sock'\nexec sleep 60\n"
+		"echo 'k3s is up and running'\necho 'listening on [::]:5000'\nexec sleep 60\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +60,10 @@ func launch(t *testing.T, st store.Store, rungvPath string) (*Model, *ggui.Probe
 
 func resumed(m *Model) []string { return ggui.Peek(m.Settings).Resume }
 
-// The Docker Engine the user left running starts again with the app, and
-// one the user stopped does not. Quitting, which stops it, leaves it to
-// start again; so does an engine that ended after it was up, and one that
-// never came up is not tried again.
+// The cluster the user left running starts again with the app, and one the
+// user stopped does not. Quitting, which stops it, leaves it to start
+// again; so does one that ended after it was up, and one that never came up
+// is not tried again.
 func TestResumeTheEngine(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	rungvPath, fail := fakeRungv(t)
@@ -74,8 +74,8 @@ func TestResumeTheEngine(t *testing.T) {
 	}
 
 	m, p := launch(t, st, rungvPath)
-	m.CreateFromRecipe(recipes.Docker)
-	engine, _ := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Docker)
+	m.CreateFromRecipe(recipes.Kubernetes)
+	engine, _ := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes)
 	id := engine.Spec.ID
 	until(t, p, "the engine to be ready", func() bool { return m.sup.State(id).Status == sandbox.Running })
 	if !slices.Equal(resumed(m), []string{id}) {
@@ -150,17 +150,29 @@ func TestResumeTheEngine(t *testing.T) {
 	until(t, p, "the failure to be told", func() bool { return len(resumed(m)) == 0 })
 	fail(false)
 
-	// The Kubernetes recipe is remembered as well, and a deleted sandbox is
-	// forgotten.
-	m.CreateFromRecipe(recipes.Kubernetes)
-	k3s, _ := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes)
-	if !slices.Contains(resumed(m), k3s.Spec.ID) {
-		t.Errorf("k3s started: remembered %v", resumed(m))
+	// A sandbox the Docker Engine recipe left behind is the user's own now:
+	// not remembered, and not started at a launch for having been.
+	dind := dindSandbox()
+	m.saveSpecs(append(slices.Clone(ggui.Peek(m.Specs)), dind))
+	m.StartSandbox(dind.ID)
+	if slices.Contains(resumed(m), dind.ID) {
+		t.Error("the old engine's sandbox was remembered")
 	}
-	m.AskDelete(k3s.Spec.ID)
+	if got := launchStarts([]sandbox.Spec{dind}, []string{dind.ID}); len(got) != 0 {
+		t.Errorf("the old engine's sandbox starts at launch: %v", got)
+	}
+
+	// The registry's recipe is remembered as well, and a deleted sandbox is
+	// forgotten.
+	m.CreateFromRecipe(recipes.Registry)
+	reg, _ := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Registry)
+	if !slices.Contains(resumed(m), reg.Spec.ID) {
+		t.Errorf("the registry started: remembered %v", resumed(m))
+	}
+	m.AskDelete(reg.Spec.ID)
 	m.RunConfirmed()
-	until(t, p, "the delete", func() bool { _, ok := m.spec(k3s.Spec.ID); return !ok })
-	if slices.Contains(resumed(m), k3s.Spec.ID) {
+	until(t, p, "the delete", func() bool { _, ok := m.spec(reg.Spec.ID); return !ok })
+	if slices.Contains(resumed(m), reg.Spec.ID) {
 		t.Errorf("deleted: remembered %v", resumed(m))
 	}
 }
@@ -171,8 +183,8 @@ func TestQuitAskedAgainWhileQuitting(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	rungvPath, _ := fakeRungv(t)
 	m, p := launch(t, store.Store{Dir: t.TempDir()}, rungvPath)
-	m.CreateFromRecipe(recipes.Docker)
-	engine, _ := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Docker)
+	m.CreateFromRecipe(recipes.Kubernetes)
+	engine, _ := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes)
 	until(t, p, "the engine to be ready", func() bool { return m.sup.State(engine.Spec.ID).Status == sandbox.Running })
 
 	first, again := 0, 0

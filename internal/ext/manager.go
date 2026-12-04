@@ -39,7 +39,7 @@ type HostInfo struct {
 	Arch         string `json:"arch"`
 	Locale       string `json:"locale"`
 	Theme        string `json:"theme"`
-	DockerMode   string `json:"docker_mode"` // "sandbox" | "dind" | "off"
+	DockerMode   string `json:"docker_mode"` // "sandbox" | "off"
 	DockerReady  bool   `json:"docker_ready"`
 	RungvVersion string `json:"rungv_version,omitempty"`
 }

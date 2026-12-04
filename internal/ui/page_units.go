@@ -75,8 +75,7 @@ func sandboxesPage(m *Model) ggui.Widget {
 						ui.Button("Docker", m.OpenDocker).Outline(),
 					).Gap(8)))
 			case unitsNoDocker:
-				stage := ggui.Map(m.ContainersAccess, func(a ContainersAccess) int { return int(a) })
-				return widget.Center(ggui.View(gateOf(m, recipes.Docker, stage), func(g engineGate) ggui.Widget { return engineNotRunning(m, g, dockerGate()) }))
+				return widget.Center(dockerStarting(m, dockerGate()))
 			case unitsNoKubernetes:
 				stage := ggui.Map(m.PodsAccess, func(a PodsAccess) int { return int(a) })
 				return widget.Center(ggui.View(gateOf(m, recipes.Kubernetes, stage), func(g engineGate) ggui.Widget { return engineNotRunning(m, g, kubeGateFor(KubePods)) }))
@@ -157,16 +156,12 @@ func unitsNotices(m *Model) ggui.Widget {
 		if s := m.Scope.Get(); (s != ScopeAll && s != ScopeDocker) || !m.ContainersOpen.Get() {
 			return notice{}
 		}
-		l, se := m.DockerContainers.Get(), m.Settings.Get().SandboxEngine
+		l := m.DockerContainers.Get()
 		switch {
-		case l.Err != "" && se:
-			return notice{title: tr("Could not reach the sandbox engine"), text: l.Err}
 		case l.Err != "":
-			return notice{title: tr("Could not reach dockerd"), text: l.Err}
-		case !l.Loaded && se:
-			return notice{busy: true, title: tr("Loading containers…")}
+			return notice{title: tr("Could not reach the sandbox engine"), text: l.Err}
 		case !l.Loaded:
-			return notice{busy: true, title: tr("Asking dockerd…")}
+			return notice{busy: true, title: tr("Loading containers…")}
 		}
 		return notice{}
 	})
@@ -562,10 +557,7 @@ func unitIcon(u unit) *icons.Glyph {
 	if u.Node {
 		return lucide.Server
 	}
-	switch u.Row.Spec.Recipe {
-	case recipes.Docker:
-		return dockerIcon
-	case recipes.Registry:
+	if u.Row.Spec.Recipe == recipes.Registry {
 		return lucide.Warehouse
 	}
 	return lucide.Box
@@ -635,23 +627,12 @@ func unitName(m *Model, r ggui.Readable[unit]) ggui.Widget {
 	}
 	switch {
 	case u.Kind == unitContainer:
-		// How the engine runs it, where that is not the usual way, and a
-		// bind mount of a folder the Docker Engine's sandbox does not share.
+		// How the engine runs it, where that is not the usual way.
 		ctr := ggui.Map(r, func(u unit) dockerapi.Container { return u.C }).WithEqual(dockerapi.Container.Equal)
-		engine, liveMounts := engineSpecOf(m), dockerLiveMountsOf(m)
 		runtime := ggui.Derived(func() runtimeBadgeView {
-			if !m.Settings.Get().SandboxEngine {
-				return runtimeBadgeView{}
-			}
 			return containerRuntimeBadgeView(ctr.Get(), m.EngineContainerRuntimes.Get())
 		})
-		unshared := ggui.Derived(func() unsharedView {
-			if m.Settings.Get().SandboxEngine {
-				return unsharedView{}
-			}
-			return unsharedView{binds: unsharedBinds(ctr.Get(), engine.Get()), live: liveMounts.Get()}
-		}).WithEqual(unsharedView.equal)
-		cells = append(cells, widget.Box().Width(6), ggui.View(runtime, containerRuntimeBadges), ggui.View(unshared, unsharedMark))
+		cells = append(cells, widget.Box().Width(6), ggui.View(runtime, containerRuntimeBadges))
 	case u.Node:
 		cells = append(cells, widget.Box().Width(8), widget.TextOf(ggui.Map(r, func(u unit) string {
 			if u.Pods == 0 {

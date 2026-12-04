@@ -114,16 +114,10 @@ func (m *Model) Pull() {
 				return
 			}
 			m.PullOpen.Set(false)
-			if ggui.Peek(m.Settings).SandboxEngine {
-				m.toastOK(tr("Pulled %s", ref), tr("The image layers are compiled to EROFS and cached."))
-			} else {
-				m.toastOK(tr("Pulled %s", ref), tr("The image is ready in the Docker Engine."))
-			}
+			m.toastOK(tr("Pulled %s", ref), tr("The image layers are compiled to EROFS and cached."))
 			m.LoadDockerImages()
-			if ggui.Peek(m.Settings).SandboxEngine {
-				m.LoadImages()
-				m.LoadDisk()
-			}
+			m.LoadImages()
+			m.LoadDisk()
 		})
 		return
 	}
@@ -142,9 +136,7 @@ func (m *Model) Pull() {
 		m.toastOK(tr("Pulled %s", ref), tr("The image layers are compiled to EROFS and cached."))
 		m.LoadImages()
 		m.LoadDisk()
-		if ggui.Peek(m.Settings).SandboxEngine {
-			m.LoadDockerImages()
-		}
+		m.LoadDockerImages()
 	})
 }
 
@@ -191,9 +183,7 @@ func (m *Model) AskRemoveImageWithUsers(img rungv.Image, users []string) {
 			}
 			m.LoadImages()
 			m.LoadDisk()
-			if ggui.Peek(m.Settings).SandboxEngine {
-				m.LoadDockerImages()
-			}
+			m.LoadDockerImages()
 		})
 	})
 }
@@ -224,9 +214,7 @@ func (m *Model) AskPruneImages() {
 			}
 			m.LoadImages()
 			m.LoadDisk()
-			if ggui.Peek(m.Settings).SandboxEngine {
-				m.LoadDockerImages()
-			}
+			m.LoadDockerImages()
 		})
 	})
 }
@@ -280,7 +268,7 @@ func VolumeUsers(rows []Row, name string) []string {
 	return out
 }
 
-// volumeUsersWithEngine names the sandboxes and experimental sandbox-engine
+// volumeUsersWithEngine names the sandboxes and sandbox-engine
 // containers that mount a volume.
 func volumeUsersWithEngine(rows []Row, engineUsers map[string][]string, name string) []string {
 	out := VolumeUsers(rows, name)
@@ -294,7 +282,7 @@ func volumeUsersWithEngine(rows []Row, engineUsers map[string][]string, name str
 
 // prunableVolumes returns the names of rungv volumes that are neither locked in
 // use, referenced by any saved user sandbox, nor owned/referenced by the
-// experimental sandbox engine.
+// sandbox engine.
 func prunableVolumes(volumes []rungv.Volume, rows []Row, engineOwned map[string]bool, engineUsers map[string][]string) []string {
 	var out []string
 	for _, v := range volumes {
@@ -475,17 +463,13 @@ func (m *Model) LoadDisk() {
 // dockerHost is the user-facing DOCKER_HOST served by the app's proxy.
 func (m *Model) dockerHost() string { return m.DockerAPI().Host() }
 
-// dockerBackendHost is the app-private backend socket dockerd publishes inside
-// the sandbox, used directly by the app's own dockerapi client. In
-// sandbox-engine mode the proxy's front endpoint serves the in-app engine.
+// dockerBackendHost is the endpoint the app's own dockerapi client reaches
+// the engine on: the proxy's front endpoint, which serves the in-app engine.
 func (m *Model) dockerBackendHost() string {
 	if m.dockerBackend != "" {
 		return m.dockerBackend
 	}
-	if ggui.Peek(m.Settings).SandboxEngine {
-		return m.dockerHost()
-	}
-	return recipes.DockerBackendHost()
+	return m.dockerHost()
 }
 
 // Docker endpoints, as the settings name them.
@@ -569,207 +553,24 @@ func (m *Model) SetServiceLB(on bool) {
 	}
 }
 
-// sharedSetting is the folders the settings ask a new engine to share.
-func sharedSetting(set store.Settings) []string {
-	if set.DockerSharedFolders == nil {
-		return recipes.DefaultSharedFolders()
-	}
-	return set.DockerSharedFolders
-}
-
-// sharedFoldersOf is the folders the Docker Engine shares: as its sandbox
-// mounts them when there is one, whose mounts are its own, and else as the
-// settings would make one.
-func (m *Model) sharedFoldersOf(rows []Row, set store.Settings) []string {
-	if row, ok := m.RecipeSandbox(rows, recipes.Docker); ok {
-		return recipes.SharedFoldersOf(row.Spec)
-	}
-	return sharedSetting(set)
-}
-
-// SharedFolders are the folders of this computer the Docker Engine sees at
-// their own paths.
-func (m *Model) SharedFolders() []string {
-	return m.sharedFoldersOf(ggui.Peek(m.Rows), ggui.Peek(m.Settings))
-}
-
-// SetSharedFolders changes the folders the Docker Engine shares, in the
-// settings and in the engine's sandbox when there is one. With rungv v0.21+
-// live mounts (bind attach on Unix or rpcfs mount serve on Windows), changes
-// apply live to a running engine; otherwise the engine keeps what it started
-// with until restarted.
-func (m *Model) SetSharedFolders(folders []string) {
-	folders = append([]string{}, folders...) // empty, not nil: none, not the default
-	m.UpdateSettings(func(s *store.Settings) { s.DockerSharedFolders = folders })
-	specs := slices.Clone(ggui.Peek(m.Specs))
-	for i, spec := range specs {
-		if spec.Recipe != recipes.Docker {
-			continue
-		}
-		if slices.Equal(recipes.SharedFoldersOf(spec), folders) {
-			return
-		}
-		st := m.sup.State(spec.ID)
-		if !st.Status.Active() && m.Offline {
-			st = ggui.Peek(m.States)[spec.ID]
-		}
-		activeSpec, hasActive := m.activeSpec(spec.ID)
-		desiredSpec := recipes.WithSharedFolders(spec, folders)
-		specs[i] = desiredSpec
-		m.saveSpecs(specs)
-		if st.Status.Active() {
-			if (st.BindAttach || st.LiveMounts) && hasActive {
-				add, remove := recipes.SharedFolderDiff(activeSpec, desiredSpec)
-				if len(add) > 0 || len(remove) > 0 {
-					id := spec.ID
-					diff := sandbox.LiveDiff{AddMounts: add, RemoveMounts: remove}
-					m.async(func(ctx context.Context) error {
-						ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-						defer cancel()
-						return m.applyLiveSandbox(ctx, id, diff)
-					}, func(err error) {
-						if err != nil {
-							m.Toasts.Push(ui.Toast(tr("Restart the Docker Engine to share the change"),
-								err.Error()).Warning().Duration(8 * time.Second))
-							return
-						}
-						m.refreshStates()
-						m.syncEngineSpec(ggui.Peek(m.Rows))
-						m.toastOK(tr("Shared folders updated"), tr("Applied to the running Docker Engine without restarting."))
-					})
-				}
-				return
-			}
-			m.Toasts.Push(ui.Toast(tr("Restart the Docker Engine to share the change"),
-				tr("It sees the folders it started with until then.")).Duration(8 * time.Second))
-		}
-		return
-	}
-}
-
 // SetDockerExposeLAN toggles opt-in LAN port publishing (0.0.0.0) versus
-// loopback-only (127.0.0.1) in settings and in the Docker Engine sandbox spec
-// when one exists.
+// loopback-only (127.0.0.1): containers started from then on use it.
 func (m *Model) SetDockerExposeLAN(on bool) {
-	before := ggui.Peek(m.Settings).DockerExposeLAN
 	m.UpdateSettings(func(s *store.Settings) { s.DockerExposeLAN = on })
-	addr := ""
-	if on {
-		addr = "0.0.0.0"
-	}
-	specs := slices.Clone(ggui.Peek(m.Specs))
-	for i, spec := range specs {
-		if spec.Recipe != recipes.Docker {
-			continue
-		}
-		updated := spec
-		if on && !sandbox.HasAutoPublish(updated) {
-			updated = sandbox.WithAutoPublish(updated, true)
-		}
-		updated = recipes.WithDockerAutoPublishAddr(updated, addr)
-		changed := !updated.Equal(spec)
-		if changed {
-			specs[i] = updated
-			m.saveSpecs(specs)
-		}
-		st := m.sup.State(spec.ID)
-		if !st.Status.Active() && m.Offline {
-			st = ggui.Peek(m.States)[spec.ID]
-		}
-		if st.Status.Active() && (changed || before != on) {
-			if ggui.Peek(m.Settings).SandboxEngine {
-				m.Toasts.Push(ui.Toast(tr("LAN port publishing updated"),
-					tr("New sandbox-engine containers use this setting immediately; restart the Docker Engine sandbox if you switch back to it.")).Duration(8 * time.Second))
-			} else {
-				m.Toasts.Push(ui.Toast(tr("Restart the Docker Engine to apply the change"),
-					tr("The new port bind address applies on the next start of the Docker Engine.")).Duration(8 * time.Second))
-			}
-		}
-		return
-	}
 }
 
-// SetDockerSSHAgent toggles opt-in host SSH agent forwarding in settings and
-// in the Docker Engine sandbox spec when one exists.
+// SetDockerSSHAgent toggles opt-in host SSH agent forwarding: containers
+// started from then on use it.
 func (m *Model) SetDockerSSHAgent(on bool) {
-	before := ggui.Peek(m.Settings).DockerSSHAgent
 	m.UpdateSettings(func(s *store.Settings) { s.DockerSSHAgent = on })
-	hostSock := ""
-	if on {
-		hostSock = strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK"))
-	}
-	dockerRunning := false
-	changed := false
-	specs := slices.Clone(ggui.Peek(m.Specs))
-	for i, spec := range specs {
-		if spec.Recipe != recipes.Docker {
-			continue
-		}
-		updated := recipes.WithSSHAgentForward(spec, hostSock)
-		if !updated.Equal(spec) {
-			specs[i] = updated
-			m.saveSpecs(specs)
-			changed = true
-		}
-		st := m.sup.State(spec.ID)
-		if !st.Status.Active() && m.Offline {
-			st = ggui.Peek(m.States)[spec.ID]
-		}
-		dockerRunning = st.Status.Active()
-		break
-	}
-	if on && hostSock == "" {
+	if on && strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK")) == "" {
 		m.Toasts.Push(ui.Toast(tr("SSH_AUTH_SOCK is not set"),
 			tr("Start an SSH agent and set SSH_AUTH_SOCK so containers can use /run/host-services/ssh-auth.sock.")).Warning().Duration(8 * time.Second))
-		return
-	}
-	if dockerRunning && (changed || before != on) {
-		if ggui.Peek(m.Settings).SandboxEngine {
-			m.Toasts.Push(ui.Toast(tr("SSH agent forwarding updated"),
-				tr("New sandbox-engine containers use this setting immediately; restart the Docker Engine sandbox if you switch back to it.")).Duration(8 * time.Second))
-		} else {
-			m.Toasts.Push(ui.Toast(tr("Restart the Docker Engine to apply the change"),
-				tr("SSH agent forwarding applies when the Docker Engine starts next.")).Duration(8 * time.Second))
-		}
 	}
 }
 
-// ShareFolder adds a folder to those the Docker Engine shares, or says why
-// it cannot.
-func (m *Model) ShareFolder(dir string) {
-	folders, err := recipes.AddSharedFolder(m.SharedFolders(), dir)
-	if err != nil {
-		m.toastError(tr("Could not share %s", tildePath(dir)), errors.New(shareProblem(err)))
-		return
-	}
-	m.SetSharedFolders(folders)
-}
-
-// UnshareFolder stops sharing a folder with the Docker Engine.
-func (m *Model) UnshareFolder(dir string) {
-	m.SetSharedFolders(slices.DeleteFunc(m.SharedFolders(), func(f string) bool { return f == dir }))
-}
-
-// shareProblem words why a folder cannot be shared.
-func shareProblem(err error) string {
-	var se *recipes.ShareError
-	errors.As(err, &se)
-	switch {
-	case errors.Is(err, recipes.ErrAlreadyShared) && se != nil:
-		return tr("It is shared already, through %s.", tildePath(se.Folder))
-	case errors.Is(err, recipes.ErrNotFolder):
-		return tr("No folder is at that path.")
-	case errors.Is(err, recipes.ErrReserved):
-		return tr("The sandbox's own system is at that path, or inside it. Share a folder of your own.")
-	case errors.Is(err, recipes.ErrNoGuestPath):
-		return tr("Choose a folder by its full path, on a drive of this computer.")
-	}
-	return err.Error()
-}
-
-// LoadDocker lists the containers of the Docker Engine recipe or the
-// experimental sandbox engine. Asked for while a listing runs, it lists them
-// again after it.
+// LoadDocker lists the containers of the sandbox engine. Asked for while a
+// listing runs, it lists them again after it.
 func (m *Model) LoadDocker() {
 	if m.Offline {
 		return // the containers shown are made up
@@ -778,15 +579,13 @@ func (m *Model) LoadDocker() {
 		m.DockerContainers.Set(Listing[dockerapi.Container]{})
 		return
 	}
-	if ggui.Peek(m.Settings).SandboxEngine {
-		if pe := ggui.Peek(m.DockerProxyErr); pe != "" {
-			m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Err: pe})
-			return
-		}
-		if seErr := ggui.Peek(m.SandboxEngineStatus).Err; seErr != "" {
-			m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Err: seErr})
-			return
-		}
+	if pe := ggui.Peek(m.DockerProxyErr); pe != "" {
+		m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Err: pe})
+		return
+	}
+	if seErr := ggui.Peek(m.SandboxEngineStatus).Err; seErr != "" {
+		m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Err: seErr})
+		return
 	}
 	if m.dockerLoading {
 		m.dockerAgain = true
@@ -872,7 +671,7 @@ func (m *Model) followDocker() {
 		switch m.Page.Get() {
 		case PageImages:
 			v := m.ImageView.Get()
-			if v == ImagesDocker || (m.Settings.Get().SandboxEngine && v != ImagesRegistry) {
+			if v != ImagesRegistry {
 				return 3 * time.Second
 			}
 			return 0
@@ -1042,7 +841,6 @@ func (m *Model) UpdateSettings(fn func(*store.Settings)) {
 	m.dockerSSHAgent.Store(s.DockerSSHAgent)
 	m.dockerBindSymlinks.Store(s.DockerBindSymlinks)
 	m.developerMode.Store(s.DeveloperMode)
-	m.sandboxEngineMode.Store(s.SandboxEngine)
 	if ggui.Peek(m.DockerExposeLAN) != s.DockerExposeLAN {
 		m.DockerExposeLAN.Set(s.DockerExposeLAN)
 	}
@@ -1070,11 +868,9 @@ func (m *Model) UpdateSettings(fn func(*store.Settings)) {
 	if s.DockerPath != before.DockerPath {
 		m.CheckLink(m.DockerLink)
 		m.refreshBundledDockerState()
-		if s.SandboxEngine {
-			m.syncSandboxBuilder(true)
-			if s.Amd64Builds {
-				m.syncAmd64BuildxNode(true)
-			}
+		m.syncSandboxBuilder()
+		if s.Amd64Builds {
+			m.syncAmd64BuildxNode(true)
 		}
 	}
 }

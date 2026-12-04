@@ -89,7 +89,6 @@ func TestNetworksPage(t *testing.T) {
 	dir := t.TempDir()
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true // the engine is open without a sandbox
 	st := store.Store{Dir: dir}
 	st.SaveSettings(set)
 	t.Cleanup(func() { SetLanguage(LangEnglish) })

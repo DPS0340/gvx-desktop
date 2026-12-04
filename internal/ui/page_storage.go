@@ -177,47 +177,32 @@ func cachedImageRowsFromModel(m *Model) []cachedImageRow {
 }
 
 func imagesPage(m *Model) ggui.Widget {
-	type viewKey struct {
-		view int
-		se   bool
-	}
-	vk := ggui.Derived(func() viewKey {
-		return viewKey{view: m.ImageView.Get(), se: m.Settings.Get().SandboxEngine}
-	})
+	registry := ggui.Map(m.ImageView, func(v int) bool { return v == ImagesRegistry })
 
 	cachedCount := ggui.Derived(func() string { return itoa(len(cachedImageRowsFromModel(m))) })
-	gvxCount := ggui.Map(m.Images, func(l Listing[rungv.Image]) string { return itoa(len(l.Items)) })
-	dockerCount := ggui.Map(m.DockerImages, func(l Listing[dockerapi.Image]) string { return itoa(len(dockerImageRows(l.Items))) })
 	regCount := ggui.Map(m.LocalRegistryImages, func(l Listing[localreg.ImageEntry]) string { return itoa(len(l.Items)) })
 
-	tabs := ggui.View(ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine }), func(se bool) ggui.Widget {
-		if se {
-			unifiedTab := ggui.Bind(func() int {
-				if m.ImageView.Get() == ImagesRegistry {
-					return 1
-				}
-				return 0
-			}, func(i int) {
-				if i == 1 {
-					m.ImageView.Set(ImagesRegistry)
-				} else {
-					m.ImageView.Set(ImagesGVX)
-				}
-			})
-			return ui.Tabs(unifiedTab,
-				ui.Tab(tr("Cached Images"), nil).Header(storageTabHeader(tr("Cached Images"), cachedCount)),
-				ui.Tab(tr("Local Registry"), nil).Header(storageTabHeader(tr("Local Registry"), regCount)),
-			).Line().Name(tr("Image sources"))
+	// The engine's images and gvx's own cache are one list: they share the
+	// layer cache, and an image is in both.
+	tab := ggui.Bind(func() int {
+		if m.ImageView.Get() == ImagesRegistry {
+			return 1
 		}
-		return ui.Tabs(m.ImageView,
-			ui.Tab(tr("GVX Sandboxes"), nil).Header(storageTabHeader(tr("GVX Sandboxes"), gvxCount)),
-			ui.Tab("Docker", nil).Header(storageTabHeader("Docker", dockerCount)),
-			ui.Tab(tr("Local Registry"), nil).Header(storageTabHeader(tr("Local Registry"), regCount)),
-		).Line().Name(tr("Image sources"))
+		return 0
+	}, func(i int) {
+		if i == 1 {
+			m.ImageView.Set(ImagesRegistry)
+		} else {
+			m.ImageView.Set(ImagesGVX)
+		}
 	})
+	tabs := ui.Tabs(tab,
+		ui.Tab(tr("Cached Images"), nil).Header(storageTabHeader(tr("Cached Images"), cachedCount)),
+		ui.Tab(tr("Local Registry"), nil).Header(storageTabHeader(tr("Local Registry"), regCount)),
+	).Line().Name(tr("Image sources"))
 
-	actions := ggui.View(vk, func(k viewKey) ggui.Widget {
-		if k.view == ImagesRegistry {
+	actions := ggui.View(registry, func(registry bool) ggui.Widget {
+		if registry {
 			return storageActionGroup(
 				tip(iconButton(lucide.RefreshCw, tr("Refresh local registry"), m.LoadLocalRegistry), tr("Refresh")),
 				ui.Button(tr("Prune"), m.AskPruneLocalRegistry).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Eraser, 14)).BindDisabled(ggui.Derived(func() bool {
@@ -226,50 +211,28 @@ func imagesPage(m *Model) ggui.Widget {
 				ui.Button(tr("Copy address"), func() { m.Copy(recipes.RegistryLocal(), recipes.RegistryLocal()) }).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Copy, 14)),
 			)
 		}
-		if k.se {
-			return storageActionGroup(
-				tip(iconButton(lucide.RefreshCw, tr("Refresh images"), func() {
-					m.LoadImages()
-					m.LoadDockerImages()
-					m.LoadDisk()
-				}), tr("Refresh")),
-				ui.Button(tr("Prune"), m.AskPruneCachedImages).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Eraser, 14)).BindDisabled(ggui.Map(m.BusyOps, func(b map[string]bool) bool {
-					return b["img:prune"] || b["dimg:prune"]
-				})),
-				ui.Button(tr("Pull image"), func() {
-					if ggui.Peek(m.ContainersOpen) {
-						m.OpenDockerPull("")
-					} else {
-						m.OpenPull("")
-					}
-				}).Size(ui.ButtonSmall).Icon(glyph(lucide.Download, 14)),
-			)
-		}
-		if k.view == ImagesDocker {
-			return storageActionGroup(
-				tip(iconButton(lucide.RefreshCw, tr("Refresh Docker images"), m.LoadDockerImages).BindDisabled(ggui.Not(m.ContainersOpen)), tr("Refresh")),
-				ui.Button(tr("Prune"), m.AskPruneDockerImages).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Eraser, 14)).BindDisabled(ggui.Derived(func() bool {
-					return !m.ContainersOpen.Get() || m.BusyOps.Get()["dimg:prune"]
-				})),
-				ui.Button(tr("Pull image"), func() { m.OpenDockerPull("") }).Size(ui.ButtonSmall).Icon(glyph(lucide.Download, 14)).BindDisabled(ggui.Not(m.ContainersOpen)),
-			)
-		}
 		return storageActionGroup(
-			tip(iconButton(lucide.RefreshCw, tr("Refresh images"), m.LoadImages), tr("Refresh")),
-			ui.Button(tr("Prune"), m.AskPruneImages).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Eraser, 14)).BindDisabled(ggui.Map(m.BusyOps, func(b map[string]bool) bool { return b["img:prune"] })),
-			ui.Button(tr("Pull image"), func() { m.OpenPull("") }).Size(ui.ButtonSmall).Icon(glyph(lucide.Download, 14)),
+			tip(iconButton(lucide.RefreshCw, tr("Refresh images"), func() {
+				m.LoadImages()
+				m.LoadDockerImages()
+				m.LoadDisk()
+			}), tr("Refresh")),
+			ui.Button(tr("Prune"), m.AskPruneCachedImages).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Eraser, 14)).BindDisabled(ggui.Map(m.BusyOps, func(b map[string]bool) bool {
+				return b["img:prune"] || b["dimg:prune"]
+			})),
+			ui.Button(tr("Pull image"), func() {
+				if ggui.Peek(m.ContainersOpen) {
+					m.OpenDockerPull("")
+				} else {
+					m.OpenPull("")
+				}
+			}).Size(ui.ButtonSmall).Icon(glyph(lucide.Download, 14)),
 		)
 	})
 
-	tools := ggui.View(vk, func(k viewKey) ggui.Widget {
-		if k.view == ImagesRegistry {
+	tools := ggui.View(registry, func(registry bool) ggui.Widget {
+		if registry {
 			return quietFilter(m.LocalRegistryQuery, tr("Filter"), tr("Filter local registry images"))
-		}
-		if !k.se && k.view == ImagesDocker {
-			return widget.Row(
-				quietSwitch(m.ImageUnusedOnly, tr("Unused only")),
-				quietFilter(m.DockerImageQuery, tr("Filter"), tr("Filter Docker images")),
-			).Gap(16).Align(widget.AlignCenter)
 		}
 		return widget.Row(
 			quietSwitch(m.ImageUnusedOnly, tr("Unused only")),
@@ -277,17 +240,11 @@ func imagesPage(m *Model) ggui.Widget {
 		).Gap(16).Align(widget.AlignCenter)
 	})
 
-	body := ggui.View(vk, func(k viewKey) ggui.Widget {
-		if k.view == ImagesRegistry {
+	body := ggui.View(registry, func(registry bool) ggui.Widget {
+		if registry {
 			return localRegistryImagesView(m)
 		}
-		if k.se {
-			return cachedImagesView(m)
-		}
-		if k.view == ImagesDocker {
-			return dockerImagesView(m)
-		}
-		return gvxImagesView(m)
+		return cachedImagesView(m)
 	})
 
 	summary := ggui.Map(m.Disk, func(d []rungv.DiskUsage) string { return diskSummary(d, "Images") })
@@ -419,70 +376,6 @@ func sortCachedImages(rows []cachedImageRow, sort TableSort) []cachedImageRow {
 	return out
 }
 
-func sortGVXImages(rows []rungv.Image, sort TableSort) []rungv.Image {
-	if sort.Key == "" || len(rows) < 2 {
-		return rows
-	}
-	out := slices.Clone(rows)
-	slices.SortStableFunc(out, func(a, b rungv.Image) int {
-		var c int
-		switch sort.Key {
-		case ImageSortRepo:
-			c = cmpOptional(strings.ToLower(a.Repository), !isNoneLabel(a.Repository), strings.ToLower(b.Repository), !isNoneLabel(b.Repository), sort.Desc)
-		case ImageSortTag:
-			c = cmpOptional(strings.ToLower(a.Tag), !isNoneLabel(a.Tag), strings.ToLower(b.Tag), !isNoneLabel(b.Tag), sort.Desc)
-		case ImageSortID:
-			c = cmpDirection(strings.Compare(strings.ToLower(a.ID), strings.ToLower(b.ID)), sort.Desc)
-		case ImageSortCreated:
-			at, aOK := parseStorageTime(a.CreatedAt)
-			bt, bOK := parseStorageTime(b.CreatedAt)
-			c = cmpOptional(at.Unix(), aOK, bt.Unix(), bOK, sort.Desc)
-		case ImageSortSize:
-			as, aOK := parseSizeBytes(a.Size)
-			bs, bOK := parseSizeBytes(b.Size)
-			c = cmpOptional(as, aOK, bs, bOK, sort.Desc)
-		}
-		if c != 0 {
-			return c
-		}
-		if c = strings.Compare(strings.ToLower(a.Ref()), strings.ToLower(b.Ref())); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Key(), b.Key())
-	})
-	return out
-}
-
-func sortDockerImages(rows []DockerImageRow, sort TableSort) []DockerImageRow {
-	if sort.Key == "" || len(rows) < 2 {
-		return rows
-	}
-	out := slices.Clone(rows)
-	slices.SortStableFunc(out, func(a, b DockerImageRow) int {
-		var c int
-		switch sort.Key {
-		case ImageSortRepo:
-			c = cmpOptional(strings.ToLower(a.Repository), !isNoneLabel(a.Repository), strings.ToLower(b.Repository), !isNoneLabel(b.Repository), sort.Desc)
-		case ImageSortTag:
-			c = cmpOptional(strings.ToLower(a.Tag), !isNoneLabel(a.Tag), strings.ToLower(b.Tag), !isNoneLabel(b.Tag), sort.Desc)
-		case ImageSortID:
-			c = cmpDirection(strings.Compare(strings.ToLower(a.ShortID), strings.ToLower(b.ShortID)), sort.Desc)
-		case ImageSortCreated:
-			c = cmpOptional(a.Created, a.Created != 0, b.Created, b.Created != 0, sort.Desc)
-		case ImageSortSize:
-			c = cmpDirection(cmp.Compare(a.Size, b.Size), sort.Desc)
-		}
-		if c != 0 {
-			return c
-		}
-		if c = strings.Compare(strings.ToLower(a.Ref()), strings.ToLower(b.Ref())); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Key(), b.Key())
-	})
-	return out
-}
-
 func sortLocalRegistryImages(rows []localreg.ImageEntry, sort TableSort) []localreg.ImageEntry {
 	if sort.Key == "" || len(rows) < 2 {
 		return rows
@@ -546,7 +439,7 @@ func imageSizeCell(sz ggui.Readable[string]) ggui.Widget {
 }
 
 // cachedImagesView is the unified shared-cache image view shown in the default
-// Sandbox Engine mode, combining GVX sandbox actions and Docker/Kubernetes
+// unified list, combining GVX sandbox actions and Docker/Kubernetes
 // actions in one flat sortable table without requiring the Docker API to browse
 // local cache.
 func cachedImagesView(m *Model) ggui.Widget {
@@ -560,7 +453,7 @@ func cachedImagesView(m *Model) ggui.Widget {
 			sbs := m.Rows.Get()
 			var unused []cachedImageRow
 			for _, r := range rows {
-				if len(dockerImageAllUsers(ctrs, sbs, true, r.docker)) == 0 {
+				if len(dockerImageAllUsers(ctrs, sbs, r.docker)) == 0 {
 					unused = append(unused, r)
 				}
 			}
@@ -633,8 +526,8 @@ func cachedImagesView(m *Model) ggui.Widget {
 				row := r.Get()
 				ctrs := m.DockerContainers.Get()
 				set := m.Settings.Get()
-				users := dockerImageAllUsers(ctrs.Items, m.Rows.Get(), true, row.docker)
-				microVM := set.SandboxEngine && set.MicroVMContainers
+				users := dockerImageAllUsers(ctrs.Items, m.Rows.Get(), row.docker)
+				microVM := set.MicroVMContainers
 				return repoCell{
 					repo:      row.docker.Repository,
 					dangling:  isNoneLabel(row.docker.Repository),
@@ -703,7 +596,7 @@ func cachedImagesView(m *Model) ggui.Widget {
 					row:            row,
 					busy:           busy,
 					containersOpen: m.ContainersOpen.Get(),
-					microVM:        set.SandboxEngine && set.MicroVMContainers,
+					microVM:        set.MicroVMContainers,
 					vmExact:        normRef != "" && slices.Contains(set.MicroVMImages, normRef),
 				}
 			}), func(st actState) ggui.Widget {
@@ -835,442 +728,6 @@ func cachedImagesView(m *Model) ggui.Widget {
 					ui.Caption(tr("No images match the current filter.")),
 					ui.Button(tr("Clear filter"), func() {
 						m.ImageQuery.Set("")
-						m.ImageUnusedOnly.Set(false)
-					}).Outline().Size(ui.ButtonExtraSmall),
-				).Gap(10).Align(widget.AlignCenter))
-			}
-			return widget.Column(
-				widget.Box(heads).Pad(0, pageSide),
-				widget.Expanded(widget.Scroll(widget.Box(list).Pad(2, pageSide, 16, pageSide))),
-			).Stretch()
-		})),
-	).Stretch()
-}
-
-func normalizeImageRef(ref string) string {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return ""
-	}
-	if !strings.Contains(ref, "@") {
-		lastSlash := strings.LastIndex(ref, "/")
-		if !strings.Contains(ref[lastSlash+1:], ":") {
-			ref += ":latest"
-		}
-	}
-	ref = strings.TrimPrefix(ref, "docker.io/")
-	ref = strings.TrimPrefix(ref, "index.docker.io/")
-	ref = strings.TrimPrefix(ref, "library/")
-	return ref
-}
-
-func gvxImagesView(m *Model) ggui.Widget {
-	usedIn := func(rows []Row, ref string) []string {
-		norm := normalizeImageRef(ref)
-		var names []string
-		for _, r := range rows {
-			if normalizeImageRef(r.Spec.Image) == norm {
-				names = append(names, r.Spec.Name)
-			}
-		}
-		return names
-	}
-	visible := ggui.Derived(func() []rungv.Image {
-		l := m.Images.Get()
-		q := strings.ToLower(strings.TrimSpace(m.ImageQuery.Get()))
-		unusedOnly := m.ImageUnusedOnly.Get()
-		var rows []Row
-		if unusedOnly {
-			rows = m.Rows.Get()
-		}
-		var out []rungv.Image
-		for _, img := range l.Items {
-			if q != "" && !strings.Contains(strings.ToLower(img.Repository+":"+img.Tag+" "+img.ID), q) {
-				continue
-			}
-			if unusedOnly && len(usedIn(rows, img.Ref())) > 0 {
-				continue
-			}
-			out = append(out, img)
-		}
-		return sortGVXImages(out, m.ImageSort.Get())
-	}).WithEqual(nil)
-
-	checked := newBulkSelection()
-	checkedItems := ggui.Combine(visible, checked, func(rows []rungv.Image, sel map[string]bool) []rungv.Image {
-		return selectedItems(rows, sel, rungv.Image.Key, nil)
-	}).WithEqual(nil)
-	checkedCount := ggui.Map(checkedItems, func(rows []rungv.Image) int { return len(rows) })
-	ticks := selectCheckboxColumn(visible, checked, rungv.Image.Key, rungv.Image.Ref, nil)
-
-	bulkBar := ggui.If(ggui.Map(checkedCount, func(n int) bool { return n > 0 }), func() ggui.Widget {
-		bulkRemove := ui.Button(tr("Remove…"), func() {
-			m.AskRemoveGVXImages(ggui.Peek(checkedItems), func() { clearSelection(checked) })
-		}).Destructive().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Trash, 13)).BindDisabled(ggui.Map(m.BusyOps, func(b map[string]bool) bool {
-			return b["img:bulk"]
-		}))
-		return widget.Box(bulkActionStrip(checkedCount, func() { clearSelection(checked) }, bulkRemove)).Pad(8, pageSide, 0, pageSide)
-	})
-
-	heads := imageHeads(m, ticks.Header)
-
-	list := widget.EachKeyed(visible, rungv.Image.Key, func(it widget.EachItem[rungv.Image]) ggui.Widget {
-		r := it.Value
-		init := it.Initial()
-		key := init.Key()
-
-		repoWidget := ggui.View(ggui.Derived(func() [2]string {
-			img := r.Get()
-			return [2]string{img.Repository, strings.Join(usedIn(m.Rows.Get(), img.Ref()), ", ")}
-		}), func(info [2]string) ggui.Widget {
-			dangling := isNoneLabel(info[0])
-			ic := colorGray
-			lbl := widget.Text(info[0]).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
-			if dangling {
-				ic = colorDim
-				lbl = widget.Text(info[0]).Size(13).Color(colorDim).NoWrap().Ellipsis()
-			}
-			parts := []ggui.Widget{
-				glyph(lucide.Layers, 15).Color(ic),
-				widget.Flexible(tip(lbl, info[0])),
-			}
-			if info[1] != "" {
-				parts = append(parts, tip(ui.Badge(tr("In use")).Outline(), tr("Used by %s", info[1])))
-			}
-			return widget.Row(parts...).Gap(8).Align(widget.AlignCenter)
-		})
-
-		actionsWidget := func() ggui.Widget {
-			type actState struct {
-				img  rungv.Image
-				busy bool
-			}
-			return ggui.View(ggui.Combine(r, m.BusyOps, func(img rungv.Image, b map[string]bool) actState {
-				return actState{img: img, busy: b["img:"+img.Key()]}
-			}), func(st actState) ggui.Widget {
-				img := st.img
-				ref := img.Ref()
-				return widget.Row(
-					tip(iconButton(lucide.FolderSearch, tr("Browse files of %s", ref), func() { m.ExploreGVXImage(img, ExploreFiles) }), tr("Browse files")),
-					tip(iconButton(lucide.Play, tr("Run %s", ref), func() { m.NewSandbox(ref) }), tr("Run in a new sandbox")),
-					moreMenu(tr("More actions for %s", ref),
-						ui.MenuItem(tr("Browse files"), func() { m.ExploreGVXImage(img, ExploreFiles) }),
-						ui.MenuItem(tr("Run…"), func() { m.NewSandbox(ref) }),
-						ui.MenuItem(tr("Inspect"), func() { m.ExploreGVXImage(img, ExploreInspect) }),
-						ui.MenuItem(tr("Pull again"), func() { m.OpenPull(ref); m.Pull() }),
-						ui.MenuItem(tr("Copy reference"), func() { m.Copy(ref, ref) }),
-						ui.MenuSeparator(),
-						ui.MenuItem(tr("Remove…"), func() {
-							m.AskRemoveImageWithUsers(img, usedIn(ggui.Peek(m.Rows), ref))
-						}).Destructive().Disabled(st.busy),
-					),
-				).Gap(2)
-			})
-		}()
-
-		cells := listCells(imageCols,
-			repoWidget,
-			imageTagCell(ggui.Map(r, func(i rungv.Image) string { return i.Tag })),
-			imageIDCell(ggui.Map(r, func(i rungv.Image) string { return i.ID })),
-			quietText(ggui.Combine(r, m.Now, imageAge)),
-			imageSizeCell(ggui.Map(r, func(i rungv.Image) string { return formatSize(i.Size) })),
-		)
-		return listRow(init.Ref(), cells, func() {
-			img := ggui.Peek(r)
-			m.SelectedImage.Set(img.Key())
-			m.ExploreGVXImage(img, ExploreFiles)
-		}).
-			Named(ggui.Map(r, rungv.Image.Ref)).
-			Selected(ggui.Map(m.SelectedImage, func(sel string) bool { return sel == key })).
-			Lead(ticks.Cell(r)).
-			Actions(actionsWidget)
-	}).Stretch()
-
-	type imgViewState struct {
-		state int // 0: list, 1: empty, 2: error, 3: loading, 4: filtered
-		err   string
-	}
-	return widget.Column(
-		bulkBar,
-		widget.Expanded(ggui.View(ggui.Derived(func() imgViewState {
-			l := m.Images.Get()
-			switch {
-			case l.Err != "":
-				return imgViewState{state: 2, err: l.Err}
-			case l.Loaded && len(l.Items) == 0:
-				return imgViewState{state: 1}
-			case !l.Loaded:
-				return imgViewState{state: 3}
-			case len(visible.Get()) == 0:
-				return imgViewState{state: 4}
-			}
-			return imgViewState{}
-		}), func(st imgViewState) ggui.Widget {
-			switch st.state {
-			case 1:
-				return widget.Center(ui.EmptyState(tr("No images cached"), tr("Pull an image, or start a sandbox: a missing image is pulled on first run.")).
-					Media(glyph(lucide.Layers, 32).Color(colorGray)).
-					Action(ui.Button(tr("Pull an image"), func() { m.OpenPull("") }).Icon(glyph(lucide.Download, 16))))
-			case 2:
-				return widget.Box(ui.Alert(tr("Could not list images"), st.err).Destructive().Icon(icons.Alert)).Pad(16, pageSide)
-			case 3:
-				return widget.Center(widget.Row(ui.Spinner(), ui.Caption(tr("Reading the image cache…"))).Gap(8))
-			case 4:
-				return widget.Center(widget.Column(
-					ui.Caption(tr("No images match the current filter.")),
-					ui.Button(tr("Clear filter"), func() {
-						m.ImageQuery.Set("")
-						m.ImageUnusedOnly.Set(false)
-					}).Outline().Size(ui.ButtonExtraSmall),
-				).Gap(10).Align(widget.AlignCenter))
-			}
-			return widget.Column(
-				widget.Box(heads).Pad(0, pageSide),
-				widget.Expanded(widget.Scroll(widget.Box(list).Pad(2, pageSide, 16, pageSide))),
-			).Stretch()
-		})),
-	).Stretch()
-}
-
-// dockerImagesGate words the Docker Engine tab of Images while the engine does
-// not run.
-func dockerImagesGate() gateWords {
-	return gateWords{
-		recipe: recipes.Docker, page: PageDocker, icon: lucide.Layers,
-		openPage: tr("Open Docker page"),
-		notSetUp: [2]string{tr("The Docker Engine is not set up"),
-			tr("Set it up to build and pull images with the docker CLI. They show here while it runs.")},
-		starting: [2]string{tr("The Docker Engine is starting"), tr("Its images show here once dockerd is ready.")},
-		stopped:  [2]string{tr("The Docker Engine is not running"), tr("Start it to see and manage its images here.")},
-		paused:   [2]string{tr("The Docker Engine is paused"), tr("Resume it to see and manage its images here.")},
-		start:    tr("Start Docker Engine"),
-		resume:   tr("Resume Docker Engine"),
-	}
-}
-
-func dockerImagesView(m *Model) ggui.Widget {
-	listing := m.DockerImages
-	all := ggui.Map(listing, func(l Listing[dockerapi.Image]) []DockerImageRow {
-		return dockerImageRows(l.Items)
-	}).WithEqual(nil)
-	visible := ggui.Derived(func() []DockerImageRow {
-		rows := filterDockerImages(all.Get(), m.DockerImageQuery.Get())
-		if m.ImageUnusedOnly.Get() {
-			ctrs := m.DockerContainers.Get().Items
-			sbs := m.Rows.Get()
-			se := m.Settings.Get().SandboxEngine
-			var unused []DockerImageRow
-			for _, img := range rows {
-				if len(dockerImageAllUsers(ctrs, sbs, se, img)) == 0 {
-					unused = append(unused, img)
-				}
-			}
-			rows = unused
-		}
-		return sortDockerImages(rows, m.ImageSort.Get())
-	}).WithEqual(nil)
-
-	checked := newBulkSelection()
-	checkedItems := ggui.Combine(visible, checked, func(rows []DockerImageRow, sel map[string]bool) []DockerImageRow {
-		return selectedItems(rows, sel, DockerImageRow.Key, nil)
-	}).WithEqual(nil)
-	checkedCount := ggui.Map(checkedItems, func(rows []DockerImageRow) int { return len(rows) })
-	ticks := selectCheckboxColumn(visible, checked, DockerImageRow.Key, DockerImageRow.Ref, nil)
-
-	bulkBar := ggui.If(ggui.Map(checkedCount, func(n int) bool { return n > 0 }), func() ggui.Widget {
-		bulkRemove := ui.Button(tr("Remove…"), func() {
-			m.AskRemoveDockerImages(ggui.Peek(checkedItems), func() { clearSelection(checked) })
-		}).Destructive().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Trash, 13)).BindDisabled(ggui.Map(m.BusyOps, func(b map[string]bool) bool {
-			return b["dimg:bulk"]
-		}))
-		return widget.Box(bulkActionStrip(checkedCount, func() { clearSelection(checked) }, bulkRemove)).Pad(8, pageSide, 0, pageSide)
-	})
-
-	heads := imageHeads(m, ticks.Header)
-
-	list := widget.EachKeyed(visible, DockerImageRow.Key, func(it widget.EachItem[DockerImageRow]) ggui.Widget {
-		r := it.Value
-		init := it.Initial()
-		key := init.Key()
-
-		repoWidget := func() ggui.Widget {
-			type repoCell struct {
-				repo      string
-				dangling  bool
-				users     string
-				arch      string
-				foreign   bool
-				microVM   bool
-				vmMatched bool
-			}
-			return ggui.View(ggui.Derived(func() repoCell {
-				img := r.Get()
-				ctrs := m.DockerContainers.Get()
-				set := m.Settings.Get()
-				users := dockerImageAllUsers(ctrs.Items, m.Rows.Get(), set.SandboxEngine, img)
-				microVM := set.SandboxEngine && set.MicroVMContainers
-				return repoCell{
-					repo:      img.Repository,
-					dangling:  isNoneLabel(img.Repository),
-					users:     strings.Join(users, ", "),
-					arch:      img.Arch,
-					foreign:   img.ForeignArch(),
-					microVM:   microVM,
-					vmMatched: microVM && !img.ForeignArch() && img.Pullable() && engine.MatchMicroVMImage(set.MicroVMImages, img.Ref()),
-				}
-			}), func(info repoCell) ggui.Widget {
-				ic := colorGray
-				lbl := widget.Text(info.repo).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
-				if info.dangling {
-					ic = colorDim
-					lbl = widget.Text(info.repo).Size(13).Color(colorDim).NoWrap().Ellipsis()
-				}
-				parts := []ggui.Widget{
-					glyph(lucide.Layers, 15).Color(ic),
-					widget.Flexible(tip(lbl, info.repo)),
-				}
-				if info.foreign {
-					badgeTip := tr("Built for linux/%s; cannot be run in a sandbox yet.", info.arch)
-					if info.microVM && info.arch == "amd64" {
-						badgeTip = tr("Built for linux/amd64; runs in a Rosetta micro-VM.")
-					}
-					parts = append(parts, tip(ui.Badge(info.arch).Outline(), badgeTip))
-				}
-				if info.vmMatched {
-					parts = append(parts, tip(ui.Badge("micro-VM").Outline(), tr("Runs in a Linux micro-VM automatically.")))
-				}
-				if info.users != "" {
-					parts = append(parts, tip(ui.Badge(tr("In use")).Outline(), tr("Used by %s", info.users)))
-				}
-				return widget.Row(parts...).Gap(8).Align(widget.AlignCenter)
-			})
-		}()
-
-		actionsWidget := func() ggui.Widget {
-			type dimgActState struct {
-				img     DockerImageRow
-				busy    bool
-				microVM bool
-				vmExact bool
-			}
-			return ggui.View(ggui.Derived(func() dimgActState {
-				img := r.Get()
-				b := m.BusyOps.Get()
-				set := m.Settings.Get()
-				normRef := engine.NormalizeMicroVMImagePattern(img.Ref())
-				return dimgActState{
-					img:     img,
-					busy:    b["dimg:"+img.Key()],
-					microVM: set.SandboxEngine && set.MicroVMContainers,
-					vmExact: normRef != "" && slices.Contains(set.MicroVMImages, normRef),
-				}
-			}), func(st dimgActState) ggui.Widget {
-				img := st.img
-				ref := img.Ref()
-				entries := []ggui.Widget{
-					ui.MenuItem(tr("Browse files"), func() { m.ExploreDockerImage(img, ExploreFiles) }),
-					ui.MenuItem(tr("Inspect"), func() { m.ExploreDockerImage(img, ExploreInspect) }),
-					ui.MenuItem(tr("Pull again"), func() { m.OpenDockerPull(ref); m.Pull() }).Disabled(!img.Pullable()),
-					ui.MenuItem(tr("Load into cluster"), func() { m.LoadIntoCluster(img) }).Disabled(!img.Pullable() || img.ForeignArch()),
-					ui.MenuItem(tr("Push to local registry"), func() { m.PushToRegistry(img) }).Disabled(!img.Pullable()),
-					ui.MenuItem(tr("Copy reference"), func() { m.Copy(ref, ref) }),
-					ui.MenuItem(tr("Copy ID"), func() { m.Copy(img.ID, img.ShortID) }),
-				}
-				if !img.ForeignArch() {
-					entries = append(entries, ui.MenuItem(tr("Copy docker run command"), func() { m.Copy("docker run --rm -it "+ref, "docker run") }))
-					if st.microVM && img.EffectiveArch() == "arm64" {
-						entries = append(entries, ui.MenuItem(tr("Copy docker run (--runtime=microvm)"), func() { m.Copy("docker run --rm -it --runtime=microvm "+ref, "docker run") }))
-						if img.Pullable() {
-							if st.vmExact {
-								entries = append(entries, ui.MenuItem(tr("Stop running in micro-VM"), func() { m.RemoveMicroVMImage(ref) }))
-							} else {
-								entries = append(entries, ui.MenuItem(tr("Always run in micro-VM"), func() { m.AddMicroVMImage(ref) }))
-							}
-						}
-					}
-				} else if st.microVM && img.Arch == "amd64" {
-					entries = append(entries, ui.MenuItem(tr("Copy docker run command"), func() { m.Copy("docker run --rm -it --platform linux/amd64 "+ref, "docker run") }))
-				}
-				entries = append(entries,
-					ui.MenuSeparator(),
-					ui.MenuItem(tr("Remove…"), func() { m.AskRemoveDockerImage(img) }).Destructive().Disabled(st.busy),
-				)
-				return widget.Row(
-					tip(iconButton(lucide.FolderSearch, tr("Browse files of %s", ref), func() { m.ExploreDockerImage(img, ExploreFiles) }), tr("Browse files")),
-					tip(iconButton(lucide.Trash, tr("Remove %s", ref), func() { m.AskRemoveDockerImage(img) }).Disabled(st.busy), tr("Remove")),
-					moreMenu(tr("More actions for %s", ref), entries...),
-				).Gap(2)
-			})
-		}()
-
-		cells := listCells(imageCols,
-			repoWidget,
-			imageTagCell(ggui.Map(r, func(i DockerImageRow) string { return i.Tag })),
-			imageIDCell(ggui.Map(r, func(i DockerImageRow) string { return i.ShortID })),
-			quietText(ggui.Combine(r, m.Now, func(i DockerImageRow, now time.Time) string {
-				if i.Created == 0 {
-					return "—"
-				}
-				return since(time.Unix(i.Created, 0), now)
-			})),
-			imageSizeCell(ggui.Map(r, func(i DockerImageRow) string { return formatBytes(i.Size) })),
-		)
-		return listRow(init.Ref(), cells, func() {
-			img := ggui.Peek(r)
-			m.SelectedDockerImage.Set(img.Key())
-			m.ExploreDockerImage(img, ExploreFiles)
-		}).
-			Named(ggui.Map(r, DockerImageRow.Ref)).
-			Selected(ggui.Map(m.SelectedDockerImage, func(sel string) bool { return sel == key })).
-			Lead(ticks.Cell(r)).
-			Actions(actionsWidget)
-	}).Stretch()
-
-	type dimgViewState struct {
-		state int // 0: gate, 1: empty, 2: error, 3: loading, 4: list, 5: filtered
-		err   string
-		se    bool
-	}
-	state := ggui.Derived(func() dimgViewState {
-		a, l, se := m.ContainersAccess.Get(), listing.Get(), m.Settings.Get().SandboxEngine
-		switch {
-		case a != ContainersOpen:
-			return dimgViewState{state: 0, se: se}
-		case l.Err != "":
-			return dimgViewState{state: 2, err: l.Err, se: se}
-		case !l.Loaded:
-			return dimgViewState{state: 3, se: se}
-		case len(l.Items) == 0:
-			return dimgViewState{state: 1, se: se}
-		case len(visible.Get()) == 0:
-			return dimgViewState{state: 5, se: se}
-		}
-		return dimgViewState{state: 4, se: se}
-	})
-	return widget.Column(
-		bulkBar,
-		widget.Expanded(ggui.View(state, func(s dimgViewState) ggui.Widget {
-			switch s.state {
-			case 0:
-				stage := ggui.Map(m.ContainersAccess, func(a ContainersAccess) int { return int(a) })
-				return widget.Center(ggui.View(gateOf(m, recipes.Docker, stage), func(g engineGate) ggui.Widget { return engineNotRunning(m, g, dockerImagesGate()) }))
-			case 1:
-				return widget.Center(ui.EmptyState(tr("No Docker images"), tr("Pull an image here, or build one with the docker CLI: docker build -t myapp .")).
-					Media(glyph(lucide.Layers, 32).Color(colorGray)).
-					Action(ui.Button(tr("Pull an image"), func() { m.OpenDockerPull("") }).Icon(glyph(lucide.Download, 16))))
-			case 2:
-				return widget.Box(ui.Alert(tr("Could not list Docker images"), s.err).Destructive().Icon(icons.Alert)).Pad(16, pageSide)
-			case 3:
-				msg := tr("Asking dockerd…")
-				if s.se {
-					msg = tr("Loading images…")
-				}
-				return widget.Center(widget.Row(ui.Spinner(), ui.Caption(msg)).Gap(8))
-			case 5:
-				return widget.Center(widget.Column(
-					ui.Caption(tr("No images match the current filter.")),
-					ui.Button(tr("Clear filter"), func() {
-						m.DockerImageQuery.Set("")
 						m.ImageUnusedOnly.Set(false)
 					}).Outline().Size(ui.ButtonExtraSmall),
 				).Gap(10).Align(widget.AlignCenter))

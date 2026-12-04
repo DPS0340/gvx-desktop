@@ -424,7 +424,6 @@ func TestBuildxSyncAmd64NodeFastToggleOnOff(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	set.Amd64Builds = true
 	// Point DockerPath at an existing executable so findCLI succeeds in tests.
 	exe, err := os.Executable()

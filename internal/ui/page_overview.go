@@ -629,9 +629,7 @@ func usageTile(m *Model) tileBody {
 		add(m.SandboxUsage.Get())
 		// The Docker Engine's sandbox counts its containers already; those
 		// that are sandboxes themselves are counted here.
-		if m.Settings.Get().SandboxEngine {
-			add(m.ContainerUsage.Get())
-		}
+		add(m.ContainerUsage.Get())
 		return usageOf(sum, ok)
 	})
 	rows := ggui.View(uses, func(uses []sourceUse) ggui.Widget {

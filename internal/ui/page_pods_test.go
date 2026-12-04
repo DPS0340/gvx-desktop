@@ -19,7 +19,7 @@ import (
 
 func TestPodsAccess(t *testing.T) {
 	k3s := recipes.KubernetesNode()
-	docker := recipes.DockerEngine()
+	docker := dindSandbox()
 	for _, tc := range []struct {
 		name string
 		rows []Row

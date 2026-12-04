@@ -761,12 +761,7 @@ func dockerSettings(m *Model) ggui.Widget {
 		widget.Row(
 			widget.Expanded(widget.Column(
 				widget.Text(tr("Engine API")).Size(14).Weight(ggui.WeightMedium),
-				ui.CaptionOf(ggui.Map(m.Settings, func(s storeSettings) string {
-					if s.SandboxEngine {
-						return tr("How docker reaches GVX Desktop's sandbox engine. Changes take effect immediately.")
-					}
-					return tr("How the Docker Engine is reached. Changes take effect immediately.")
-				})),
+				ui.Caption(tr("How docker reaches GVX Desktop's sandbox engine. Changes take effect immediately.")),
 			).Gap(2)),
 			widget.Row(
 				ggui.If(overTCP, func() ggui.Widget {
@@ -781,7 +776,7 @@ func dockerSettings(m *Model) ggui.Widget {
 	}
 	apiRows = append(apiRows, host, proxyErr)
 
-	modeRow := dockerModeSettings(m)
+	builderRow := dockerBuilderSettings(m)
 	cliRow := widget.Column(
 		settingField(tr("docker path"), tr("The docker command the app sets a context up with. Leave empty to look where a terminal would."), widget.Row(
 			widget.Expanded(ui.TextField(path).Placeholder(tr("Find automatically (PATH, Homebrew, Docker Desktop, bundled)")).Name(tr("docker path")).OnCommit(setPath)),
@@ -791,7 +786,6 @@ func dockerSettings(m *Model) ggui.Widget {
 	).Gap(4).Stretch()
 	bundledRow := bundledDockerSettings(m)
 	apiCol := widget.Column(apiRows...).Gap(6).Stretch()
-	sharedRow := sharedFoldersField(m)
 	lanRow := settingRow(
 		tr("Publish container ports on local network (0.0.0.0)"),
 		tr("Published container ports default to 127.0.0.1 only. Turning this on binds ports on 0.0.0.0, exposing them to other devices on your local network (requires rungvx v0.21+ for Docker Engine)."),
@@ -804,18 +798,17 @@ func dockerSettings(m *Model) ggui.Widget {
 	)
 	symlinkRow := settingRow(
 		tr("Create host symbolic links in bind mounts"),
-		tr("Materializes safe relative symbolic links inside container bind mounts on macOS and Linux (symlinks=contained) so host tools and IDEs see them. Requires rungvx v0.26+ in Sandbox Engine mode."),
+		tr("Materializes safe relative symbolic links inside container bind mounts on macOS and Linux (symlinks=contained) so host tools and IDEs see them. Requires rungvx v0.26+."),
 		ui.Switch(bindSymlinks, "").Name(tr("Create host symbolic links in bind mounts")),
 	)
-	cfgRow := dockerConfigField(m)
 
 	hasBundled := ggui.Map(m.BundledDocker, func(s BundledDockerState) bool { return s.Available })
 	return ggui.View(hasBundled, func(avail bool) ggui.Widget {
-		rows := []ggui.Widget{modeRow, cliRow}
+		rows := []ggui.Widget{builderRow, cliRow}
 		if avail {
 			rows = append(rows, bundledRow)
 		}
-		rows = append(rows, apiCol, sharedRow, lanRow, sshRow, symlinkRow, cfgRow)
+		rows = append(rows, apiCol, lanRow, sshRow, symlinkRow)
 		return settingsGroup(dockerIcon, "Docker", rows...)
 	})
 }
@@ -844,107 +837,16 @@ func bundledDockerSettings(m *Model) ggui.Widget {
 	})
 }
 
-// dockerConfigField leads to the editor of the Docker Engine's daemon.json.
-// In sandbox-engine mode it shows a dimmed note instead: no dockerd runs.
-func dockerConfigField(m *Model) ggui.Widget {
-	return ggui.View(ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine }), func(se bool) ggui.Widget {
-		title := widget.Text(tr("Engine configuration")).Size(14).Weight(ggui.WeightMedium)
-		if se {
-			return widget.Column(
-				title.Color(colorGray),
-				ui.Caption(tr("Applies only to the Docker Engine sandbox. The sandbox engine has no dockerd to configure.")),
-			).Gap(4).Stretch()
-		}
-		return widget.Row(
-			widget.Expanded(widget.Column(
-				title,
-				ui.Caption(tr("dockerd's daemon.json, kept at %s: registry mirrors, insecure registries, log levels and the like. A running engine applies what dockerd can without a restart.", tildePath(recipes.DockerConfigFile()))),
-			).Gap(2)),
-			ui.Button(tr("Edit daemon.json…"), m.OpenDockerConfig).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.FileBraces, 14)),
-		).Gap(16).Align(widget.AlignCenter)
-	})
-}
-
-// dockerConfigDialog edits the Docker Engine's daemon.json.
-func dockerConfigDialog(m *Model) ggui.Widget {
-	errText := ggui.If(ggui.Map(m.DockerConfigErr, func(s string) bool { return s != "" }), func() ggui.Widget {
-		return widget.Row(glyph(lucide.TriangleExclamationPoint, 14).Color(colorRed),
-			widget.Expanded(ui.CaptionOf(m.DockerConfigErr).Color(colorRed))).Gap(8).Align(widget.AlignStart)
-	})
-	field := ui.TextField(m.DockerConfigText).NoWrap().Lines(16).Name(tr("daemon.json")).
-		OnChange(func(string) { m.DockerConfigErr.Set("") })
-	return ui.Dialog(m.DockerConfigOpen, widget.Column(
-		ui.Caption(tr("Saved to %s. %s stays among the insecure registries, so the engine can push to the built-in local registry.", tildePath(recipes.DockerConfigFile()), recipes.RegistryHost())),
-		field,
-		errText,
-		ui.Caption(tr("dockerd applies debug, labels, registry-mirrors, insecure-registries, max-concurrent-downloads and a few more on the fly; any other change takes a restart of the engine.")),
-	).Gap(10).Stretch()).Title(tr("Docker Engine configuration")).Width(620).Footer(
-		ui.Button(tr("Cancel"), func() { m.DockerConfigOpen.Set(false) }).Outline(),
-		ui.Button(tr("Save"), m.SaveDockerConfig),
-	)
-}
-
-// dockerModeToggle returns a compact mode selector switching between the
-// default native sandbox engine and docker:dind compatibility mode.
-func dockerModeToggle(m *Model, size *ui.ButtonSizeVariant) ggui.Widget {
-	mode := ggui.Bind(func() string {
-		if m.Settings.Get().SandboxEngine {
-			return "sandbox"
-		}
-		return "compat"
-	}, func(v string) {
-		m.SwitchSandboxEngine(v == "sandbox")
-	})
-	return ui.ToggleGroup(mode).Options([]string{"sandbox", "compat"}).Format(func(v string) string {
-		if v == "compat" {
-			return tr("Compatibility (docker:dind)")
-		}
-		return tr("Sandbox engine")
-	}).Outline().Size(size).Spacing(0).Name(tr("Docker engine mode"))
-}
-
-// dockerModeSettings chooses between the default native sandbox engine and
-// compatibility mode (docker:dind), with BuildKit builder status when active.
-func dockerModeSettings(m *Model) ggui.Widget {
-	dockerRunning := ggui.Combine(m.Settings, m.Rows, func(s storeSettings, rows []Row) bool {
-		if !s.SandboxEngine {
-			return false
-		}
-		r, ok := m.RecipeSandbox(rows, recipes.Docker)
-		return ok && r.State.Status.Active()
-	})
-	runningNote := ggui.If(dockerRunning, func() ggui.Widget {
-		return widget.Row(
-			glyph(lucide.Info, 14).Color(colorAmber),
-			widget.Expanded(ui.Caption(tr("Your Docker Engine sandbox is still running, but docker no longer reaches it while this mode is on. Stop it manually if you do not need it."))),
-		).Gap(8).Align(widget.AlignStart)
-	})
-	builderStatus := ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine }), func() ggui.Widget {
-		return widget.Column(
-			sandboxBuilderStatus(m),
-			widget.Row(
-				widget.Padding(glyph(lucide.Info, 13).Color(colorBlue), 2, 0, 0, 0),
-				widget.Expanded(ui.Caption(tr("Turning this on routes docker build through buildx (docker buildx install) and selects the gvx-desktop builder for the gvx context and engine endpoint; turning it off puts both back.")).Size(12)),
-			).Gap(8).Align(widget.AlignStart),
-		).Gap(6).Stretch()
-	})
-	desc := ui.CaptionOf(ggui.Map(m.Settings, func(s storeSettings) string {
-		if s.SandboxEngine {
-			return tr("Default: GVX Desktop serves the Docker API directly and runs each container as its own gvx sandbox. Switching to compatibility mode stops running sandbox-engine containers.")
-		}
-		return tr("Compatibility mode: runs an unmodified dockerd inside a gvx sandbox (docker:dind). Use this for workloads that need dockerd internals or daemon.json.")
-	}))
+// dockerBuilderSettings says what builds images: the state of the gvx-desktop
+// buildx builder, and what the app changed of docker's own settings for it.
+func dockerBuilderSettings(m *Model) ggui.Widget {
 	return widget.Column(
+		sandboxBuilderStatus(m),
 		widget.Row(
-			widget.Expanded(widget.Column(
-				widget.Text(tr("Engine mode")).Size(14).Weight(ggui.WeightMedium),
-				desc,
-			).Gap(2)),
-			dockerModeToggle(m, ui.ButtonSmall),
-		).Gap(24).Align(widget.AlignCenter),
-		builderStatus,
-		runningNote,
-	).Gap(8).Stretch()
+			widget.Padding(glyph(lucide.Info, 13).Color(colorBlue), 2, 0, 0, 0),
+			widget.Expanded(ui.Caption(tr("docker build goes through buildx (docker buildx install), with the gvx-desktop builder selected for the gvx context and the engine's endpoint.")).Size(12)),
+		).Gap(8).Align(widget.AlignStart),
+	).Gap(6).Stretch()
 }
 
 // amd64BuilderSettings is the shared Apple silicon requirements header plus the
@@ -952,23 +854,16 @@ func dockerModeSettings(m *Model) ggui.Widget {
 func amd64BuilderSettings(m *Model) ggui.Widget {
 	enabled := ggui.Bind(func() bool { return m.Settings.Get().Amd64Builds }, m.SetAmd64Builds)
 	disabled := ggui.Combine(m.Settings, m.Amd64Check, func(s storeSettings, c Amd64CheckState) bool {
-		if !s.SandboxEngine {
-			return true
-		}
 		if s.Amd64Builds {
 			return false
 		}
 		return !c.OK() || c.Checking || c.Installing
 	})
-	needsEngine := ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return !s.SandboxEngine }), func() ggui.Widget {
-		return ui.Caption(tr("Requires the default sandbox engine. Switch off compatibility mode in Settings → Docker."))
-	})
-	statusBox := ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine && s.Amd64Builds }), func() ggui.Widget {
+	statusBox := ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.Amd64Builds }), func() ggui.Widget {
 		return amd64BuilderStatus(m)
 	})
 	return widget.Column(
 		amd64Requirements(m),
-		needsEngine,
 		settingRow(tr("amd64 builds with Rosetta"),
 			tr("Builds for --platform linux/amd64 run in a small Linux VM with Rosetta for Linux. The VM starts on the first amd64 build and stops when idle."),
 			ui.Switch(enabled, "").Name(tr("amd64 builds with Rosetta")).BindDisabled(disabled)),
@@ -981,9 +876,6 @@ func amd64BuilderSettings(m *Model) ggui.Widget {
 func microVMSettings(m *Model) ggui.Widget {
 	enabled := ggui.Bind(func() bool { return m.Settings.Get().MicroVMContainers }, m.SetMicroVMContainers)
 	disabled := ggui.Combine(m.Settings, m.Amd64Check, func(s storeSettings, c Amd64CheckState) bool {
-		if !s.SandboxEngine {
-			return true
-		}
 		if s.MicroVMContainers {
 			return false
 		}
@@ -1018,19 +910,18 @@ func microVMSettings(m *Model) ggui.Widget {
 		memField.Set(strconv.Itoa(after.MicroVMMemoryMiBOrDefault()))
 	}
 
-	resourcesDisabled := ggui.Map(m.Settings, func(s storeSettings) bool { return !s.SandboxEngine })
 	resourcesRow := settingRow(
 		tr("Default resources per VM"),
 		tr("Per-container defaults when docker run does not pass --cpus or -m. Defaults match apple/container (%d CPUs, %d MiB).", store.DefaultMicroVMCPUs, store.DefaultMicroVMMemoryMiB),
 		widget.Row(
 			ui.Caption(tr("CPUs")).Size(12),
-			widget.Box(ui.TextField(cpusField).Filter(digits).Name(tr("Default micro-VM CPUs")).OnCommit(commitResources).BindDisabled(resourcesDisabled)).Width(64),
+			widget.Box(ui.TextField(cpusField).Filter(digits).Name(tr("Default micro-VM CPUs")).OnCommit(commitResources)).Width(64),
 			ui.Caption(tr("Memory (MiB)")).Size(12),
-			widget.Box(ui.TextField(memField).Filter(digits).Name(tr("Default micro-VM memory (MiB)")).OnCommit(commitResources).BindDisabled(resourcesDisabled)).Width(84),
+			widget.Box(ui.TextField(memField).Filter(digits).Name(tr("Default micro-VM memory (MiB)")).OnCommit(commitResources)).Width(84),
 		).Gap(8).Align(widget.AlignCenter),
 	)
 
-	statusBox := ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine && s.MicroVMContainers }), func() ggui.Widget {
+	statusBox := ggui.If(ggui.Map(m.Settings, func(s storeSettings) bool { return s.MicroVMContainers }), func() ggui.Widget {
 		return microVMStatus(m)
 	})
 
@@ -1039,12 +930,12 @@ func microVMSettings(m *Model) ggui.Widget {
 			tr("Run linux/amd64 containers automatically with Rosetta, or run linux/arm64 containers on a real Linux kernel with --runtime=microvm. Each container gets an isolated VM and returns all memory when stopped."),
 			ui.Switch(enabled, "").Name(tr("Micro-VM container runtime")).BindDisabled(disabled)),
 		resourcesRow,
-		microVMImagesSection(m, resourcesDisabled),
+		microVMImagesSection(m),
 		statusBox,
 	).Gap(10).Stretch()
 }
 
-func microVMImagesSection(m *Model, disabled ggui.Readable[bool]) ggui.Widget {
+func microVMImagesSection(m *Model) ggui.Widget {
 	draft := ggui.State("")
 	submit := func() {
 		raw := strings.TrimSpace(ggui.Peek(draft))
@@ -1058,9 +949,8 @@ func microVMImagesSection(m *Model, disabled ggui.Readable[bool]) ggui.Widget {
 		widget.Expanded(ui.TextField(draft).
 			Placeholder("postgres:16, ghcr.io/org/*").
 			Name(tr("Image or pattern")).
-			OnSubmit(func(string) { submit() }).
-			BindDisabled(disabled)),
-		ui.Button(tr("Add"), submit).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)).BindDisabled(disabled),
+			OnSubmit(func(string) { submit() })),
+		ui.Button(tr("Add"), submit).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)),
 	).Gap(8).Align(widget.AlignCenter)
 
 	images := ggui.Map(m.Settings, func(s storeSettings) []string { return s.MicroVMImages }).WithEqual(slices.Equal[[]string])
@@ -1448,61 +1338,6 @@ func sandboxBuilderStatus(m *Model) ggui.Widget {
 		}
 
 		return widget.Box(widget.Column(rows...).Gap(6).Stretch()).Pad(10).Radius(8).Border(1, colorBorder)
-	})
-}
-
-// sharedFoldersField lists the folders the Docker Engine shares at their
-// own paths, with a button that removes each and one that adds another.
-// In sandbox-engine mode it shows a dimmed note instead because rungv mounts
-// host bind paths directly.
-func sharedFoldersField(m *Model) ggui.Widget {
-	return ggui.View(ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine }), func(se bool) ggui.Widget {
-		if se {
-			return widget.Column(
-				widget.Text(tr("Shared folders")).Size(14).Weight(ggui.WeightMedium).Color(colorGray),
-				ui.Caption(tr("Applies only to the Docker Engine sandbox. In sandbox-engine mode, bind mounts access host paths directly.")),
-			).Gap(4).Stretch()
-		}
-		folders := ggui.Combine(m.Rows, m.Settings, m.sharedFoldersOf).WithEqual(slices.Equal[[]string])
-		pick := ggui.State("")
-		list := ggui.View(folders, func(list []string) ggui.Widget {
-			add := ui.Button(tr("Add folder…"), func() { browseFolder(m, pick, m.ShareFolder) }).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.FolderPlus, 14))
-			if len(list) == 0 {
-				home := rungv.ExpandHome("~")
-				return widget.Column(
-					widget.Row(glyph(lucide.TriangleExclamationPoint, 14).Color(colorAmber),
-						widget.Expanded(ui.Caption(tr("No folder is shared: bind mounts of folders on this computer are rejected."))),
-					).Gap(8).Align(widget.AlignStart),
-					widget.Row(ui.Button(tr("Share your home folder"), func() { m.ShareFolder(home) }).Size(ui.ButtonSmall), add).Gap(8),
-				).Gap(8).Stretch()
-			}
-			rows := make([]ggui.Widget, 0, len(list)+1)
-			for _, f := range list {
-				rows = append(rows, widget.Row(
-					glyph(lucide.Folder, 14).Color(colorGray),
-					widget.Expanded(ui.Mono(tildePath(f)).Size(12).NoWrap().Ellipsis()),
-					tip(iconButton(lucide.X, tr("Stop sharing %s", f), func() { m.UnshareFolder(f) }), tr("Stop sharing")),
-				).Gap(8).Align(widget.AlignCenter))
-			}
-			rows = append(rows, widget.Row(add))
-			return widget.Column(rows...).Gap(6).Stretch()
-		})
-		caption := ui.CaptionOf(ggui.Map(m.RungvFeatures, func(f rungv.Features) string {
-			if f.BindAttach || f.KeepBlobs {
-				return tr("The Docker Engine sees these folders at the same paths, so docker run -v and the bind mounts of a compose file work with what is in them. rungvx keeps the owners of files in a .gvx_meta file at the top of each. Changes apply live to a running engine without restarting.")
-			}
-			return tr("The Docker Engine sees these folders at the same paths, so docker run -v and the bind mounts of a compose file work with what is in them. rungvx keeps the owners of files in a .gvx_meta file at the top of each. The engine sees a change when it is restarted.")
-		}))
-		help := []ggui.Widget{list, caption}
-		if runtime.GOOS == "windows" {
-			help = append(help, widget.Row(glyph(lucide.Info, 14).Color(colorBlue),
-				widget.Expanded(ui.Caption(tr("A folder such as C:\\Users\\me is at /c/Users/me in the engine. Paths written the Windows way in docker run -v and in compose files are converted on the way there."))),
-			).Gap(8).Align(widget.AlignStart))
-		}
-		return widget.Column(
-			widget.Text(tr("Shared folders")).Size(14).Weight(ggui.WeightMedium),
-			widget.Column(help...).Gap(6).Stretch(),
-		).Gap(6).Stretch()
 	})
 }
 

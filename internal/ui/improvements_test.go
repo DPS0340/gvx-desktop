@@ -227,9 +227,8 @@ func TestSidebarSourcesHaveNoSubmenus(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false // test both engines stopped first
 	_ = st.SaveSettings(set)
-	dind := recipes.DockerEngine()
+	dind := dindSandbox()
 	k3s := recipes.KubernetesNode()
 	_ = st.SaveSandboxes([]sandbox.Spec{dind, k3s})
 
@@ -293,14 +292,20 @@ func TestSidebarSourcesHaveNoSubmenus(t *testing.T) {
 			t.Errorf("%s: Networks disabled = %v, want %v", when, n.disabled, !networks)
 		}
 	}
-	check("engines stopped", false)
+	// The Docker engine is the app's own, so its networks are open with no
+	// sandbox running; the cluster's start changes nothing of the sidebar.
+	check("sandboxes stopped", true)
 
 	m.States.Set(map[string]sandbox.State{
 		dind.ID: {Status: sandbox.Running},
 		k3s.ID:  {Status: sandbox.Running},
 	})
 	p.Frame()
-	check("engines running", true)
+	check("sandboxes running", true)
+
+	m.SandboxEngineStatus.Set(SandboxEngineStatus{Opening: true})
+	p.Frame()
+	check("the engine opening", false)
 
 	// A container's or a pod's details are the Sandboxes page's, and the
 	// cluster's workloads and services Kubernetes's: the sidebar says so.

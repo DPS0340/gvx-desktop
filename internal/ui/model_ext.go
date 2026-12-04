@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"net"
 	"net/http"
-	"net/http/httputil"
 	"os"
 	"runtime"
 	"slices"
@@ -21,7 +19,6 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 	"github.com/ironpark/keychain"
@@ -363,9 +360,8 @@ func (m *Model) initExtensions() {
 		DeveloperMode:       m.developerMode.Load,
 		HostInfo:            m.snapshotHostInfo,
 		Supervisor:          m.sup,
-		DockerBackendDial:   m.extensionDockerDial,
 		DockerEngineHandler: m.extensionDockerEngineHandler,
-		ImageBuilder:        ext.NewEngineImageBuilder(m.extensionBuildKitHandler),
+		ImageBuilder:        ext.NewEngineImageBuilder(m.extensionDockerEngineHandler),
 		ImagePuller:         modelImagePuller{m: m},
 		UIHost:              modelUIHost{m: m},
 	})
@@ -394,7 +390,6 @@ func (m *Model) followExtensions() {
 		_ = m.Rows.Get()
 		cOpen := m.ContainersOpen.Get()
 		m.developerMode.Store(set.DeveloperMode)
-		m.sandboxEngineMode.Store(set.SandboxEngine)
 		hi := m.updateHostInfoSnapshot(set, eng, cOpen)
 
 		if set.Extensions {
@@ -417,7 +412,7 @@ func (m *Model) followExtensions() {
 			dockerState := "stopped"
 			if hi.DockerReady {
 				dockerState = "ready"
-			} else if set.SandboxEngine && ggui.Peek(m.SandboxEngineStatus).Opening {
+			} else if ggui.Peek(m.SandboxEngineStatus).Opening {
 				dockerState = "starting"
 			}
 			if dockerState != m.extDockerStateSent {
@@ -445,24 +440,13 @@ func (m *Model) updateHostInfoSnapshot(set store.Settings, eng Engine, dockerRea
 			theme = "dark"
 		}
 	}
-	dockerMode := "off"
-	if set.SandboxEngine {
-		dockerMode = "sandbox"
-	} else {
-		for _, s := range ggui.Peek(m.Specs) {
-			if s.Recipe == recipes.Docker {
-				dockerMode = "dind"
-				break
-			}
-		}
-	}
 	hi := ext.HostInfo{
 		AppVersion:   AppVersion,
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
 		Locale:       ResolveLanguage(set.Language),
 		Theme:        theme,
-		DockerMode:   dockerMode,
+		DockerMode:   "sandbox",
 		DockerReady:  dockerReady,
 		RungvVersion: shortVersion(eng.Version.Version),
 	}
@@ -484,34 +468,13 @@ func (m *Model) snapshotHostInfo() ext.HostInfo {
 	}
 }
 
-func (m *Model) extensionDockerDial(ctx context.Context) (net.Conn, error) {
-	var d net.Dialer
-	return d.DialContext(ctx, "unix", recipes.DockerBackendSocket())
-}
-
+// extensionDockerEngineHandler is the sandbox engine as extensions reach it,
+// for their own Docker endpoints and for image builds.
 func (m *Model) extensionDockerEngineHandler() http.Handler {
-	if !m.sandboxEngineMode.Load() || m.sandboxEngine == nil {
+	if m.sandboxEngine == nil {
 		return nil
 	}
 	return m.sandboxEngine.Handler()
-}
-
-func (m *Model) extensionBuildKitHandler() http.Handler {
-	if m.sandboxEngineMode.Load() && m.sandboxEngine != nil {
-		return m.sandboxEngine.Handler()
-	}
-	trp := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return m.extensionDockerDial(ctx)
-		},
-	}
-	return &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Scheme = "http"
-			pr.Out.URL.Host = "docker"
-		},
-		Transport: trp,
-	}
 }
 
 type modelImagePuller struct{ m *Model }

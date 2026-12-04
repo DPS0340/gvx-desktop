@@ -112,21 +112,6 @@ func TestIsValidVolumeName(t *testing.T) {
 	}
 }
 
-func TestNormalizeImageRef(t *testing.T) {
-	want := "nginx:latest"
-	for _, raw := range []string{"nginx", "nginx:latest", "library/nginx", "docker.io/library/nginx:latest", "index.docker.io/library/nginx"} {
-		if got := normalizeImageRef(raw); got != want {
-			t.Errorf("normalizeImageRef(%q) = %q, want %q", raw, got, want)
-		}
-	}
-	if got := normalizeImageRef("ghcr.io/org/app"); got != "ghcr.io/org/app:latest" {
-		t.Errorf("ghcr ref: got %q", got)
-	}
-	if got := normalizeImageRef("ghcr.io/org/app:1.2"); got != "ghcr.io/org/app:1.2" {
-		t.Errorf("ghcr tagged ref: got %q", got)
-	}
-}
-
 func TestStopAllForUpdateDoesNotSetQuitting(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
@@ -145,49 +130,6 @@ func TestStopAllForUpdateDoesNotSetQuitting(t *testing.T) {
 	settle(t, p, func() bool { return called }, "StopAllForUpdate callback")
 	if m.quitting {
 		t.Fatal("StopAllForUpdate must not set m.quitting = true")
-	}
-}
-
-func TestSwitchSandboxEngineConfirmsWhenContainersRunning(t *testing.T) {
-	t.Cleanup(func() { SetLanguage(LangEnglish) })
-	SetLanguage(LangEnglish)
-	dir := t.TempDir()
-	st := store.Store{Dir: dir}
-	set := store.DefaultSettings()
-	set.Language = LangEnglish
-	set.SandboxEngine = true
-	_ = st.SaveSettings(set)
-
-	var m *Model
-	p := ggui.ProbeBuilder(func() ggui.Widget { return Build(m) }, ggui.Sz(1000, 700))
-	p.Setup(func() {
-		m = NewModel(st, dir)
-		m.Offline = true
-		m.Attach(p)
-	})
-	defer p.Close()
-	p.Frame()
-
-	// With running containers, switching off asks for confirmation first.
-	m.EngineRunning.Set(2)
-	m.SwitchSandboxEngine(false)
-	p.Frame()
-	if !ggui.Peek(m.ConfirmOpen) {
-		t.Fatal("expected confirmation dialog when switching off sandbox engine with running containers")
-	}
-	if !ggui.Peek(m.Settings).SandboxEngine {
-		t.Fatal("SandboxEngine should stay true until confirmed")
-	}
-	if title := ggui.Peek(m.ConfirmTitle); !strings.Contains(title, "compatibility mode") {
-		t.Errorf("unexpected confirm title: %q", title)
-	}
-
-	// Confirming applies the switch.
-	m.ConfirmOpen.Set(false)
-	m.RunConfirmed()
-	p.Frame()
-	if ggui.Peek(m.Settings).SandboxEngine {
-		t.Fatal("SandboxEngine should be false after confirming")
 	}
 }
 

@@ -30,7 +30,6 @@ GVX Desktop의 기본 Sandbox Engine([`docs/design/sandbox-engine.md`](sandbox-e
 ### 비목표 (v1)
 
 - Apple Silicon macOS(13+) 외 플랫폼(Intel Mac, Windows, Linux) 지원
-- 호환 모드(`Settings.SandboxEngine == false`, `docker:dind`)에서의 지원
 - `--network=host`, `--network=container:<id>`, GPU 패스스루, 체크포인트 스냅샷
 - UDP 포트 퍼블리싱 (vsock TCP 스트림 우선 지원, UDP는 경고 반환)
 

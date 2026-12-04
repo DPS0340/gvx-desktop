@@ -177,8 +177,6 @@ func (u unit) source() string {
 			what = tr("Server node")
 		case recipes.KubernetesAgent:
 			what = tr("Agent node")
-		case recipes.Docker:
-			what = tr("Docker Engine")
 		case recipes.Registry:
 			what = tr("Image registry")
 		}
@@ -202,7 +200,7 @@ func sandboxScope(spec sandbox.Spec) string {
 	switch spec.Recipe {
 	case recipes.Kubernetes, recipes.KubernetesAgent:
 		return ScopeKubernetes
-	case recipes.Docker, recipes.Registry:
+	case recipes.Registry:
 		return ScopeSystem
 	}
 	return ScopeStandalone

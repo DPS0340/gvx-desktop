@@ -69,7 +69,6 @@ func TestImagesPageSortAndUnusedFilter(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 	_ = st.SaveSandboxes([]sandbox.Spec{
 		{ID: "sb1", Name: "my-app", Image: "nginx:alpine"},

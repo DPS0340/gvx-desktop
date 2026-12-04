@@ -194,128 +194,131 @@ func engineSummary(m *Model) ggui.Widget {
 	})
 }
 
-func recipeCards(m *Model) ggui.Widget {
-	return ggui.View(ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine }), func(se bool) ggui.Widget {
-		// Each arrangement has cards of its own: what is done to a card comes
-		// under what it says, as the page scrolls and gives it no height to
-		// push it down by.
-		build := func() []ggui.Widget {
-			var cards []ggui.Widget
-			for _, r := range recipes.All() {
-				icon := recipeIcon(r.Key)
-				open := func() { m.OpenRecipe(r.Key) }
-				if r.Key == recipes.Docker && se {
-					highlights := []string{
-						tr("API on ~/.gvx/docker.sock (docker context \"gvx\")"),
-						tr("Host paths in -v and compose mount directly"),
-						tr("Published container ports reach this computer under the same number"),
-						tr("Images share gvx's read-only EROFS layer cache"),
-					}
-					var points []ggui.Widget
-					for _, h := range highlights {
-						points = append(points, widget.Row(glyph(lucide.Check, 14).Color(colorGreen), ui.Caption(h)).Gap(8).Align(widget.AlignStart))
-					}
-					type dockerCardState struct {
-						engine   Engine
-						status   SandboxEngineStatus
-						proxyErr string
-					}
-					dcs := ggui.Derived(func() dockerCardState {
-						return dockerCardState{
-							engine:   m.Engine.Get(),
-							status:   m.SandboxEngineStatus.Get(),
-							proxyErr: m.DockerProxyErr.Get(),
-						}
-					})
-					action := ggui.View(dcs, func(s dockerCardState) ggui.Widget {
-						st := stateLabel(colorGreen, tr("Running"), false, "")
-						var extra ggui.Widget
-						switch {
-						case s.engine.Checked && !s.engine.Ready():
-							st = stateLabel(colorRed, tr("Engine unavailable"), false, s.engine.Err)
-						case s.status.Opening:
-							st = stateLabel(colorAmber, tr("Starting"), true, "")
-						case s.status.Err != "":
-							st = stateLabel(colorRed, tr("Failed"), false, s.status.Err)
-							extra = ui.Button(tr("Retry"), m.RetrySandboxEngine).Outline().Size(ui.ButtonSmall)
-						case s.proxyErr != "":
-							st = stateLabel(colorAmber, tr("Listener failed"), false, s.proxyErr)
-							extra = ui.Button(tr("Retry"), m.RetrySandboxEngine).Outline().Size(ui.ButtonSmall)
-						}
-						row := []ggui.Widget{st, widget.Spacer()}
-						if extra != nil {
-							row = append(row, extra)
-						}
-						row = append(row, ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall))
-						return widget.Row(row...).Gap(6).Align(widget.AlignCenter)
-					})
-					cards = append(cards, ui.Card(widget.Column(
-						widget.Row(
-							widget.Box(glyph(icon, 20).Color(colorBlue)).Pad(8).Radius(10).Fill(rgbA(0x3b82f6, 0x22)),
-							widget.Column(ui.Heading("Docker").Size(15), ui.Mono(tr("Sandbox engine")).Size(11)).Gap(2),
-						).Gap(12),
-						ui.Caption(tr("Containers run directly as unprivileged gvx sandboxes — no VM, no dockerd daemon, no root.")),
-						widget.Column(points...).Gap(6),
-						action,
-					).Gap(12).Stretch()))
-					continue
-				}
-				summary, highlights := recipeCopy(r)
-				var points []ggui.Widget
-				for _, h := range highlights {
-					points = append(points, widget.Row(glyph(lucide.Check, 14).Color(colorGreen), ui.Caption(h)).Gap(8).Align(widget.AlignStart))
-				}
-				type recipeCardState struct {
-					exists bool
-					id     string
-					state  sandbox.State
-				}
-				state := ggui.Map(m.Rows, func(rows []Row) recipeCardState {
-					if row, ok := m.RecipeSandbox(rows, r.Key); ok {
-						return recipeCardState{exists: true, id: row.Spec.ID, state: row.State}
-					}
-					return recipeCardState{}
-				}).WithEqual(func(a, b recipeCardState) bool {
-					return a.exists == b.exists && a.id == b.id && a.state.Status == b.state.Status && a.state.Paused == b.state.Paused
-				})
-				action := ggui.View(state, func(s recipeCardState) ggui.Widget {
-					switch {
-					case s.exists && s.state.Status.Active() && s.state.Paused:
-						return widget.Row(statusLabel(s.state), widget.Spacer(),
-							ui.Button(tr("Resume"), func() { m.ResumeSandbox(s.id) }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14)),
-							ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall)).Gap(6).Align(widget.AlignCenter)
-					case s.exists && s.state.Status.Active():
-						return widget.Row(statusLabel(s.state), widget.Spacer(),
-							ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall)).Align(widget.AlignCenter)
-					case s.exists:
-						return widget.Row(ui.Button(tr("Start"), func() { m.CreateFromRecipe(r.Key); open() }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14)),
-							ui.Button(tr("Details"), open).Ghost().Size(ui.ButtonSmall)).Gap(8)
-					}
-					return ui.Button(tr("Set up %s", recipeTitle(r)), func() { m.CreateFromRecipe(r.Key); open() }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14))
-				})
-				title := recipeTitle(r)
-				if r.Key == recipes.Docker {
-					title = tr("Docker Engine (Compatibility)")
-				}
-				cards = append(cards, ui.Card(widget.Column(
-					widget.Row(
-						widget.Box(glyph(icon, 20).Color(colorBlue)).Pad(8).Radius(10).Fill(rgbA(0x3b82f6, 0x22)),
-						widget.Column(ui.Heading(title).Size(15), ui.Mono(r.Image).Size(11)).Gap(2),
-					).Gap(12),
-					ui.Caption(summary),
-					widget.Column(points...).Gap(6),
-					action,
-				).Gap(12).Stretch()))
-			}
-			return cards
+// dockerCard is the Docker engine among the presets: the app's own, which
+// runs with the app and has nothing to set up.
+func dockerCard(m *Model) ggui.Widget {
+	highlights := []string{
+		tr("API on ~/.gvx/docker.sock (docker context \"gvx\")"),
+		tr("Host paths in -v and compose mount directly"),
+		tr("Published container ports reach this computer under the same number"),
+		tr("Images share gvx's read-only EROFS layer cache"),
+	}
+	var points []ggui.Widget
+	for _, h := range highlights {
+		points = append(points, widget.Row(glyph(lucide.Check, 14).Color(colorGreen), ui.Caption(h)).Gap(8).Align(widget.AlignStart))
+	}
+	type dockerCardState struct {
+		engine   Engine
+		status   SandboxEngineStatus
+		proxyErr string
+	}
+	dcs := ggui.Derived(func() dockerCardState {
+		return dockerCardState{
+			engine:   m.Engine.Get(),
+			status:   m.SandboxEngineStatus.Get(),
+			proxyErr: m.DockerProxyErr.Get(),
 		}
-		var rowCards []ggui.Widget
-		for _, c := range build() {
-			rowCards = append(rowCards, widget.Expanded(c))
-		}
-		return widget.Responsive(860, widget.Row(rowCards...).Gap(12).Stretch(),
-			widget.Responsive(600, widget.Grid(2, build()...).Gap(12), widget.Column(build()...).Gap(12).Stretch()))
 	})
+	action := ggui.View(dcs, func(s dockerCardState) ggui.Widget {
+		st := stateLabel(colorGreen, tr("Running"), false, "")
+		var extra ggui.Widget
+		switch {
+		case s.engine.Checked && !s.engine.Ready():
+			st = stateLabel(colorRed, tr("Engine unavailable"), false, s.engine.Err)
+		case s.status.Opening:
+			st = stateLabel(colorAmber, tr("Starting"), true, "")
+		case s.status.Err != "":
+			st = stateLabel(colorRed, tr("Failed"), false, s.status.Err)
+			extra = ui.Button(tr("Retry"), m.RetrySandboxEngine).Outline().Size(ui.ButtonSmall)
+		case s.proxyErr != "":
+			st = stateLabel(colorAmber, tr("Listener failed"), false, s.proxyErr)
+			extra = ui.Button(tr("Retry"), m.RetrySandboxEngine).Outline().Size(ui.ButtonSmall)
+		}
+		row := []ggui.Widget{st, widget.Spacer()}
+		if extra != nil {
+			row = append(row, extra)
+		}
+		row = append(row, ui.Button(tr("Open"), func() { m.OpenRecipe(recipes.Docker) }).Outline().Size(ui.ButtonSmall))
+		return widget.Row(row...).Gap(6).Align(widget.AlignCenter)
+	})
+	return ui.Card(widget.Column(
+		widget.Row(
+			widget.Box(glyph(dockerIcon, 20).Color(colorBlue)).Pad(8).Radius(10).Fill(rgbA(0x3b82f6, 0x22)),
+			widget.Column(ui.Heading("Docker").Size(15), ui.Mono(tr("Sandbox engine")).Size(11)).Gap(2),
+		).Gap(12),
+		ui.Caption(tr("Containers run directly as unprivileged gvx sandboxes — no VM, no dockerd daemon, no root.")),
+		widget.Column(points...).Gap(6),
+		action,
+	).Gap(12).Stretch())
+}
+
+// recipeCard is a preset: what its sandbox runs, and what sets it up, starts
+// it or opens it.
+func recipeCard(m *Model, r recipes.Recipe) ggui.Widget {
+	open := func() { m.OpenRecipe(r.Key) }
+	summary, highlights := recipeCopy(r)
+	var points []ggui.Widget
+	for _, h := range highlights {
+		points = append(points, widget.Row(glyph(lucide.Check, 14).Color(colorGreen), ui.Caption(h)).Gap(8).Align(widget.AlignStart))
+	}
+	type recipeCardState struct {
+		exists bool
+		id     string
+		state  sandbox.State
+	}
+	state := ggui.Map(m.Rows, func(rows []Row) recipeCardState {
+		if row, ok := m.RecipeSandbox(rows, r.Key); ok {
+			return recipeCardState{exists: true, id: row.Spec.ID, state: row.State}
+		}
+		return recipeCardState{}
+	}).WithEqual(func(a, b recipeCardState) bool {
+		return a.exists == b.exists && a.id == b.id && a.state.Status == b.state.Status && a.state.Paused == b.state.Paused
+	})
+	action := ggui.View(state, func(s recipeCardState) ggui.Widget {
+		switch {
+		case s.exists && s.state.Status.Active() && s.state.Paused:
+			return widget.Row(statusLabel(s.state), widget.Spacer(),
+				ui.Button(tr("Resume"), func() { m.ResumeSandbox(s.id) }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14)),
+				ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall)).Gap(6).Align(widget.AlignCenter)
+		case s.exists && s.state.Status.Active():
+			return widget.Row(statusLabel(s.state), widget.Spacer(),
+				ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall)).Align(widget.AlignCenter)
+		case s.exists:
+			return widget.Row(ui.Button(tr("Start"), func() { m.CreateFromRecipe(r.Key); open() }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14)),
+				ui.Button(tr("Details"), open).Ghost().Size(ui.ButtonSmall)).Gap(8)
+		}
+		return ui.Button(tr("Set up %s", recipeTitle(r)), func() { m.CreateFromRecipe(r.Key); open() }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14))
+	})
+	return ui.Card(widget.Column(
+		widget.Row(
+			widget.Box(glyph(recipeIcon(r.Key), 20).Color(colorBlue)).Pad(8).Radius(10).Fill(rgbA(0x3b82f6, 0x22)),
+			widget.Column(ui.Heading(recipeTitle(r)).Size(15), ui.Mono(r.Image).Size(11)).Gap(2),
+		).Gap(12),
+		ui.Caption(summary),
+		widget.Column(points...).Gap(6),
+		action,
+	).Gap(12).Stretch())
+}
+
+// recipeCards are the presets side by side: Docker, which the app serves
+// itself, and the recipes.
+func recipeCards(m *Model) ggui.Widget {
+	// Each arrangement has cards of its own: what is done to a card comes
+	// under what it says, as the page scrolls and gives it no height to
+	// push it down by.
+	build := func() []ggui.Widget {
+		cards := []ggui.Widget{dockerCard(m)}
+		for _, r := range recipes.All() {
+			cards = append(cards, recipeCard(m, r))
+		}
+		return cards
+	}
+	var rowCards []ggui.Widget
+	for _, c := range build() {
+		rowCards = append(rowCards, widget.Expanded(c))
+	}
+	return widget.Responsive(860, widget.Row(rowCards...).Gap(12).Stretch(),
+		widget.Responsive(600, widget.Grid(2, build()...).Gap(12), widget.Column(build()...).Gap(12).Stretch()))
 }
 
 // recipeIcon pictures a recipe.
@@ -346,13 +349,6 @@ func recipeTitle(r recipes.Recipe) string {
 
 func recipeCopy(r recipes.Recipe) (summary string, highlights []string) {
 	switch r.Key {
-	case recipes.Docker:
-		return tr("Run dockerd without a VM or root, and drive it with the docker CLI on this machine."), []string{
-			tr("API on ~/.gvx/docker.sock (docker context \"gvx\")"),
-			tr("Images and containers persist in the gvx-docker volume"),
-			tr("Published container ports reach this computer under the same number"),
-			tr("Your home folder is shared, so compose bind mounts work"),
-		}
 	case recipes.Kubernetes:
 		return tr("A k3s cluster with a kubeconfig written to ~/.gvx/k3s. Add nodes once it runs."), []string{
 			tr("API server on 127.0.0.1:6443"),

@@ -13,43 +13,23 @@ import (
 	"github.com/ironpark/ggui"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
-	"github.com/ironpark/gvx-desktop/internal/store"
 )
 
-// ContainersAccess is whether the Containers page can be used, and if not,
-// why: its containers are the Docker Engine's, which answers only while its
-// sandbox is running, or always when the experimental sandbox engine is on.
+// ContainersAccess is whether the Docker pages can be used: their containers
+// are the sandbox engine's, which answers once it has opened.
 type ContainersAccess int
 
+// They count as the stages of an engine do (engine_pages.go).
 const (
-	ContainersOpen     ContainersAccess = iota // the engine is running
-	ContainersNoEngine                         // the Docker Engine recipe is not set up
-	ContainersStarting                         // the engine's sandbox runs and dockerd is not ready yet
-	ContainersStopped                          // the engine is stopped, stopping, exited or failed
-	ContainersPaused                           // the engine's sandbox is paused
+	ContainersOpen     ContainersAccess = engineOpen     // the engine is open
+	ContainersStarting ContainersAccess = engineStarting // the engine is opening
 )
 
-// containersAccess reads it from the sandboxes and settings.
-func containersAccess(rows []Row, set store.Settings) ContainersAccess {
-	if set.SandboxEngine {
-		return ContainersOpen
-	}
-	return ContainersAccess(engineStage(rows, recipes.Docker))
-}
-
-// Reason says why the page cannot be used, or nothing when it can.
+// Reason says why the pages cannot be used, or nothing when they can.
 func (a ContainersAccess) Reason() string {
-	switch a {
-	case ContainersNoEngine:
-		return tr("Set up the Docker Engine to manage its containers")
-	case ContainersStarting:
+	if a == ContainersStarting {
 		return tr("The Docker Engine is starting")
-	case ContainersStopped:
-		return tr("Start the Docker Engine to manage its containers")
-	case ContainersPaused:
-		return tr("Resume the Docker Engine to manage its containers")
 	}
 	return ""
 }

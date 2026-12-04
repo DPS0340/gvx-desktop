@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -198,13 +197,11 @@ type Model struct {
 	AddingNode      *ggui.StateValue[bool]
 	BusyOps         *ggui.StateValue[map[string]bool]
 
-	// ImageView chooses between gvx's own image cache (ImagesGVX), the
-	// images inside the Docker Engine (ImagesDocker), and the built-in
-	// local OCI registry (ImagesRegistry).
+	// ImageView chooses between the cached images (ImagesGVX or
+	// ImagesDocker: gvx's own cache and the engine's images are one list)
+	// and the built-in local OCI registry (ImagesRegistry).
 	ImageView                  *ggui.StateValue[int]
 	DockerImages               *ggui.StateValue[Listing[dockerapi.Image]]
-	DockerImageQuery           *ggui.StateValue[string]
-	SelectedDockerImage        *ggui.StateValue[string]
 	LocalRegistry              *ggui.StateValue[LocalRegistryState]
 	LocalRegistryImages        *ggui.StateValue[Listing[localreg.ImageEntry]]
 	LocalRegistryQuery         *ggui.StateValue[string]
@@ -369,10 +366,6 @@ type Model struct {
 	VolumeOpen       *ggui.StateValue[bool]
 	VolumeName       *ggui.StateValue[string]
 	VolumeDriver     *ggui.StateValue[string]
-	// The daemon.json editor of the Docker Engine (model_dockerd_config.go).
-	DockerConfigOpen *ggui.StateValue[bool]
-	DockerConfigText *ggui.StateValue[string]
-	DockerConfigErr  *ggui.StateValue[string]
 	PaletteOpen      *ggui.StateValue[bool]
 	PaletteQuery     *ggui.StateValue[string]
 	QuitOpen         *ggui.StateValue[bool]
@@ -439,8 +432,6 @@ type Model struct {
 	dockerProxy                                *dockerproxy.Proxy
 	dockerProxyStarted                         bool
 	dockerBackend                              string // overrides recipes.DockerBackendHost() in tests
-	engineSpec                                 atomic.Pointer[sandbox.Spec]
-	engineLiveMounts                           atomic.Bool
 	dockerExposeLAN                            atomic.Bool
 	dockerSSHAgent                             atomic.Bool
 	dockerBindSymlinks                         atomic.Bool
@@ -511,7 +502,6 @@ type Model struct {
 	extStreamCancel    context.CancelFunc
 	extViews           map[string]*extViewSession
 	developerMode      atomic.Bool
-	sandboxEngineMode  atomic.Bool
 	hostInfoSnap       atomic.Pointer[ext.HostInfo]
 	extThemeSent       string
 	extLocaleSent      string
@@ -523,19 +513,6 @@ func NewModel(st store.Store, dataDir string) *Model {
 	settings, _ := st.Settings()
 	SetLanguage(ResolveLanguage(settings.Language))
 	specs, _ := st.Sandboxes()
-	if settings.DockerEndpoint == "" && settings.DockerPort == 0 {
-		for _, s := range specs {
-			if s.Recipe != recipes.Docker {
-				continue
-			}
-			if api, ok := recipes.LegacyDockerAPI(s); ok && api.TCP {
-				settings.DockerEndpoint = DockerTCPEndpoint
-				settings.DockerPort = api.Port
-				_ = st.SaveSettings(settings)
-			}
-			break
-		}
-	}
 	if up, changed := upgradeRecipes(specs); changed {
 		if err := st.SaveSandboxes(up); err == nil {
 			specs = up
@@ -586,8 +563,6 @@ func NewModel(st store.Store, dataDir string) *Model {
 		BusyOps:                    ggui.State(map[string]bool{}).WithEqual(maps.Equal[map[string]bool]),
 		ImageView:                  ggui.State(ImagesGVX),
 		DockerImages:               ggui.State(Listing[dockerapi.Image]{}).WithEqual(nil),
-		DockerImageQuery:           ggui.State(""),
-		SelectedDockerImage:        ggui.State(""),
 		LocalRegistry:              ggui.State(LocalRegistryState{Mode: settings.LocalRegistryMode()}).WithEqual(LocalRegistryState.Equal),
 		LocalRegistryImages:        ggui.State(Listing[localreg.ImageEntry]{}).WithEqual(localRegistryImagesEqual),
 		LocalRegistryQuery:         ggui.State(""),
@@ -686,9 +661,6 @@ func NewModel(st store.Store, dataDir string) *Model {
 		VolumeOpen:        ggui.State(false),
 		VolumeName:        ggui.State(""),
 		VolumeDriver:      ggui.State("ext4lite"),
-		DockerConfigOpen:  ggui.State(false),
-		DockerConfigText:  ggui.State(""),
-		DockerConfigErr:   ggui.State(""),
 		PaletteOpen:       ggui.State(false),
 		PaletteQuery:      ggui.State(""),
 		QuitOpen:          ggui.State(false),
@@ -726,7 +698,6 @@ func NewModel(st store.Store, dataDir string) *Model {
 	m.dockerSSHAgent.Store(settings.DockerSSHAgent)
 	m.dockerBindSymlinks.Store(settings.DockerBindSymlinks)
 	m.developerMode.Store(settings.DeveloperMode)
-	m.sandboxEngineMode.Store(settings.SandboxEngine)
 	m.updateHostInfoSnapshot(settings, Engine{}, false)
 	m.watchAmd64Check()
 	ggui.OnCleanup(m.Toasts.Close)
@@ -757,12 +728,11 @@ func NewModel(st store.Store, dataDir string) *Model {
 		return dockerSettingOf(set).Host()
 	})
 	m.newLinks()
-	m.ContainersAccess = ggui.Derived(func() ContainersAccess {
-		set := m.Settings.Get()
-		if set.SandboxEngine && m.SandboxEngineStatus.Get().Opening {
+	m.ContainersAccess = ggui.Map(m.SandboxEngineStatus, func(st SandboxEngineStatus) ContainersAccess {
+		if st.Opening {
 			return ContainersStarting
 		}
-		return containersAccess(m.Rows.Get(), set)
+		return ContainersOpen
 	})
 	m.ContainersOpen = ggui.Map(m.ContainersAccess, func(a ContainersAccess) bool { return a == ContainersOpen })
 	m.RunningContainers = ggui.Map(m.DockerContainers, func(l Listing[dockerapi.Container]) int {
@@ -800,11 +770,7 @@ func NewModel(st store.Store, dataDir string) *Model {
 	m.Menus = ggui.Derived(func() MenuState {
 		ctrs := m.DockerContainers.Get()
 		s := menuState(m.Rows.Get(), ctrs, m.Pods.Get(), m.PodsWaiting.Get(), m.DockerLink.View.Get(), m.KubeLink.View.Get())
-		if m.Settings.Get().SandboxEngine {
-			s.SandboxEngine = true
-			s.SandboxEngineStatus = m.SandboxEngineStatus.Get()
-			s.menuContainers(ctrs)
-		}
+		s.SandboxEngineStatus = m.SandboxEngineStatus.Get()
 		s.Forwards = menuForwards(m.Forwards.Get())
 		return s
 	}).WithEqual(MenuState.Equal)
@@ -1105,7 +1071,7 @@ func (m *Model) Start() {
 	if specs := ggui.Peek(m.Specs); len(specs) > 0 {
 		m.Selected.Set(specs[0].ID)
 	}
-	if !m.Offline && ggui.Peek(m.Settings).SandboxEngine {
+	if !m.Offline {
 		m.SandboxEngineStatus.Set(SandboxEngineStatus{Opening: true})
 	}
 	m.DetectEngine(func(ok bool) {
@@ -1211,9 +1177,9 @@ func (m *Model) DetectEngine(then func(ok bool)) {
 			m.LoadDisk()
 			m.LoadSnapshots()
 		}
-		if ready && ggui.Peek(m.Settings).SandboxEngine {
+		if ready {
 			m.openSandboxEngine()
-		} else if ggui.Peek(m.Settings).SandboxEngine {
+		} else {
 			m.SandboxEngineStatus.Set(SandboxEngineStatus{Opening: false})
 		}
 		if then != nil {
@@ -1320,8 +1286,6 @@ func (m *Model) announce(e sandbox.Event) {
 
 func (m *Model) readyText(s sandbox.Spec) string {
 	switch s.Recipe {
-	case recipes.Docker:
-		return tr("The Docker Engine accepts connections on %s.", m.DockerHost())
 	case recipes.Kubernetes:
 		return tr("kubectl can reach the cluster with KUBECONFIG=%s.", recipes.Kubeconfig())
 	case recipes.Registry:
@@ -1406,16 +1370,6 @@ func (m *Model) StartSandbox(id string) {
 		m.toastError(tr("The engine is not ready"), errors.New(engineProblem(ggui.Peek(m.Engine))))
 		return
 	}
-	if spec.Recipe == recipes.Docker {
-		if refreshed, changed := m.syncDockerRecipeSpec(spec); changed {
-			spec = refreshed
-			specs := slices.Clone(ggui.Peek(m.Specs))
-			if i := slices.IndexFunc(specs, func(s sandbox.Spec) bool { return s.ID == spec.ID }); i >= 0 {
-				specs[i] = spec
-				m.saveSpecs(specs)
-			}
-		}
-	}
 	if err := m.sup.Start(spec); err != nil {
 		m.toastError(tr("Could not start %s", spec.Name), err)
 		return
@@ -1431,27 +1385,6 @@ func (m *Model) StartSandbox(id string) {
 	}
 	m.refreshStates()
 	m.LoadVolumes()
-}
-
-// syncDockerRecipeSpec refreshes the Docker Engine sandbox spec from current
-// LAN-port and SSH-agent settings before starting (for example updating a
-// rotated macOS SSH_AUTH_SOCK path after reboot).
-func (m *Model) syncDockerRecipeSpec(spec sandbox.Spec) (sandbox.Spec, bool) {
-	set := ggui.Peek(m.Settings)
-	updated := spec
-	if set.DockerExposeLAN && recipes.DockerAutoPublishAddr(updated) == "" {
-		if !sandbox.HasAutoPublish(updated) {
-			updated = sandbox.WithAutoPublish(updated, true)
-		}
-		updated = recipes.WithDockerAutoPublishAddr(updated, "0.0.0.0")
-	}
-	if set.DockerSSHAgent {
-		updated = recipes.WithSSHAgentForward(updated, os.Getenv("SSH_AUTH_SOCK"))
-	}
-	if updated.Equal(spec) {
-		return spec, false
-	}
-	return updated, true
 }
 
 // startWithApp starts what starts with the app: the sandboxes set to, and
@@ -1795,9 +1728,6 @@ func (m *Model) SaveDraft(start bool) bool {
 	m.EditorTouched.Set(true)
 	d := ggui.Peek(m.Draft)
 	spec, err := d.Spec()
-	if err == nil && spec.Recipe == recipes.Docker {
-		spec = recipes.EnsureDockerBackendPort(spec)
-	}
 	if err == nil {
 		err = spec.Validate()
 	}
@@ -1904,15 +1834,6 @@ func (m *Model) CreateFromRecipe(key string) {
 	}
 	var spec sandbox.Spec
 	switch key {
-	case recipes.Docker:
-		set := ggui.Peek(m.Settings)
-		spec = recipes.WithSharedFolders(recipes.DockerEngine(), sharedSetting(set))
-		if set.DockerExposeLAN {
-			spec = recipes.WithDockerAutoPublishAddr(spec, "0.0.0.0")
-		}
-		if set.DockerSSHAgent {
-			spec = recipes.WithSSHAgentForward(spec, os.Getenv("SSH_AUTH_SOCK"))
-		}
 	case recipes.Kubernetes:
 		spec = recipes.KubernetesNodeWith(ggui.Peek(m.Settings).K3sServiceLB)
 	case recipes.Registry:

@@ -255,10 +255,6 @@ func showScope(m *ui.Model, scope string) {
 }
 
 func installMenus(app *ggui.App, m *ui.Model) {
-	dockerMenuLabel := ui.T("Start Docker Engine")
-	if ggui.Peek(m.Settings).SandboxEngine {
-		dockerMenuLabel = ui.T("Open Docker")
-	}
 	viewItems := []ggui.MenuItem{
 		ggui.MenuAction(ui.T("Command Palette"), "cmd+k", func() { m.PaletteQuery.Set(""); m.PaletteOpen.Set(true) }),
 		ggui.MenuAction(ui.T("Refresh"), "cmd+r", m.RefreshAll),
@@ -298,7 +294,7 @@ func installMenus(app *ggui.App, m *ui.Model) {
 		),
 		ggui.EditMenu(ggui.EditActions{}),
 		ggui.Menu(ui.T("Sandbox"),
-			ggui.MenuAction(dockerMenuLabel, "", m.OpenDocker),
+			ggui.MenuAction(ui.T("Open Docker"), "", m.OpenDocker),
 			ggui.MenuAction(ui.T("Start Kubernetes"), "", func() { m.CreateFromRecipe(recipes.Kubernetes); m.Go(ui.PageKubernetes) }),
 			ggui.MenuSeparator(),
 			ggui.MenuAction(ui.T("Stop All"), "", m.StopAll).BindEnabled(ggui.Map(m.TotalRunning, func(n int) bool { return n > 0 })),

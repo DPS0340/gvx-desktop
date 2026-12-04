@@ -323,8 +323,6 @@ func logViewer(m *Model, lines ggui.Readable[[]sandbox.LogLine], empty string, a
 func connectView(m *Model, r Row) ggui.Widget {
 	var parts []ggui.Widget
 	switch r.Spec.Recipe {
-	case recipes.Docker:
-		parts = append(parts, dockerConnect(m, r))
 	case recipes.Kubernetes:
 		parts = append(parts, kubeConnect(m, r))
 	case recipes.Registry:
@@ -375,24 +373,6 @@ func connectView(m *Model, r Row) ggui.Widget {
 				ui.Button(tr("Reveal"), func() { m.Open(rungv.ExpandHome(r.Spec.Workspace)) }).Outline().Size(ui.ButtonExtraSmall)).Gap(8).Align(widget.AlignCenter))
 	}
 	return widget.Padding(widget.Column(parts...).Gap(10).Stretch(), 8, 0)
-}
-
-func dockerConnect(m *Model, r Row) ggui.Widget {
-	status := tr("Start the sandbox, then point the docker CLI at it.")
-	switch {
-	case r.State.Status == sandbox.Running && r.State.Paused:
-		status = tr("The Docker Engine is paused. Resume it so the docker CLI on this machine can use it.")
-	case r.State.Status == sandbox.Running:
-		status = tr("dockerd is listening. The docker CLI on this machine can use it.")
-	}
-	return widget.Column(
-		sectionTitle("Docker CLI", status),
-		linkPanel(m, m.DockerLink, func(v LinkView) []ggui.Widget {
-			return dockerCommands(m, v, copyable(m, "export DOCKER_HOST="+v.Want, "DOCKER_HOST"))
-		}),
-		widget.Row(ui.Button(tr("Open Docker page"), func() { m.Go(PageDocker) }).Outline().Size(ui.ButtonSmall)),
-		ui.Divider(),
-	).Gap(10).Stretch()
 }
 
 func kubeConnect(m *Model, r Row) ggui.Widget {

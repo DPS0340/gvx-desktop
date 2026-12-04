@@ -1,5 +1,11 @@
 # Sandbox engine, phase 1 (experimental)
 
+> **Since:** the sandbox engine is the only Docker engine of the app. The
+> docker:dind "Docker Engine" sandbox this document calls today's, the switch
+> between the two, and what was dind's alone (shared folders, the Windows path
+> rewrite, daemon.json, restoring buildx when the mode is turned off) were
+> removed. What follows is the design as it was written, kept for its reasons.
+
 Status: design and compiling skeleton. Branch `feat/sandbox-engine`.
 Requirements: the coordinator's `sandbox-engine-requirements.md`. Its SAFETY
 section binds every workstream. In short: never touch the user's running sandboxes, the app's real data

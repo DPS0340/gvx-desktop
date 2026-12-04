@@ -100,38 +100,7 @@ func renderAll(tmp, out, lang string) error {
 		{"containers-terminal", func(m *ui.Model) { m.Go(ui.PageContainers); m.ContainerDetail.Set(2) }},
 		// Docker's rows folded away under their head, and filtered to one
 		// container further down.
-		// A container whose bind mount is of a folder the engine does not share.
-		{"containers-unshared", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.Go(ui.PageContainers)
-			m.SelectContainer(demoContainers()[2].ID)
-			m.ContainerDetail.Set(1)
-		}},
 		{"containers-folded", func(m *ui.Model) { m.Go(ui.PageSandboxes); m.ToggleSource(ui.ScopeDocker) }},
-		// Something on this computer has the port a container publishes.
-		{"containers-port-busy", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.Go(ui.PageContainers)
-			states := maps.Clone(ggui.Peek(m.States))
-			st := states[demoIDs[1]]
-			st.Ports = slices.DeleteFunc(slices.Clone(st.Ports), func(p sandbox.PublishedPort) bool { return p.Host == "127.0.0.1:9000" })
-			st.Busy = []sandbox.PublishedPort{{Host: "127.0.0.1:9000", Guest: 9000, Proto: "tcp", Source: "auto"}}
-			states[demoIDs[1]] = st
-			m.States.Set(states)
-			m.ContainerDetail.Set(1)
-		}},
-		// The engine's ports: its API socket, the range opened at start, one
-		// -auto-publish published as a container listened, and one this
-		// computer has.
-		{"sandboxes-ports-auto-whole", func(m *ui.Model) {
-			states := maps.Clone(ggui.Peek(m.States))
-			st := states[demoIDs[1]]
-			st.Ports = append(slices.Clone(st.Ports), sandbox.PublishedPort{Host: "127.0.0.1:3000", Guest: 3000, Proto: "tcp", Source: "auto"})
-			st.Busy = []sandbox.PublishedPort{{Host: "127.0.0.1:5432", Guest: 5432, Proto: "tcp", Source: "auto"}}
-			states[demoIDs[1]] = st
-			m.States.Set(states)
-			m.ShowSandbox(demoIDs[1], 1)
-		}},
 		// A container on two networks, with its addresses and names.
 		{"containers-networks", func(m *ui.Model) {
 			m.Go(ui.PageContainers)
@@ -142,8 +111,6 @@ func renderAll(tmp, out, lang string) error {
 		// The default bridge in the sandbox engine, where containers do not
 		// reach each other.
 		{"networks-bridge-sandbox-engine", func(m *ui.Model) {
-			stopEngine(m)
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = true })
 			m.DockerContainers.Set(ui.Listing[dockerapi.Container]{Loaded: true, Items: demoContainers()})
 			m.DockerNetworks.Set(ui.Listing[dockerapi.Network]{Loaded: true, Items: demoNetworks()})
 			m.ShowNetwork("bridge")
@@ -155,30 +122,9 @@ func renderAll(tmp, out, lang string) error {
 			ctrs := demoContainers()
 			m.AskRemoveProject("shop", ctrs[:2])
 		}},
-		// The engine stopped while its containers were on screen: the page
-		// says so, and the sidebar's item is greyed out.
-		{"containers-stopped", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.ShowScope(ui.ScopeDocker)
-			stopEngine(m)
-		}},
-		// The engine paused while its containers were on screen: the page
-		// offers Resume instead of polling the frozen VM.
-		{"containers-paused-engine", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.ShowScope(ui.ScopeDocker)
-			states := maps.Clone(ggui.Peek(m.States))
-			st := states[demoIDs[1]]
-			st.Paused = true
-			states[demoIDs[1]] = st
-			m.States.Set(states)
-		}},
-		// Experimental sandbox engine mode: Containers page stays open with
-		// the Docker Engine sandbox stopped, and Terminal runs an interactive
-		// shell in the container via rungv exec.
+		// The Terminal tab runs an interactive shell in the container via
+		// rungv exec.
 		{"containers-sandbox-engine", func(m *ui.Model) {
-			stopEngine(m)
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = true })
 			m.DockerContainers.Set(ui.Listing[dockerapi.Container]{Loaded: true, Items: demoContainers()})
 			m.ContainerLogs.Set(demoContainerLogs(ggui.Peek(m.Now)))
 			m.Go(ui.PageContainers)
@@ -328,10 +274,6 @@ func renderAll(tmp, out, lang string) error {
 			})
 			m.Page.Set(ui.PageDocker)
 		}},
-		{"docker-compat", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.Page.Set(ui.PageDocker)
-		}},
 		{"kubernetes", func(m *ui.Model) { m.Page.Set(ui.PageKubernetes); m.Forwards.Set(demoForwards()) }},
 		// A cluster of three nodes: the server and two agents, one of them
 		// still joining.
@@ -339,32 +281,16 @@ func renderAll(tmp, out, lang string) error {
 		{"settings", func(m *ui.Model) { m.Page.Set(ui.PageSettings) }},
 		// What is still experimental, under its own item above Settings.
 		{"labs-whole", func(m *ui.Model) { m.Page.Set(ui.PageLabs) }},
-		// The Docker Engine's daemon.json, as it starts when there is none.
-		{"settings-daemon-json", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.Page.Set(ui.PageSettings)
-			m.OpenDockerConfig()
-		}},
 		// The whole page, down to the recipes' settings.
 		{"settings-whole", func(m *ui.Model) { m.Page.Set(ui.PageSettings) }},
-		// The engine shares no folder.
-		{"settings-unshared-whole", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.SetSharedFolders(nil)
-			m.Page.Set(ui.PageSettings)
-		}},
-		// Labs with the sandbox engine on.
+		// Labs with the builder ready.
 		{"labs-sandbox-engine", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = true })
 			m.BuildxStatus.Set(ui.BuildxStatus{Checked: true, Ready: true, Selected: true})
 			m.Page.Set(ui.PageLabs)
 		}},
 		// Experimental amd64 builder switch on, with VM status, disk size and buildx node.
 		{"labs-amd64-builder", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) {
-				s.SandboxEngine = true
-				s.Amd64Builds = true
-			})
+			m.UpdateSettings(func(s *store.Settings) { s.Amd64Builds = true })
 			m.BuildxStatus.Set(ui.BuildxStatus{Checked: true, Ready: true, Selected: true, Amd64Node: true})
 			m.Amd64State.Set(engine.Amd64State{
 				Enabled:   true,
@@ -376,7 +302,6 @@ func renderAll(tmp, out, lang string) error {
 		}},
 		// Experimental amd64 builder with Rosetta missing and Install Rosetta offered.
 		{"labs-amd64-requirements", func(m *ui.Model) {
-			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = true })
 			m.BuildxStatus.Set(ui.BuildxStatus{Checked: true, Ready: true, Selected: true})
 			m.Amd64Check.Set(ui.Amd64CheckState{
 				Checked: true,
@@ -539,8 +464,8 @@ func demoSpecs() []sandbox.Spec {
 	t := time.Date(2026, 11, 10, 9, 0, 0, 0, time.Local)
 	web := sandbox.Spec{ID: demoIDs[0], Name: "web", Image: "nginx:alpine", Ports: []string{"8080:80"},
 		Workspace: "~/sites/blog", CreatedAt: t, ReadyPattern: "start worker process"}
-	docker := recipes.DockerEngine()
-	docker.ID, docker.CreatedAt = demoIDs[1], t.Add(time.Hour)
+	queue := sandbox.Spec{ID: demoIDs[1], Name: "queue", Image: "nats:2-alpine", Ports: []string{"4222:4222"},
+		CreatedAt: t.Add(time.Hour), ReadyPattern: "Server is ready"}
 	k3s := recipes.KubernetesNode()
 	k3s.ID, k3s.CreatedAt = demoIDs[2], t.Add(2*time.Hour)
 	pg := sandbox.Spec{ID: demoIDs[3], Name: "postgres", Image: "postgres:17-alpine", Ports: []string{"5432:5432"},
@@ -549,7 +474,7 @@ func demoSpecs() []sandbox.Spec {
 		Memory: "1g", Checkpoint: true, CreatedAt: t.Add(3 * time.Hour)}
 	reg := recipes.ImageRegistry()
 	reg.ID, reg.CreatedAt = demoIDs[4], t.Add(4*time.Hour)
-	return []sandbox.Spec{web, docker, k3s, pg, reg}
+	return []sandbox.Spec{web, queue, k3s, pg, reg}
 }
 
 // demoNodes grows the demo cluster by two agents.
@@ -606,8 +531,7 @@ func demoState(m *ui.Model, now time.Time) {
 		demoIDs[0]: {Status: sandbox.Running, PID: 41234, StartedAt: now.Add(-42 * time.Minute), Platform: "hvf", Control: true,
 			Ports: []sandbox.PublishedPort{{Host: "127.0.0.1:8080", Guest: 80, Proto: "tcp"}}},
 		demoIDs[1]: {Status: sandbox.Running, PID: 41301, StartedAt: now.Add(-3*time.Hour - 12*time.Minute), Platform: "hvf", Control: true,
-			Ports: []sandbox.PublishedPort{{Host: "/Users/me/.gvx/engine/dockerd.sock", Guest: 2375, Proto: "tcp"},
-				{Host: "127.0.0.1:9000", Guest: 9000, Proto: "tcp"}, {Host: "127.0.0.1:9001", Guest: 9001, Proto: "tcp"}}},
+			Ports: []sandbox.PublishedPort{{Host: "127.0.0.1:4222", Guest: 4222, Proto: "tcp"}}},
 		demoIDs[2]: {Status: sandbox.Running, PID: 41377, StartedAt: now.Add(-2*time.Hour - 10*time.Minute), Platform: "hvf", Control: true,
 			Ports: []sandbox.PublishedPort{{Host: "127.0.0.1:6443", Guest: 6443, Proto: "tcp"}, {Host: "127.0.0.1:30000", Guest: 30000, Proto: "tcp"}}},
 		demoIDs[4]: {Status: sandbox.Running, PID: 41420, StartedAt: now.Add(-50 * time.Minute), Platform: "hvf", Control: true, Paused: true,
@@ -642,7 +566,7 @@ func demoState(m *ui.Model, now time.Time) {
 
 	m.Images.Set(ui.Listing[rungv.Image]{Loaded: true, Items: []rungv.Image{
 		{Repository: "nginx", Tag: "alpine", ID: "4a3c0f9e2b11", CreatedSince: "2 weeks ago", Size: "21.4MB"},
-		{Repository: "docker", Tag: "dind", ID: "9b2e77d1c0aa", CreatedSince: "5 days ago", Size: "142MB"},
+		{Repository: "nats", Tag: "2-alpine", ID: "9b2e77d1c0aa", CreatedSince: "5 days ago", Size: "18.6MB"},
 		{Repository: "rancher/k3s", Tag: "v1.31.4-k3s1", ID: "e81f3a5c9d02", CreatedSince: "11 months ago", Size: "71.2MB"},
 		{Repository: "postgres", Tag: "17-alpine", ID: "1d0c9a8b7e66", CreatedSince: "3 weeks ago", Size: "104MB"},
 		{Repository: "alpine", Tag: "3.20", ID: "ab3fe4defd29", CreatedSince: "7 months ago", Size: "9.155MB"},
@@ -702,7 +626,7 @@ func demoUsage(m *ui.Model) {
 	m.SandboxUsage.Set(map[string]ui.Usage{
 		demoIDs[4]: {CPU: 0.1, HasCPU: true, Memory: 14 * mib},
 		demoIDs[0]: {CPU: 0.8, HasCPU: true, Memory: 46 * mib},
-		demoIDs[1]: {CPU: 12.4, HasCPU: true, Memory: 612 * mib},
+		demoIDs[1]: {CPU: 1.4, HasCPU: true, Memory: 38 * mib},
 		demoIDs[2]: {CPU: 38.6, HasCPU: true, Memory: 1516 * mib},
 	})
 	ctrs := demoContainers()
@@ -914,19 +838,7 @@ func demoPodLogs(now time.Time) ui.ContainerLogs {
 	return l
 }
 
-// stopEngine stops the demo's Docker Engine, as its sandbox and the model
-// would tell it.
-func stopEngine(m *ui.Model) {
-	states := maps.Clone(ggui.Peek(m.States))
-	states[demoIDs[1]] = sandbox.State{Status: sandbox.Stopped, ExitedAt: ggui.Peek(m.Now).Add(-time.Minute)}
-	m.States.Set(states)
-	m.DockerContainers.Set(ui.Listing[dockerapi.Container]{})
-	m.DockerImages.Set(ui.Listing[dockerapi.Image]{})
-	m.DockerNetworks.Set(ui.Listing[dockerapi.Network]{})
-	m.ContainerLogs.Set(ui.ContainerLogs{})
-}
-
-// demoDockerImages are the images inside the demo Docker Engine sandbox.
+// demoDockerImages are the images of the demo Docker engine.
 func demoDockerImages(now time.Time) []dockerapi.Image {
 	return []dockerapi.Image{
 		{ID: "sha256:4a3c0f9e2b118a7d6c5e", RepoTags: []string{"nginx:alpine"}, Size: 48 * 1024 * 1024, Created: now.Add(-6 * 24 * time.Hour).Unix()},

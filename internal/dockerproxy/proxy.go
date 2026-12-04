@@ -1,5 +1,6 @@
-// Package dockerproxy serves the host-facing Docker Engine API endpoint and
-// forwards requests to the sandbox's private dockerd Unix socket.
+// Package dockerproxy serves the host-facing Docker Engine API endpoint:
+// the handler set with SetLocal answers it (the app's sandbox engine), and
+// with none set requests are forwarded to the backend the dial reaches.
 package dockerproxy
 
 import (
@@ -26,9 +27,9 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/netx"
 )
 
-// ErrNotRunningMessage is returned with HTTP 503 when dockerd's backend socket
-// is not reachable.
-const ErrNotRunningMessage = "The Docker Engine sandbox is not running. Start it in GVX Desktop."
+// ErrNotRunningMessage is returned with HTTP 503 when there is no engine to
+// answer: no local handler is set and the backend is not reachable.
+const ErrNotRunningMessage = "The Docker Engine is not running. Open GVX Desktop and check Docker there."
 
 const (
 	maxCheckBody         = 4 << 20 // 4 MiB cap for buffering POST /containers/create

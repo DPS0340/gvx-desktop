@@ -11,7 +11,7 @@ import (
 
 func TestDraftRoundTrip(t *testing.T) {
 	for _, spec := range []sandbox.Spec{
-		recipes.DockerEngine(),
+		dindSandbox(),
 		recipes.KubernetesNode(),
 		{ID: "x", Name: "full", Image: "alpine", Command: `sh -c "echo hi"`, Env: []string{"A=1", "B"},
 			Ports: []string{"8080:80", "unix:~/.gvx/a.sock:3000"}, Workspace: "~/w", WorkspaceRO: true,
@@ -53,7 +53,7 @@ func TestParseMountRejectsRelativeTarget(t *testing.T) {
 }
 
 func TestWrapCommand(t *testing.T) {
-	got := wrapCommand(recipes.DockerEngine().RunArgs(sandbox.Paths{}))
+	got := wrapCommand(dindSandbox().RunArgs(sandbox.Paths{}))
 	want := "rungvx run \\\n  --name docker-engine \\\n  -e DOCKER_TLS_CERTDIR= \\\n"
 	if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "\\\n  docker:dind --tls=false") {
 		t.Fatalf("got\n%s", got)

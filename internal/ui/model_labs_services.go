@@ -110,7 +110,7 @@ func deriveLocalProxyRoutes(rows []Row, containers []dockerapi.Container, forwar
 			continue
 		}
 		switch r.Spec.Recipe {
-		case recipes.Docker, recipes.Kubernetes, recipes.Registry:
+		case recipes.Kubernetes, recipes.Registry:
 			continue
 		}
 		var ports []sandboxPort

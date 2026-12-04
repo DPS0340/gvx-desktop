@@ -325,11 +325,11 @@ func (m *Model) SetMicroVMContainers(on bool) {
 	if set.MicroVMContainers == on {
 		return
 	}
-	if on && (!set.SandboxEngine || !ggui.Peek(m.Amd64Check).MicroVMOK()) {
+	if on && !ggui.Peek(m.Amd64Check).MicroVMOK() {
 		return
 	}
 	m.UpdateSettings(func(s *store.Settings) { s.MicroVMContainers = on })
-	if m.Offline || m.sandboxEngine == nil || !ggui.Peek(m.Settings).SandboxEngine {
+	if m.Offline || m.sandboxEngine == nil {
 		return
 	}
 	m.applyMicroVMConfig(on)
@@ -355,7 +355,7 @@ func (m *Model) SetMicroVMResources(cpus, memMiB int) {
 	if m.Offline || m.sandboxEngine == nil {
 		return
 	}
-	if set := ggui.Peek(m.Settings); set.SandboxEngine && set.MicroVMContainers {
+	if set := ggui.Peek(m.Settings); set.MicroVMContainers {
 		m.applyMicroVMConfig(true)
 	}
 }
@@ -379,7 +379,7 @@ func (m *Model) AddMicroVMImage(raw string) {
 	if m.Offline || m.sandboxEngine == nil {
 		return
 	}
-	if set := ggui.Peek(m.Settings); set.SandboxEngine && set.MicroVMContainers {
+	if set := ggui.Peek(m.Settings); set.MicroVMContainers {
 		m.applyMicroVMConfig(true)
 	}
 }
@@ -412,7 +412,7 @@ func (m *Model) RemoveMicroVMImage(raw string) {
 	if m.Offline || m.sandboxEngine == nil {
 		return
 	}
-	if set := ggui.Peek(m.Settings); set.SandboxEngine && set.MicroVMContainers {
+	if set := ggui.Peek(m.Settings); set.MicroVMContainers {
 		m.applyMicroVMConfig(true)
 	}
 }
@@ -464,11 +464,11 @@ func (m *Model) SetAmd64Builds(on bool) {
 	if set.Amd64Builds == on {
 		return
 	}
-	if on && (!set.SandboxEngine || !ggui.Peek(m.Amd64Check).OK()) {
+	if on && !ggui.Peek(m.Amd64Check).OK() {
 		return
 	}
 	m.UpdateSettings(func(s *store.Settings) { s.Amd64Builds = on })
-	if m.Offline || m.sandboxEngine == nil || !ggui.Peek(m.Settings).SandboxEngine {
+	if m.Offline || m.sandboxEngine == nil {
 		return
 	}
 	m.applyAmd64Config(on)
@@ -502,7 +502,7 @@ func (m *Model) applyAmd64Config(on bool) {
 			return
 		}
 		set := ggui.Peek(m.Settings)
-		m.syncAmd64BuildxNode(on && set.SandboxEngine && set.Amd64Builds)
+		m.syncAmd64BuildxNode(on && set.Amd64Builds)
 	})
 }
 

@@ -78,7 +78,7 @@ func TestKubernetesAgentNode(t *testing.T) {
 
 func TestNextAgentAndAgents(t *testing.T) {
 	server := WithNodeNetwork(KubernetesNode())
-	specs := []sandbox.Spec{server, DockerEngine()}
+	specs := []sandbox.Spec{server, ImageRegistry()}
 	if n := NextAgent(specs); n != 1 {
 		t.Fatalf("NextAgent = %d", n)
 	}

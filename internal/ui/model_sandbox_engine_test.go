@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -209,13 +210,10 @@ func (f *fakeSandboxEngine) counts() (opens, closes, stopRuns int, timeout time.
 	return f.opens, f.closes, f.stopRuns, f.lastTimeout
 }
 
-func TestSandboxEngineSwitchLifecycle(t *testing.T) {
+func TestSandboxEngineOpenCloseLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
-	set := store.DefaultSettings()
-	set.StopTimeout = 7
-	set.SandboxEngine = false
-	_ = st.SaveSettings(set)
+	_ = st.SaveSettings(store.DefaultSettings())
 
 	var m *Model
 	p := ggui.ProbeBuilder(func() ggui.Widget { return ggui.Provide(ggui.ReducedMotionKey, true, Build(m)) }, ggui.Sz(1000, 700))
@@ -236,17 +234,21 @@ func TestSandboxEngineSwitchLifecycle(t *testing.T) {
 	m.sandboxEngine = fake
 
 	if m.dockerProxy.Local() != nil {
-		t.Fatal("proxy Local() should start nil when SandboxEngine is off")
+		t.Fatal("proxy Local() should start nil before the engine is opened")
 	}
-	if got := m.dockerBackendHost(); got != recipes.DockerBackendHost() {
-		t.Fatalf("off: dockerBackendHost() = %q, want %q", got, recipes.DockerBackendHost())
+	// The engine is the only backend there is: the app's own endpoint.
+	if got, want := m.dockerBackendHost(), m.dockerHost(); got != want {
+		t.Fatalf("dockerBackendHost() = %q, want %q", got, want)
 	}
 
-	// Turning the switch on sets Local immediately (before Open finishes) so
-	// requests never hit the dind backend while Open is in flight.
-	m.SetSandboxEngine(true)
+	// Opening sets Local immediately (before Open finishes): the handler
+	// answers 503 until then, and nothing else is ever dialed.
+	m.openSandboxEngine()
 	if m.dockerProxy.Local() == nil {
-		t.Fatal("proxy Local() must be set immediately on turning SandboxEngine on, before Open finishes")
+		t.Fatal("proxy Local() must be set immediately on opening, before Open finishes")
+	}
+	if st := ggui.Peek(m.SandboxEngineStatus); !st.Opening || st.Ready {
+		t.Fatalf("status while Open is in flight = %+v", st)
 	}
 	fake.mu.Lock()
 	fake.running = 1
@@ -261,54 +263,36 @@ func TestSandboxEngineSwitchLifecycle(t *testing.T) {
 	}
 	opens, closes, _, _ := fake.counts()
 	if opens != 1 || closes != 0 {
-		t.Fatalf("after turning on: opens=%d closes=%d", opens, closes)
+		t.Fatalf("after opening: opens=%d closes=%d", opens, closes)
 	}
-	if got, want := m.dockerBackendHost(), m.dockerHost(); got != want {
-		t.Fatalf("on: dockerBackendHost() = %q, want %q", got, want)
-	}
-	if saved, _ := st.Settings(); !saved.SandboxEngine {
-		t.Fatal("SandboxEngine was not persisted to settings")
+	if st := ggui.Peek(m.SandboxEngineStatus); !st.Ready || st.Opening || st.Err != "" {
+		t.Fatalf("status after Open = %+v", st)
 	}
 
-	// Changing the Docker API endpoint updates dockerBackendHost in sandbox-engine mode.
+	// Changing the Docker API endpoint moves dockerBackendHost with it.
 	m.SetDockerAPI(recipes.DockerAPI{TCP: true, Port: 23759})
 	if got := m.dockerBackendHost(); got != "tcp://127.0.0.1:23759" {
 		t.Fatalf("after SetDockerAPI: dockerBackendHost() = %q", got)
 	}
 
-	// Turning the switch off clears Local immediately and closes the engine asynchronously.
-	m.SetSandboxEngine(false)
+	// Closing detaches the proxy and closes the engine with the timeout given.
+	m.CloseSandboxEngine(7 * time.Second)
 	if m.dockerProxy.Local() != nil {
-		t.Fatal("proxy Local() was not cleared immediately on turning SandboxEngine off")
-	}
-	deadline = time.Now().Add(3 * time.Second)
-	for {
-		_, closes, _, _ = fake.counts()
-		if closes >= 1 || time.Now().After(deadline) {
-			break
-		}
-		p.Frame()
-		time.Sleep(10 * time.Millisecond)
+		t.Fatal("proxy Local() was not cleared on closing the engine")
 	}
 	opens, closes, _, timeout := fake.counts()
 	if opens != 1 || closes != 1 || timeout != 7*time.Second {
-		t.Fatalf("after turning off: opens=%d closes=%d timeout=%v", opens, closes, timeout)
-	}
-	if got := m.dockerBackendHost(); got != recipes.DockerBackendHost() {
-		t.Fatalf("back off: dockerBackendHost() = %q, want %q", got, recipes.DockerBackendHost())
+		t.Fatalf("after closing: opens=%d closes=%d timeout=%v", opens, closes, timeout)
 	}
 }
 
-// Regression test for review item 1a & 1b: a slow stale Open (gen 1) that
-// completes after the user toggled off (gen 2) and back on (gen 3) must NOT
-// close the reopened engine, while a stale Open completing while the setting
-// is still off DOES close it. Also startDockerProxy sets Local immediately
-// when SandboxEngine is on at launch.
+// A slow Open that a newer one overtook says nothing when it ends: neither
+// its error nor its status replaces the newer open's. And startDockerProxy
+// routes to the engine at once, before any Open.
 func TestSandboxEngineStaleOpenAndStartProxyLocal(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
-	set.SandboxEngine = true
 	set.DockerEndpoint = DockerTCPEndpoint
 	set.DockerPort = 15891
 	_ = st.SaveSettings(set)
@@ -324,103 +308,57 @@ func TestSandboxEngineStaleOpenAndStartProxyLocal(t *testing.T) {
 
 	gen1Started := make(chan struct{})
 	releaseGen1 := make(chan struct{})
-	gen3Done := make(chan struct{})
-	gen4Started := make(chan struct{})
-	releaseGen4 := make(chan struct{})
 	fake := &fakeSandboxEngine{
 		openHook: func(call int) error {
-			switch call {
-			case 1:
+			if call == 1 {
 				close(gen1Started)
 				<-releaseGen1
-			case 2:
-				close(gen3Done)
-			case 3:
-				close(gen4Started)
-				<-releaseGen4
+				return errors.New("the first open failed, late")
 			}
 			return nil
 		},
 	}
 	m.sandboxEngine = fake
 
-	// startDockerProxy sets Local immediately when SandboxEngine is already on.
 	m.startDockerProxy()
 	if m.dockerProxy.Local() == nil {
-		t.Fatal("startDockerProxy did not set Local immediately when SandboxEngine is on")
+		t.Fatal("startDockerProxy did not set Local immediately")
 	}
 
-	// Start gen 1 open (blocked).
+	// The first open blocks; a retry overtakes it and finishes.
 	m.openSandboxEngine()
 	<-gen1Started
-
-	// Toggle off (gen 2) -> close runs once.
-	m.SetSandboxEngine(false)
+	m.RetrySandboxEngine()
 	deadline := time.Now().Add(3 * time.Second)
-	for {
-		_, closes, _, _ := fake.counts()
-		if closes >= 1 || time.Now().After(deadline) {
-			break
+	for !ggui.Peek(m.SandboxEngineStatus).Ready {
+		if time.Now().After(deadline) {
+			t.Fatalf("the retry never became ready: %+v", ggui.Peek(m.SandboxEngineStatus))
 		}
 		p.Frame()
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Toggle back on (gen 3) -> second Open finishes immediately.
-	m.SetSandboxEngine(true)
-	<-gen3Done
-	for range 5 {
-		p.Frame()
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	// Now release stale gen 1: because SandboxEngine is ON under gen 3, gen 1
-	// must NOT call Close again.
+	// The stale open ends in an error: it is not the engine's any more.
 	close(releaseGen1)
 	for range 10 {
 		p.Frame()
 		time.Sleep(10 * time.Millisecond)
 	}
 	opens, closes, _, _ := fake.counts()
-	if opens != 2 || closes != 1 {
-		t.Fatalf("stale gen 1 closed reopened engine: opens=%d closes=%d (want 2, 1)", opens, closes)
+	if opens != 2 || closes != 0 {
+		t.Fatalf("opens=%d closes=%d (want 2, 0)", opens, closes)
+	}
+	if st := ggui.Peek(m.SandboxEngineStatus); !st.Ready || st.Err != "" {
+		t.Fatalf("the stale open's error replaced the status: %+v", st)
 	}
 	if m.dockerProxy.Local() == nil {
-		t.Fatal("proxy Local() cleared after stale gen 1")
-	}
-
-	// Contrast: a slow Open (call 3) that completes AFTER the setting stays OFF
-	// MUST trigger a cleanup Close so the engine is not left open.
-	m.openSandboxEngine()
-	<-gen4Started
-	m.SetSandboxEngine(false)
-	deadline = time.Now().Add(3 * time.Second)
-	for {
-		_, c, _, _ := fake.counts()
-		if c >= 2 || time.Now().After(deadline) {
-			break
-		}
-		p.Frame()
-		time.Sleep(10 * time.Millisecond)
-	}
-	close(releaseGen4)
-	deadline = time.Now().Add(3 * time.Second)
-	for {
-		_, c, _, _ := fake.counts()
-		if c >= 3 || time.Now().After(deadline) {
-			break
-		}
-		p.Frame()
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, c, _, _ := fake.counts(); c < 3 {
-		t.Fatalf("stale Open completing while setting is OFF did not close engine: closes=%d", c)
+		t.Fatal("proxy Local() cleared after the stale open")
 	}
 }
 
 // Regression test for review item 1c: if rungv is missing at launch and later
 // becomes ready via DetectEngine (e.g. after SignRungv or updating RungvPath),
-// the sandbox engine opens automatically when SandboxEngine is enabled.
+// the sandbox engine opens automatically.
 func TestSandboxEngineOpensWhenRungvBecomesReady(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fake rungv")
@@ -433,7 +371,6 @@ func TestSandboxEngineOpensWhenRungvBecomesReady(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
-	set.SandboxEngine = true
 	set.RungvPath = filepath.Join(dir, "missing-rungv")
 	_ = st.SaveSettings(set)
 
@@ -520,8 +457,10 @@ func TestSandboxEngineOfflineNeverOpens(t *testing.T) {
 
 	fake := &fakeSandboxEngine{}
 	m.sandboxEngine = fake
+	m.openSandboxEngine()
+	m.RetrySandboxEngine()
+	m.OpenDocker()
 
-	m.SetSandboxEngine(true)
 	p.Frame()
 	time.Sleep(30 * time.Millisecond)
 	opens, closes, _, _ := fake.counts()
@@ -530,15 +469,14 @@ func TestSandboxEngineOfflineNeverOpens(t *testing.T) {
 	}
 }
 
-// Regression test for review item 2A: in sandbox-engine mode (shared rungv
-// image cache), user sandboxes count as users of their images and
+// Regression test for review item 2A: the engine and the sandboxes share
+// one image cache, so user sandboxes count as users of their images and
 // AskRemoveDockerImage refuses rather than force-deleting them.
 func TestSandboxEngineDockerImageUsersAndRemoveRefusal(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 	sb := sandbox.Spec{ID: "sb1", Name: "my-pg", Image: "postgres:17-alpine"}
 	_ = st.SaveSandboxes([]sandbox.Spec{sb})
@@ -556,12 +494,8 @@ func TestSandboxEngineDockerImageUsersAndRemoveRefusal(t *testing.T) {
 	pgRow := DockerImageRow{ID: "sha256:aaaa111122223333", ShortID: "aaaa11112222", Repository: "postgres", Tag: "17-alpine", Size: 100 << 20}
 	unusedRow := DockerImageRow{ID: "sha256:bbbb111122223333", ShortID: "bbbb11112222", Repository: "alpine", Tag: "3.20", Size: 9 << 20}
 
-	// Off mode ignores user sandboxes; sandbox-engine mode includes them.
-	if got := dockerImageAllUsers(nil, ggui.Peek(m.Rows), false, pgRow); len(got) != 0 {
-		t.Errorf("off mode counted sandbox user: %v", got)
-	}
-	if got := dockerImageAllUsers(nil, ggui.Peek(m.Rows), true, pgRow); !slices.Equal(got, []string{"my-pg"}) {
-		t.Errorf("sandbox-engine mode image users = %v, want [my-pg]", got)
+	if got := dockerImageAllUsers(nil, ggui.Peek(m.Rows), pgRow); !slices.Equal(got, []string{"my-pg"}) {
+		t.Errorf("image users = %v, want [my-pg]", got)
 	}
 
 	// AskRemoveDockerImage refuses (does not open Confirm dialog) for a sandbox's image.
@@ -599,7 +533,7 @@ func TestSandboxEngineDockerImageUsersAndRemoveRefusal(t *testing.T) {
 
 // Regression test for review item 2B: VolumeUsers counts engine containers'
 // volumes, and pruneVolumes never deletes engine-owned or container-used
-// volumes (even when SandboxEngine is off) or sandbox volumes, removing only
+// volumes or sandbox volumes, removing only
 // truly unused volumes individually.
 func TestVolumeUsersAndPruneProtectEngineVolumes(t *testing.T) {
 	dir := t.TempDir()
@@ -694,7 +628,6 @@ func TestQuitAndStopAllIncludeEngineContainers(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	set.StopTimeout = 5
 	_ = st.SaveSettings(set)
 
@@ -784,9 +717,8 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	_ = st.SaveSettings(set)
-	docker := recipes.WithSharedFolders(recipes.DockerEngine(), []string{"/Users/me"})
+	docker := dindSandbox()
 	_ = st.SaveSandboxes([]sandbox.Spec{docker})
 
 	var m *Model
@@ -808,46 +740,24 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 		return false
 	}
 
-	// Off: Docker Engine sandbox is stopped so Containers is closed, and
-	// Settings shows Shared folders controls and Docker Engine API copy.
-	if ggui.Peek(m.ContainersAccess) != ContainersStopped {
-		t.Fatalf("off: ContainersAccess = %v, want ContainersStopped", ggui.Peek(m.ContainersAccess))
+	// Containers is open with no sandbox of dockerd running: the engine is
+	// the app's own.
+	if ggui.Peek(m.ContainersAccess) != ContainersOpen {
+		t.Fatalf("ContainersAccess = %v, want ContainersOpen", ggui.Peek(m.ContainersAccess))
 	}
+
+	// Settings has neither an engine mode to choose nor folders to share
+	// with a sandbox, whatever a sandbox that runs dockerd is doing.
+	m.States.Set(map[string]sandbox.State{docker.ID: {Status: sandbox.Running}})
 	m.Go(PageSettings)
 	p.Frame()
-	if !shows("Add folder") {
-		t.Errorf("off: Settings missing Shared folders Add folder button")
-	}
-	if !shows("How the Docker Engine is reached") {
-		t.Errorf("off: Settings missing Docker Engine API caption")
-	}
-
-	// Turn experimental sandbox engine on: Containers opens immediately even with
-	// no running Docker Engine sandbox.
-	m.SetSandboxEngine(true)
-	p.Frame()
-	if ggui.Peek(m.ContainersAccess) != ContainersOpen {
-		t.Fatalf("on: ContainersAccess = %v, want ContainersOpen", ggui.Peek(m.ContainersAccess))
-	}
-
-	// Review item 4: Settings hides Shared folders picker with a short note,
-	// updates Engine API wording, and shows the running-engine note when active.
-	m.States.Set(map[string]sandbox.State{docker.ID: {Status: sandbox.Running}})
-	p.Frame()
-	if shows("Add folder") {
-		t.Errorf("on: Settings should hide Shared folders picker in sandbox-engine mode")
-	}
-	if !shows("Applies only to the Docker Engine sandbox") {
-		t.Errorf("on: Settings missing Shared folders disabled note:\n%s", p.Semantics())
+	for _, gone := range []string{"Add folder", "Engine mode", "Applies only to the Docker Engine sandbox", "Your Docker Engine sandbox is still running", "daemon.json"} {
+		if shows(gone) {
+			t.Errorf("Settings still shows %q:\n%s", gone, p.Semantics())
+		}
 	}
 	if !shows("How docker reaches GVX Desktop's sandbox engine") {
-		t.Errorf("on: Settings missing sandbox-engine Engine API caption:\n%s", p.Semantics())
-	}
-	if !shows("Engine mode") {
-		t.Errorf("Settings missing Engine mode selector:\n%s", p.Semantics())
-	}
-	if !shows("Your Docker Engine sandbox is still running") {
-		t.Errorf("Settings missing running Docker Engine note:\n%s", p.Semantics())
+		t.Errorf("Settings missing the Engine API caption:\n%s", p.Semantics())
 	}
 
 	// Containers page opens, shows containers, and Terminal tab shows the
@@ -862,7 +772,7 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 	m.ContainerDetail.Set(containerTerminalTab)
 	p.Frame()
 	if ggui.Peek(m.Page) != PageContainers {
-		t.Fatalf("Go(PageContainers) did not open page in sandbox-engine mode")
+		t.Fatalf("Go(PageContainers) did not open the page")
 	}
 	if !shows("Needs rungvx v0.20 or later") {
 		t.Errorf("Terminal tab missing v0.20 requirement message:\n%s", p.Semantics())
@@ -871,7 +781,7 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 	liveTerms := len(m.terms.set)
 	m.terms.mu.Unlock()
 	if liveTerms != 0 {
-		t.Errorf("Terminal tab started %d shell(s) in sandbox-engine mode", liveTerms)
+		t.Errorf("Terminal tab started %d shell(s)", liveTerms)
 	}
 
 	// Docker page shows the Sandbox Engine management view and builder status.
@@ -883,15 +793,15 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 		t.Errorf("Docker page missing sandbox engine view or builder state:\n%s", p.Semantics())
 	}
 
-	// Docker image explorer in sandbox-engine mode opens with the Docker source
-	// and does not block browsing behind an unsupported placeholder.
+	// The image explorer opens with the Docker source and does not block
+	// browsing behind an unsupported placeholder.
 	m.ExploreDockerImage(DockerImageRow{ID: "sha256:1234", Repository: "nginx", Tag: "alpine"}, ExploreFiles)
 	p.Frame()
 	if !shows("Image explorer") || !shows("nginx:alpine") {
-		t.Errorf("Explorer did not open in sandbox-engine mode:\n%s", p.Semantics())
+		t.Errorf("Explorer did not open:\n%s", p.Semantics())
 	}
 	if shows("Not supported in the sandbox engine") {
-		t.Errorf("Explorer should not show unsupported message in sandbox-engine mode:\n%s", p.Semantics())
+		t.Errorf("Explorer should not show unsupported message:\n%s", p.Semantics())
 	}
 
 	// Settings → Docker shows builder state (idle / running) and gvx-desktop builder status line.
@@ -903,7 +813,7 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 	if !shows("Image builder: idle") {
 		t.Errorf("Settings missing idle builder state:\n%s", p.Semantics())
 	}
-	if !shows("routes docker build through buildx (docker buildx install)") {
+	if !shows("docker build goes through buildx (docker buildx install)") {
 		t.Errorf("Settings missing buildx alias disclosure note:\n%s", p.Semantics())
 	}
 	if !shows("docker build uses the gvx-desktop builder for the gvx context.") {
@@ -920,7 +830,7 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 	}
 }
 
-func TestBuildxConfigureAndRestore(t *testing.T) {
+func TestBuildxConfigure(t *testing.T) {
 	// Ensure no accidental fallback to user's ~/.docker.
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	t.Setenv("BUILDX_CONFIG", t.TempDir())
@@ -929,7 +839,7 @@ func TestBuildxConfigureAndRestore(t *testing.T) {
 	wantEP := "unix://" + sock
 	dockerHost := "unix:///tmp/gvxd-test/docker.sock"
 
-	t.Run("fresh_create_and_select_then_restore", func(t *testing.T) {
+	t.Run("fresh_create_and_select", func(t *testing.T) {
 		dockerCfgDir := t.TempDir()
 		t.Setenv("DOCKER_CONFIG", dockerCfgDir)
 		t.Setenv("BUILDX_CONFIG", t.TempDir())
@@ -1001,32 +911,6 @@ func TestBuildxConfigureAndRestore(t *testing.T) {
 				t.Errorf("second call needlessly re-selected gvx context builder: %v", c)
 			}
 		}
-
-		// Restore switches back to recorded previous builder, clears per-endpoint default,
-		// and uninstalls the buildx alias because this app installed it.
-		calls = nil
-		clearPrev, clearAlias := restoreBuildx(context.Background(), "/usr/local/bin/docker", run, dockerHost, "my-prev", installedAlias)
-		if !clearPrev || !clearAlias {
-			t.Fatalf("restoreBuildx = (clearPrev=%v, clearAlias=%v), want (true, true)", clearPrev, clearAlias)
-		}
-		if curBuilder != "my-prev" || hostBuilder != "default" {
-			t.Fatalf("restored builders = (ctx=%q, host=%q), want (my-prev, default)", curBuilder, hostBuilder)
-		}
-		if got := dockerBuilderAlias(cfgPath); got != "" {
-			t.Fatalf("after restore: aliases.builder = %q, want empty", got)
-		}
-		var sawUninstall bool
-		for _, c := range calls {
-			if slices.Contains(c, "rm") {
-				t.Errorf("restoreBuildx must never delete builders: %v", c)
-			}
-			if strings.Join(c, " ") == "buildx uninstall" {
-				sawUninstall = true
-			}
-		}
-		if !sawUninstall {
-			t.Errorf("restoreBuildx did not run buildx uninstall; calls=%v", calls)
-		}
 	})
 
 	t.Run("alias_already_present_left_alone", func(t *testing.T) {
@@ -1075,57 +959,8 @@ func TestBuildxConfigureAndRestore(t *testing.T) {
 				t.Errorf("configureBuildx must not run buildx install when alias already present")
 			}
 		}
-
-		calls = nil
-		clearPrev, clearAlias := restoreBuildx(context.Background(), "/usr/local/bin/docker", run, dockerHost, prev, installedAlias)
-		if !clearPrev || clearAlias {
-			t.Fatalf("restoreBuildx = (clearPrev=%v, clearAlias=%v), want (true, false)", clearPrev, clearAlias)
-		}
-		for _, c := range calls {
-			if strings.Join(c, " ") == "buildx uninstall" {
-				t.Errorf("restoreBuildx must not run buildx uninstall when user already had alias")
-			}
-		}
 		if got := dockerBuilderAlias(cfgPath); got != "buildx" {
 			t.Fatalf("aliases.builder changed to %q, want buildx untouched", got)
-		}
-	})
-
-	t.Run("alias_changed_by_user_not_uninstalled", func(t *testing.T) {
-		dockerCfgDir := t.TempDir()
-		t.Setenv("DOCKER_CONFIG", dockerCfgDir)
-		t.Setenv("BUILDX_CONFIG", t.TempDir())
-		cfgPath := filepath.Join(dockerCfgDir, "config.json")
-		if err := os.WriteFile(cfgPath, []byte(`{"aliases":{"builder":"custom-builder"}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		var calls [][]string
-		run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			calls = append(calls, slices.Clone(args))
-			key := strings.Join(args, " ")
-			switch {
-			case key == "buildx version":
-				return []byte("v0.39.1"), nil
-			case key == "-H "+dockerHost+" buildx inspect":
-				return []byte("Name: default\n"), nil
-			case key == "context inspect gvx":
-				return nil, os.ErrNotExist
-			}
-			return nil, os.ErrInvalid
-		}
-
-		_, clearAlias := restoreBuildx(context.Background(), "/usr/local/bin/docker", run, dockerHost, "", true)
-		if !clearAlias {
-			t.Fatal("restoreBuildx should clear the recorded alias flag when alias no longer points to buildx")
-		}
-		for _, c := range calls {
-			if strings.Join(c, " ") == "buildx uninstall" {
-				t.Errorf("restoreBuildx must not uninstall a non-buildx alias: %v", c)
-			}
-		}
-		if got := dockerBuilderAlias(cfgPath); got != "custom-builder" {
-			t.Fatalf("aliases.builder = %q, want custom-builder untouched", got)
 		}
 	})
 
@@ -1217,17 +1052,9 @@ func TestBuildxConfigureAndRestore(t *testing.T) {
 			if got := dockerBuilderAlias(cfgPath); got != "buildx" {
 				t.Fatalf("after configureBuildx: aliases.builder = %q, want buildx", got)
 			}
-
-			_, clearAlias := restoreBuildx(context.Background(), cli, runCLI, dockerHost, "", installedAlias)
-			if !clearAlias {
-				t.Fatal("restoreBuildx did not report clearAlias=true")
-			}
-			if got := dockerBuilderAlias(cfgPath); got != "" {
-				t.Fatalf("after restoreBuildx: aliases.builder = %q, want empty", got)
-			}
 		})
 
-		// Case 2: alias already present -> left alone on off.
+		// Case 2: alias already present -> left alone.
 		t.Run("alias_present", func(t *testing.T) {
 			dockerCfg := t.TempDir()
 			buildxCfg := t.TempDir()
@@ -1242,14 +1069,6 @@ func TestBuildxConfigureAndRestore(t *testing.T) {
 			st, _, _, installedAlias := configureBuildx(context.Background(), cli, runCLI, sock, dockerHost, "")
 			if !st.Ready || installedAlias {
 				t.Fatalf("configureBuildx = (%+v, installedAlias=%v), want Ready + installedAlias=false", st, installedAlias)
-			}
-
-			_, clearAlias := restoreBuildx(context.Background(), cli, runCLI, dockerHost, "", installedAlias)
-			if clearAlias {
-				t.Fatal("restoreBuildx should report clearAlias=false when app did not install alias")
-			}
-			if got := dockerBuilderAlias(cfgPath); got != "buildx" {
-				t.Fatalf("after restoreBuildx: aliases.builder = %q, want buildx preserved", got)
 			}
 		})
 	})

@@ -30,7 +30,6 @@ func TestAmd64BuilderSwitchGatingAndRequirementsUI(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	_ = st.SaveSettings(set)
 
 	var m *Model
@@ -71,20 +70,7 @@ func TestAmd64BuilderSwitchGatingAndRequirementsUI(t *testing.T) {
 	})
 	p.Frame()
 
-	// 1. Sandbox engine off (compatibility mode): switch is disabled with caption.
-	if !switchDisabled() {
-		t.Error("switch should be disabled while SandboxEngine is off")
-	}
-	if !shows("Requires the default sandbox engine. Switch off compatibility mode in Settings → Docker.") {
-		t.Errorf("missing compatibility mode caption:\n%s", p.Semantics())
-	}
-	m.SetAmd64Builds(true)
-	if ggui.Peek(m.Settings).Amd64Builds {
-		t.Error("SetAmd64Builds(true) should be ignored while SandboxEngine is off")
-	}
-
-	// 2. Sandbox engine on, Rosetta missing: switch stays disabled and offers Install Rosetta + CLI fallback.
-	m.SetSandboxEngine(true)
+	// 1. Rosetta missing: switch stays disabled and offers Install Rosetta + CLI fallback.
 	m.Amd64Check.Set(Amd64CheckState{
 		Checked: true,
 		Result: vmhelper.CheckResult{
@@ -109,7 +95,7 @@ func TestAmd64BuilderSwitchGatingAndRequirementsUI(t *testing.T) {
 		t.Error("SetAmd64Builds(true) should be ignored when Rosetta is missing")
 	}
 
-	// 3. Not Apple silicon: switch disabled and feature marked unavailable.
+	// 2. Not Apple silicon: switch disabled and feature marked unavailable.
 	m.Amd64Check.Set(Amd64CheckState{
 		Checked: true,
 		Result: vmhelper.CheckResult{
@@ -125,7 +111,7 @@ func TestAmd64BuilderSwitchGatingAndRequirementsUI(t *testing.T) {
 		t.Errorf("missing unavailable message:\n%s", p.Semantics())
 	}
 
-	// 4. macOS < 13: switch disabled and version requirement shown.
+	// 3. macOS < 13: switch disabled and version requirement shown.
 	m.Amd64Check.Set(Amd64CheckState{
 		Checked: true,
 		Result: vmhelper.CheckResult{
@@ -143,7 +129,7 @@ func TestAmd64BuilderSwitchGatingAndRequirementsUI(t *testing.T) {
 		t.Errorf("missing macOS 13 requirement text:\n%s", p.Semantics())
 	}
 
-	// 5. All requirements met: switch enabled; turning on shows status, download progress, disk size, buildx node.
+	// 4. All requirements met: switch enabled; turning on shows status, download progress, disk size, buildx node.
 	m.Amd64Check.Set(Amd64CheckState{
 		Checked: true,
 		Result: vmhelper.CheckResult{
@@ -205,7 +191,6 @@ func TestAmd64BuilderToggleWiringAndLifecycle(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 
 	var m *Model
@@ -296,25 +281,14 @@ func TestAmd64BuilderToggleWiringAndLifecycle(t *testing.T) {
 	}
 	fake.mu.Unlock()
 
-	// Turning sandbox engine OFF leaves Settings.Amd64Builds ON and calls syncAmd64Node(false).
-	m.SetSandboxEngine(false)
-	waitForSync(2)
-	if !ggui.Peek(m.Settings).Amd64Builds {
-		t.Error("turning SandboxEngine off cleared Settings.Amd64Builds")
-	}
-
-	// Turning sandbox engine back ON with Amd64Builds already ON calls SetAmd64(non-nil) and syncAmd64Node(true).
-	m.SetSandboxEngine(true)
-	waitForSync(3)
-
 	// Toggle Amd64Builds OFF: SetAmd64(nil) then syncAmd64Node(false).
 	m.SetAmd64Builds(false)
-	waitForSync(4)
+	waitForSync(2)
 
 	syncMu.Lock()
 	gotSync := slices.Clone(syncCalls)
 	syncMu.Unlock()
-	wantSync := []bool{true, false, true, false}
+	wantSync := []bool{true, false}
 	if !slices.Equal(gotSync, wantSync) {
 		t.Fatalf("syncAmd64Node calls = %v, want %v", gotSync, wantSync)
 	}
@@ -401,7 +375,6 @@ func TestForeignArchImageBadgeAndNoRunAction(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 
 	var m *Model
@@ -469,7 +442,6 @@ func TestForeignArchSameTagNotMarkedInUseAndRemovable(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 	sb := sandbox.Spec{ID: "sb1", Name: "my-app", Image: "app:latest"}
 	_ = st.SaveSandboxes([]sandbox.Spec{sb})
@@ -511,7 +483,7 @@ func TestForeignArchSameTagNotMarkedInUseAndRemovable(t *testing.T) {
 	if got := sandboxImageUsers(ggui.Peek(m.Rows), foreignRow); len(got) != 0 {
 		t.Errorf("sandboxImageUsers(foreign) = %v, want empty", got)
 	}
-	if got := dockerImageAllUsers(ctrs, ggui.Peek(m.Rows), true, foreignRow); len(got) != 0 {
+	if got := dockerImageAllUsers(ctrs, ggui.Peek(m.Rows), foreignRow); len(got) != 0 {
 		t.Errorf("dockerImageAllUsers(foreign) = %v, want empty", got)
 	}
 
@@ -565,7 +537,6 @@ func TestForeignArchRemoveAndPushUsePlatform(t *testing.T) {
 	st := store.Store{Dir: dir}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = true
 	_ = st.SaveSettings(set)
 	reg := recipes.ImageRegistry()
 	reg.ID = "reg1"

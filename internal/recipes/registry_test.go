@@ -3,7 +3,6 @@ package recipes
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -23,9 +22,6 @@ func TestImageRegistry(t *testing.T) {
 	}
 	if addr, ok := HostAddress(r, 5000); !ok || addr != "127.0.0.1:5001" {
 		t.Errorf("reached at %q", addr)
-	}
-	if got := DockerEngine().Command; got != "--tls=false" || !HasDockerConfig(DockerEngine()) {
-		t.Errorf("dockerd %q", got)
 	}
 	if got := KubernetesNode().Command; !strings.HasSuffix(got, " --private-registry=/output/registries.yaml") {
 		t.Errorf("k3s %q", got)
@@ -51,102 +47,31 @@ mirrors:
 // A sandbox saved before the registry is brought to it, once, and keeps
 // everything else of it.
 func TestUpgrade(t *testing.T) {
-	old := DockerEngine()
-	old.Mounts = slices.DeleteFunc(old.Mounts, isDockerConfigMount) // saved before daemon.json
-	old.Command = "--tls=false --debug --insecure-registry=host.docker.internal:5001"
-	old.Memory = "4g"
-	up, changed := Upgrade(old)
-	if !changed || up.Command != "--tls=false --debug" || up.Memory != "4g" || !HasDockerConfig(up) {
-		t.Errorf("engine: %v %q %+v", changed, up.Command, up.Mounts)
+	// The Docker Engine recipe is no more: its sandbox becomes one of the
+	// user's own, with everything it had, once.
+	old := sandbox.Spec{
+		ID: "e", Name: "docker-engine", Image: "docker:dind", Command: "--tls=false --debug", Memory: "4g",
+		Ports:  []string{"unix:~/.gvx/engine/dockerd.sock:2375", "127.0.0.1:9000-9019:9000-9019"},
+		Mounts: []sandbox.Mount{{Type: sandbox.MountVolume, Source: "gvx-docker", Target: "/var/lib/docker"}},
+		Recipe: Docker, ExtraArgs: "-auto-publish",
 	}
-	if old.Command != "--tls=false --debug --insecure-registry=host.docker.internal:5001" || HasDockerConfig(old) {
+	up, changed := Upgrade(old)
+	if !changed || up.Recipe != "" {
+		t.Fatalf("engine: changed %v, recipe %q", changed, up.Recipe)
+	}
+	want := old.Clone()
+	want.Recipe = ""
+	if !up.Equal(want) {
+		t.Errorf("engine: more than its recipe changed:\n got %+v\nwant %+v", up, want)
+	}
+	if old.Recipe != Docker {
 		t.Error("the sandbox given was changed")
 	}
 	if _, changed := Upgrade(up); changed {
 		t.Error("upgraded twice")
 	}
-	if _, changed := Upgrade(DockerEngine()); changed {
-		t.Error("a new engine was upgraded")
-	}
-	before := DockerEngine()
-	before.ExtraArgs = "--tune a=b"
-	if up, changed := Upgrade(before); !changed || up.ExtraArgs != "--tune a=b -auto-publish" || up.Command != before.Command {
-		t.Errorf("auto-publish: %v %q", changed, up.ExtraArgs)
-	}
-	before.ExtraArgs = "-auto-publish=false"
-	if _, changed := Upgrade(before); changed {
-		t.Error("auto-publish turned off by hand was turned on")
-	}
-	// A registry flag of the user's own stays; daemon.json then leaves the
-	// insecure registries to the command line.
-	two := old
-	two.Command = "--insecure-registry host.docker.internal:5001"
-	if up, changed := Upgrade(two); !changed || up.Command != two.Command || !insecureRegistryFlagged(up) {
-		t.Errorf("the flag in two words: %v %q", changed, up.Command)
-	}
-
-	// Old unix and TCP API publishes migrate to the app-private backend socket,
-	// keeping every other port and setting untouched, and upgrading again is a no-op.
-	for _, tc := range []struct {
-		name     string
-		port     string
-		wantTCP  bool
-		wantPort int
-	}{
-		{"old unix", "unix:~/.gvx/docker.sock:2375", false, DefaultDockerPort},
-		{"old unix with whitespace", "  unix:~/.gvx/docker.sock:2375  ", false, DefaultDockerPort},
-		{"old tcp ip:host:guest", "127.0.0.1:2375:2375", true, 2375},
-		{"old tcp custom port", "127.0.0.1:23750:2375", true, 23750},
-		{"old tcp with /tcp and whitespace", "  127.0.0.1:23750:2375/tcp  ", true, 23750},
-		{"host:guest", "23750:2375", true, 23750},
-		{"host:guest/tcp", "23750:2375/tcp", true, 23750},
-		{"guest only", "2375", true, 2375},
-		{"guest only /tcp", "2375/tcp", true, 2375},
-		{"ip:guest", "127.0.0.1:2375", true, 2375},
-		{"ipv6 ip:guest", "[::1]:2375", true, 2375},
-		{"ipv6 ip:host:guest", "[::1]:23751:2375", true, 23751},
-	} {
-		orig := DockerEngine()
-		orig.Memory = "3g"
-		orig.Ports = []string{"127.0.0.1:8080:80", tc.port, "127.0.0.1:9000-9019:9000-9019"}
-		api, ok := LegacyDockerAPI(orig)
-		if !ok || api.TCP != tc.wantTCP || api.Port != tc.wantPort {
-			t.Errorf("%s: LegacyDockerAPI = (%+v, %v), want (TCP=%v, Port=%d)", tc.name, api, ok, tc.wantTCP, tc.wantPort)
-		}
-		up, changed := Upgrade(orig)
-		if !changed {
-			t.Errorf("%s: not upgraded", tc.name)
-			continue
-		}
-		if len(up.Ports) != 3 || up.Ports[0] != "127.0.0.1:8080:80" || up.Ports[1] != DockerBackendPublish || up.Ports[2] != "127.0.0.1:9000-9019:9000-9019" {
-			t.Errorf("%s: ports = %v", tc.name, up.Ports)
-		}
-		if up.Memory != "3g" {
-			t.Errorf("%s: memory changed to %q", tc.name, up.Memory)
-		}
-		if orig.Ports[1] != tc.port {
-			t.Errorf("%s: caller spec was mutated: %v", tc.name, orig.Ports)
-		}
-		if _, again := Upgrade(up); again {
-			t.Errorf("%s: upgraded twice", tc.name)
-		}
-	}
-
-	// Non-API ports (UDP, ranges containing 2375) are not misidentified, and a
-	// Docker Engine spec missing any API publish has DockerBackendPublish prepended.
-	for _, nonAPI := range []string{"127.0.0.1:2375:2375/udp", "2375/udp", "127.0.0.1:2370-2380:2370-2380"} {
-		spec := DockerEngine()
-		spec.Ports = []string{nonAPI, "127.0.0.1:9000-9019:9000-9019"}
-		if api, ok := LegacyDockerAPI(spec); ok {
-			t.Errorf("%s: unexpectedly recognized as Docker API: %+v", nonAPI, api)
-		}
-		up, changed := Upgrade(spec)
-		if !changed || len(up.Ports) != 3 || up.Ports[0] != DockerBackendPublish || up.Ports[1] != nonAPI {
-			t.Errorf("%s: missing API port upgrade = (%v, %v)", nonAPI, changed, up.Ports)
-		}
-		if _, again := Upgrade(up); again {
-			t.Errorf("%s: upgraded twice", nonAPI)
-		}
+	if grace, ok := StopGrace(up, 15); ok || grace != 0 {
+		t.Errorf("it stops as a recipe's sandbox still: %v %v", grace, ok)
 	}
 
 	k3s := WithServiceLB(KubernetesNode(), true)
@@ -201,9 +126,8 @@ func TestPrepare(t *testing.T) {
 	old := mine.Clone()
 	old.Command = "server"
 	Prepare(old)
-	engine := DockerEngine()
-	engine.Mounts = append(engine.Mounts, sandbox.Mount{Type: sandbox.MountBind, Source: other, Target: "/output"})
-	Prepare(engine)
+	plain := sandbox.Spec{Image: "alpine", Mounts: []sandbox.Mount{{Type: sandbox.MountBind, Source: other, Target: "/output"}}}
+	Prepare(plain)
 	if _, err := os.Stat(other); !os.IsNotExist(err) {
 		t.Errorf("a file was written where none is asked for: %v", err)
 	}

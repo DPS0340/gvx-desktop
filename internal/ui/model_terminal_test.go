@@ -12,7 +12,7 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
+	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/term"
@@ -137,13 +137,12 @@ func TestAKubectlShell(t *testing.T) {
 func TestAContainerTerminalLivesWithItsTab(t *testing.T) {
 	dir := t.TempDir()
 	st := store.Store{Dir: dir}
-	docker := recipes.DockerEngine()
+	docker := dindSandbox()
 	if err := st.SaveSandboxes([]sandbox.Spec{docker}); err != nil {
 		t.Fatal(err)
 	}
 	set := store.DefaultSettings()
 	set.Language = LangEnglish
-	set.SandboxEngine = false
 	_ = st.SaveSettings(set)
 	var m *Model
 	p := ggui.ProbeBuilder(func() ggui.Widget { return ggui.Provide(ggui.ReducedMotionKey, true, Build(m)) }, ggui.Sz(1200, 900))
@@ -154,6 +153,7 @@ func TestAContainerTerminalLivesWithItsTab(t *testing.T) {
 	})
 	defer p.Close()
 	p.Frame()
+	m.RungvFeatures.Set(rungv.Features{Control: true}) // a shell is an exec over the container's control socket
 	m.States.Set(map[string]sandbox.State{docker.ID: {Status: sandbox.Running}})
 	web := dockerapi.Container{ID: "3f2a9c1b7d4e5f60", Names: []string{"/web"}, Image: "nginx:alpine", State: "running"}
 	m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Items: []dockerapi.Container{web}})

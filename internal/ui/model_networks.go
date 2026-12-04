@@ -118,15 +118,13 @@ func (m *Model) LoadDockerNetworks() {
 		m.DockerNetworks.Set(Listing[dockerapi.Network]{})
 		return
 	}
-	if ggui.Peek(m.Settings).SandboxEngine {
-		if pe := ggui.Peek(m.DockerProxyErr); pe != "" {
-			m.DockerNetworks.Set(Listing[dockerapi.Network]{Loaded: true, Err: pe})
-			return
-		}
-		if seErr := ggui.Peek(m.SandboxEngineStatus).Err; seErr != "" {
-			m.DockerNetworks.Set(Listing[dockerapi.Network]{Loaded: true, Err: seErr})
-			return
-		}
+	if pe := ggui.Peek(m.DockerProxyErr); pe != "" {
+		m.DockerNetworks.Set(Listing[dockerapi.Network]{Loaded: true, Err: pe})
+		return
+	}
+	if seErr := ggui.Peek(m.SandboxEngineStatus).Err; seErr != "" {
+		m.DockerNetworks.Set(Listing[dockerapi.Network]{Loaded: true, Err: seErr})
+		return
 	}
 	if m.dockerNetworksLoading {
 		m.dockerNetworksAgain = true

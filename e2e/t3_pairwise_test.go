@@ -2449,7 +2449,7 @@ func TestT3_19_LoopbackTCPBearerFallbackSDKRoundtrip(t *testing.T) {
 			Arch:       "amd64",
 			Locale:     "en",
 			Theme:      "dark",
-			DockerMode: "dind",
+			DockerMode: "sandbox",
 		})
 	})
 	hostSrv := &http.Server{Handler: hostMux}

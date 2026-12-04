@@ -233,7 +233,6 @@ func (m *Model) ExploreDockerImage(img DockerImageRow, tab int) {
 		return
 	}
 	host := m.dockerBackendHost()
-	se := ggui.Peek(m.Settings).SandboxEngine
 	cacheDir := ggui.Peek(m.Engine).Info.LayerCacheDir
 	if cacheDir == "" {
 		cacheDir = rungv.ExpandHome(ggui.Peek(m.Settings).CacheDir)
@@ -262,7 +261,7 @@ func (m *Model) ExploreDockerImage(img DockerImageRow, tab int) {
 		})
 	}()
 
-	// Index image filesystem and layer history. In sandbox-engine mode, native
+	// Index image filesystem and layer history. Native
 	// images share rungv's EROFS cache (fast per-layer browsing via OpenGVX),
 	// with Docker API export fallback and history-only fallback for foreign
 	// architectures.
@@ -272,54 +271,10 @@ func (m *Model) ExploreDockerImage(img DockerImageRow, tab int) {
 			err       error
 			filesNote string
 		)
-		if se {
-			if !img.ForeignArch() && cacheDir != "" {
-				fs, err = imagefs.OpenGVX(cacheDir, img.ID, img.Digest)
-			}
-			if fs == nil && !img.ForeignArch() {
-				var last time.Time
-				fs, err = imagefs.OpenDocker(ctx, host, img.ID, func(n int) {
-					if now := time.Now(); now.Sub(last) > 120*time.Millisecond {
-						last = now
-						msg := tr("Indexing image… %d entries", n)
-						m.post(func() {
-							curGen, _ := m.explorer.getFS()
-							if curGen == gen {
-								m.ExploreProgress.Set(msg)
-							}
-						})
-					}
-				})
-			}
-			if fs == nil {
-				if ctx.Err() != nil {
-					return
-				}
-				layers := fetchDockerImageLayers(ctx, host, img.ID)
-				if img.ForeignArch() {
-					filesNote = tr("Browsing files is not available for linux/%s images yet. Layer history and inspect JSON are available.", img.Arch)
-				} else if len(layers) > 0 && err != nil {
-					filesNote = err.Error()
-				}
-				m.post(func() {
-					curGen, _ := m.explorer.getFS()
-					if curGen != gen {
-						return
-					}
-					m.ExploreLoading.Set(false)
-					m.ExploreProgress.Set("")
-					if filesNote != "" {
-						m.ExploreLayers.Set(layers)
-						m.ExploreFilesNote.Set(filesNote)
-						return
-					}
-					if err != nil {
-						m.ExploreErr.Set(err.Error())
-					}
-				})
-				return
-			}
-		} else {
+		if !img.ForeignArch() && cacheDir != "" {
+			fs, err = imagefs.OpenGVX(cacheDir, img.ID, img.Digest)
+		}
+		if fs == nil && !img.ForeignArch() {
 			var last time.Time
 			fs, err = imagefs.OpenDocker(ctx, host, img.ID, func(n int) {
 				if now := time.Now(); now.Sub(last) > 120*time.Millisecond {
@@ -333,19 +288,34 @@ func (m *Model) ExploreDockerImage(img DockerImageRow, tab int) {
 					})
 				}
 			})
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				m.post(func() {
-					curGen, _ := m.explorer.getFS()
-					if curGen == gen {
-						m.ExploreLoading.Set(false)
-						m.ExploreErr.Set(err.Error())
-					}
-				})
+		}
+		if fs == nil {
+			if ctx.Err() != nil {
 				return
 			}
+			layers := fetchDockerImageLayers(ctx, host, img.ID)
+			if img.ForeignArch() {
+				filesNote = tr("Browsing files is not available for linux/%s images yet. Layer history and inspect JSON are available.", img.Arch)
+			} else if len(layers) > 0 && err != nil {
+				filesNote = err.Error()
+			}
+			m.post(func() {
+				curGen, _ := m.explorer.getFS()
+				if curGen != gen {
+					return
+				}
+				m.ExploreLoading.Set(false)
+				m.ExploreProgress.Set("")
+				if filesNote != "" {
+					m.ExploreLayers.Set(layers)
+					m.ExploreFilesNote.Set(filesNote)
+					return
+				}
+				if err != nil {
+					m.ExploreErr.Set(err.Error())
+				}
+			})
+			return
 		}
 		if !m.explorer.setFS(gen, fs) {
 			return

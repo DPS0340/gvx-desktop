@@ -1789,21 +1789,7 @@ func (m *Model) isBusy(k string) bool {
 
 // setBusy marks or clears an in-flight mutation key k for reactive UI buttons.
 func (m *Model) setBusy(k string, on bool) {
-	m.BusyOps.Update(func(cur map[string]bool) map[string]bool {
-		if cur[k] == on {
-			return cur
-		}
-		next := maps.Clone(cur)
-		if next == nil {
-			next = map[string]bool{}
-		}
-		if on {
-			next[k] = true
-		} else {
-			delete(next, k)
-		}
-		return next
-	})
+	ggui.SetKeys(m.BusyOps, on, k)
 }
 
 // SaveDraft stores the editor's sandbox, and starts it with start.

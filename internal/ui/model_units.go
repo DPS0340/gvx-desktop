@@ -772,22 +772,12 @@ func (m *Model) unitsQuery() unitsQuery {
 
 // ToggleSource folds a source's rows away under its head, or back.
 func (m *Model) ToggleSource(scope string) {
-	folded := maps.Clone(ggui.Peek(m.SourceFolded))
-	if folded == nil {
-		folded = map[string]bool{}
-	}
-	folded[scope] = !folded[scope]
-	m.SourceFolded.Set(folded)
+	ggui.ToggleKey(m.SourceFolded, scope)
 }
 
 // ToggleNodePods folds the pods of a node away under its sandbox, or back.
 func (m *Model) ToggleNodePods(id string) {
-	folded := maps.Clone(ggui.Peek(m.NodeFolded))
-	if folded == nil {
-		folded = map[string]bool{}
-	}
-	folded[id] = !folded[id]
-	m.NodeFolded.Set(folded)
+	ggui.ToggleKey(m.NodeFolded, id)
 }
 
 // sandboxesPages are the pages the Sandboxes page stands for: itself, and

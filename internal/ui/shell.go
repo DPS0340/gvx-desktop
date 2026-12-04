@@ -605,19 +605,16 @@ func pullDialog(m *Model) ggui.Widget {
 	).Gap(6)
 
 	// 0: nothing searched, 1: results, 2: none found, 3: the search failed.
-	state := ggui.Combine(ggui.Combine(m.SearchResults, m.SearchFor, func(r []registry.Result, q string) int {
+	state := ggui.Combine3(m.SearchResults, m.SearchFor, m.SearchErr, func(r []registry.Result, q, err string) int {
 		switch {
+		case err != "":
+			return 3
 		case q == "":
 			return 0
 		case len(r) == 0:
 			return 2
 		}
 		return 1
-	}), m.SearchErr, func(s int, err string) int {
-		if err != "" {
-			return 3
-		}
-		return s
 	})
 	found := ggui.View(state, func(s int) ggui.Widget {
 		switch s {

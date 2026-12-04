@@ -207,8 +207,11 @@ license = "Apache-2.0"
 # ggui i18n check and extract to read their calls as i18n.T's: NAME, a
 # function or a method of any type called so, or pkg.Name, followed by
 # :POS when the message is not the first argument. As --func.
-# tr and trn are internal/ui's, and main reaches tr as ui.T.
+# tr and trn are internal/ui's, and main reaches them as ui.T and ui.TN.
 funcs = ["tr", "ui.T"]
 # Those like i18n.N: NAME, or NAME:ONE,OTHER when the singular and plural
 # forms are not the second and third arguments. As --plural.
-plurals = ["trn"]
+plurals = ["trn", "ui.TN"]
+# Packages outside the project whose messages the app's catalogs translate
+# too, by import path. As --package. The updater's dialog is ggui's.
+packages = ["github.com/ironpark/ggui/ship/updater"]

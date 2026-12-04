@@ -184,12 +184,11 @@ func tabBar(tabs ggui.Widget, tools ...ggui.Widget) ggui.Widget {
 }
 
 // tabHeadWidget is what a tab of a line strip shows: its title, and a
-// count after it where it has one. Under the pointer its title is the
-// text's color and a fill is behind it. Build one with tabHead.
+// count where there is one, with a fill behind it under the pointer. The
+// strip gives the title its color, and eases it toward the text's as the
+// pointer crosses. Build one with tabHead.
 type tabHeadWidget struct {
-	title    *widget.TextWidget
-	child    ggui.Widget
-	rest, fg color.Color // the title's color at rest, and under the pointer
+	child ggui.Widget
 }
 
 // tabHead is the head of a tab named title that counts count, where there
@@ -201,7 +200,7 @@ func tabHead(title string, count ggui.Readable[string]) ggui.Widget {
 	if count != nil {
 		cells = append(cells, widget.TextOf(count).Size(12).Color(colorDim).NoWrap())
 	}
-	return &tabHeadWidget{title: t, child: widget.Padding(widget.Row(cells...).Gap(6).Align(widget.AlignCenter), 4, 9)}
+	return &tabHeadWidget{child: widget.Padding(widget.Row(cells...).Gap(6).Align(widget.AlignCenter), 4, 9)}
 }
 
 // headTab is a tab showing content under a tabHead of its label.
@@ -217,10 +216,8 @@ func headTabs(tabs ggui.Widget) ggui.Widget {
 
 var tabHeadSlot = ggui.NewSlot[*ggui.Motion]("tab head")
 
-// Layout implements ggui.Widget. The strip gives the color of a tab at
-// rest, shown or not, as the text's.
+// Layout implements ggui.Widget.
 func (h *tabHeadWidget) Layout(c ggui.Constraints, env ggui.Env) ggui.Size {
-	h.rest, h.fg = env.Text().Color, uitheme.Of(env).Fg
 	return h.child.Layout(c, env)
 }
 
@@ -230,12 +227,8 @@ func (h *tabHeadWidget) Paint(dst *ggui.Canvas, r ggui.Rect) {
 	if at, ok := dst.Pointer(); ok && r.Contains(at) {
 		target = 1
 	}
-	k := dst.Ease(ggui.Anchor{Rect: r}, tabHeadSlot, target, hoverDuration)
-	if k > 0 {
+	if k := dst.Ease(ggui.Anchor{Rect: r}, tabHeadSlot, target, hoverDuration); k > 0 {
 		dst.FillRoundRect(r, 6, uitheme.Accent.Alpha(k))
-	}
-	if h.rest != nil && h.fg != nil {
-		h.title.Color(mixColor(h.rest, h.fg, k))
 	}
 	dst.Paint(h.child, r)
 }
@@ -558,7 +551,7 @@ func noticeStrip(col color.Color, title, text string, actions ...ggui.Widget) gg
 	cells := []ggui.Widget{
 		dot(col, stateDotSize),
 		widget.Text(title).Size(13).Weight(ggui.WeightSemibold).NoWrap(),
-		widget.Expanded(tip(widget.Text(text).Size(13).Color(colorGray).NoWrap().Ellipsis(), text)),
+		widget.Expanded(ui.OverflowTooltip(widget.Text(text).Size(13).Color(colorGray).NoWrap().Ellipsis())),
 	}
 	cells = append(cells, actions...)
 	return widget.Column(

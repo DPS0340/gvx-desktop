@@ -135,7 +135,7 @@ func servicesTable(m *Model) ggui.Widget {
 				if s == "" {
 					return dimText("—").Size(13)
 				}
-				return tip(ui.Mono(s).Size(12).Color(colorGray).NoWrap().Ellipsis(), s)
+				return ui.OverflowTooltip(ui.Mono(s).Size(12).Color(colorGray).NoWrap().Ellipsis())
 			})
 		}},
 		{title: tr("On this computer"), col: listCol{width: 196}, cell: func(r ggui.Readable[S]) ggui.Widget {

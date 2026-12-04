@@ -7,8 +7,8 @@ import (
 	uitheme "github.com/ironpark/ggui/ui/theme"
 )
 
-// panelColorKey is the theme's color of the panel a page is set into.
-var panelColorKey = uitheme.CSSColor("panel")
+// panelVar is the theme's color of the panel a page is set into.
+var panelVar = uitheme.Var("panel")
 
 // The window is one surface, the chrome, that the header and the sidebar
 // share, with the page a panel set into it a shade apart. A theme that is
@@ -16,7 +16,7 @@ var panelColorKey = uitheme.CSSColor("panel")
 // color: the page's background stands in.
 var (
 	colorChrome color.Color = uitheme.Sidebar
-	colorPanel  color.Color = uitheme.Var("panel").Or(uitheme.Bg)
+	colorPanel  color.Color = panelVar.Or(uitheme.Bg)
 )
 
 // The app's own colors beside the theme's: text a step quieter than the
@@ -24,14 +24,14 @@ var (
 // page, as the details sheet; and the fill of the row or the item that is
 // chosen.
 var (
-	dimColorKey    = uitheme.CSSColor("dim")
-	sheetColorKey  = uitheme.CSSColor("sheet")
-	strongColorKey = uitheme.CSSColor("strong")
+	dimVar    = uitheme.Var("dim")
+	sheetVar  = uitheme.Var("sheet")
+	strongVar = uitheme.Var("strong")
 
-	colorDim   color.Color = uitheme.Var("dim").Or(uitheme.MutedFg)
-	colorSheet color.Color = uitheme.Var("sheet").Or(uitheme.Popover)
+	colorDim   color.Color = dimVar.Or(uitheme.MutedFg)
+	colorSheet color.Color = sheetVar.Or(uitheme.Popover)
 	// colorStrong is a line meant to be seen: a dashed frame, a grip.
-	colorStrong color.Color = uitheme.Var("strong").Or(uitheme.InputBorder)
+	colorStrong color.Color = strongVar.Or(uitheme.InputBorder)
 	// colorLine is the line around a control, a step stronger than the
 	// hairline between rows.
 	colorLine color.Color = uitheme.InputBorder
@@ -41,13 +41,13 @@ var (
 // out: blue, orange, aqua, yellow, magenta. Each theme has its own steps of
 // them, picked for its surface.
 var (
-	seriesKeys  = [...]ggui.EnvKey[color.Color]{uitheme.CSSColor("series-1"), uitheme.CSSColor("series-2"), uitheme.CSSColor("series-3"), uitheme.CSSColor("series-4"), uitheme.CSSColor("series-5")}
+	seriesVars  = [...]uitheme.Color{uitheme.Var("series-1"), uitheme.Var("series-2"), uitheme.Var("series-3"), uitheme.Var("series-4"), uitheme.Var("series-5")}
 	seriesDark  = [...]uint32{0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b}
 	seriesLight = [...]uint32{0x257de0, 0xf47230, 0x00b894, 0xf2a600, 0xee7fac}
 
 	colorSeries = [...]color.Color{
-		uitheme.Var("series-1").Or(colorBlue), uitheme.Var("series-2").Or(colorAmber), uitheme.Var("series-3").Or(colorGreen),
-		uitheme.Var("series-4").Or(colorAmber), uitheme.Var("series-5").Or(colorRed),
+		seriesVars[0].Or(colorBlue), seriesVars[1].Or(colorAmber), seriesVars[2].Or(colorGreen),
+		seriesVars[3].Or(colorAmber), seriesVars[4].Or(colorRed),
 	}
 )
 
@@ -74,10 +74,10 @@ func Themes() (dark, light *uitheme.Theme) {
 	dark.Muted, dark.Accent, dark.SidebarAccent = rgb(0x18181b), rgb(0x18181b), rgb(0x18181b)
 	dark.Secondary = rgb(0x1f1f23)
 	dark.MutedFg = rgb(0xa1a1aa)
-	dark = dark.Set(panelColorKey, color.Color(rgb(0x0e0e11))).
-		Set(dimColorKey, color.Color(rgb(0x8e8e98))).
-		Set(sheetColorKey, color.Color(rgb(0x121214))).
-		Set(strongColorKey, color.Color(rgb(0x3f3f46)))
+	dark = dark.SetColor(panelVar, rgb(0x0e0e11)).
+		SetColor(dimVar, rgb(0x8e8e98)).
+		SetColor(sheetVar, rgb(0x121214)).
+		SetColor(strongVar, rgb(0x3f3f46))
 	light = preset.Light().Clone()
 	compact(light)
 	light.Sidebar = rgb(0xf4f4f5)
@@ -85,13 +85,13 @@ func Themes() (dark, light *uitheme.Theme) {
 	light.Border, light.SidebarBorder, light.InputBorder = rgb(0xe9e9ec), rgb(0xe9e9ec), rgb(0xd4d4d8)
 	light.Muted, light.Accent, light.SidebarAccent = rgb(0xf4f4f5), rgb(0xf1f1f3), rgb(0xe8e8eb)
 	light.MutedFg = rgb(0x63636b)
-	light = light.Set(panelColorKey, color.Color(rgb(0xffffff))).
-		Set(dimColorKey, color.Color(rgb(0x7c7c85))).
-		Set(sheetColorKey, color.Color(rgb(0xffffff))).
-		Set(strongColorKey, color.Color(rgb(0xc4c4cc)))
-	for i, key := range seriesKeys {
-		dark = dark.Set(key, color.Color(rgb(seriesDark[i])))
-		light = light.Set(key, color.Color(rgb(seriesLight[i])))
+	light = light.SetColor(panelVar, rgb(0xffffff)).
+		SetColor(dimVar, rgb(0x7c7c85)).
+		SetColor(sheetVar, rgb(0xffffff)).
+		SetColor(strongVar, rgb(0xc4c4cc))
+	for i, series := range seriesVars {
+		dark = dark.SetColor(series, rgb(seriesDark[i]))
+		light = light.SetColor(series, rgb(seriesLight[i]))
 	}
 	return dark, light
 }

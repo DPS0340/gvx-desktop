@@ -269,15 +269,9 @@ func TestAppUpdateControllerSignedFeedAndHooks(t *testing.T) {
 
 	waitFor := func(cond func() bool, msg string) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			p.Frame()
-			if cond() {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		if !p.WaitFor(cond, 5*time.Second) {
+			t.Fatalf("timed out waiting for %s", msg)
 		}
-		t.Fatalf("timed out waiting for %s", msg)
 	}
 
 	// 1. Quiet check surfaces the Dashboard banner WITHOUT popping the modal dialog.

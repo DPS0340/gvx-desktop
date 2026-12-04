@@ -89,7 +89,7 @@ func ingressesSection(m *Model) ggui.Widget {
 				if h == "" {
 					return dimText("*").Size(13)
 				}
-				return tip(ui.Mono(h).Size(12).Color(colorGray).NoWrap().Ellipsis(), h)
+				return ui.OverflowTooltip(ui.Mono(h).Size(12).Color(colorGray).NoWrap().Ellipsis())
 			})
 		}},
 		{title: tr("Backends"), col: listCol{flex: 1.3}, cell: func(r ggui.Readable[I]) ggui.Widget {
@@ -97,7 +97,7 @@ func ingressesSection(m *Model) ggui.Widget {
 				if b == "" {
 					return dimText("—").Size(13)
 				}
-				return tip(ui.Mono(b).Size(12).Color(colorGray).NoWrap().Ellipsis(), b)
+				return ui.OverflowTooltip(ui.Mono(b).Size(12).Color(colorGray).NoWrap().Ellipsis())
 			})
 		}},
 		{title: tr("Address"), col: listCol{width: 120}, cell: func(r ggui.Readable[I]) ggui.Widget {

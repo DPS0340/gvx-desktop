@@ -464,9 +464,9 @@ func buildRow(m *Model, l buildLine) ggui.Widget {
 	if l.Child {
 		nameCell = append(nameCell, widget.Box().Width(14))
 	}
-	nameCell = append(nameCell, buildStateMark(r.State(), 14), widget.Flexible(widget.Text(name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()))
+	nameCell = append(nameCell, buildStateMark(r.State(), 14), widget.Shrinkable(widget.Text(name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()))
 	if sub != "" {
-		nameCell = append(nameCell, widget.Flexible(dimText(sub)))
+		nameCell = append(nameCell, widget.Shrinkable(dimText(sub)))
 	}
 	if r.Warnings > 0 {
 		nameCell = append(nameCell, warningsMark(r.Warnings))
@@ -498,8 +498,8 @@ func buildRunRow(m *Model, l buildLine) ggui.Widget {
 	title := "Compose · " + project
 	nameCell := []ggui.Widget{
 		buildStateMark(state, 14),
-		widget.Flexible(widget.Text(project).Size(13).Weight(ggui.WeightSemibold).NoWrap().Ellipsis()),
-		widget.Flexible(dimText("Compose · " + trn(len(l.Run), "%d service", "%d services"))),
+		widget.Shrinkable(widget.Text(project).Size(13).Weight(ggui.WeightSemibold).NoWrap().Ellipsis()),
+		widget.Shrinkable(dimText("Compose · " + trn(len(l.Run), "%d service", "%d services"))),
 	}
 	if all.Warnings > 0 {
 		nameCell = append(nameCell, warningsMark(all.Warnings))
@@ -825,7 +825,7 @@ func buildResult(m *Model, r buildhist.Record) ggui.Widget {
 // that copies all of it.
 func copyLine(m *Model, text, what string) ggui.Widget {
 	return widget.Row(
-		widget.Expanded(tip(ui.Mono(text).Size(12).NoWrap().Ellipsis(), text)),
+		widget.Expanded(ui.OverflowTooltip(ui.Mono(text).Size(12).NoWrap().Ellipsis())),
 		iconButton(lucide.Copy, tr("Copy %s", what), func() { m.Copy(text, what) }),
 	).Gap(8).Align(widget.AlignCenter)
 }
@@ -891,10 +891,6 @@ type stepLine struct {
 	From, To float64 // where it ran in the build's time, as shares of it
 	Open     bool
 }
-
-// maxStepLines is how many lines of a step's output show under its row;
-// the plain view has all of them.
-const maxStepLines = 300
 
 func buildLogs(m *Model, detail ggui.Readable[buildhist.Detail]) ggui.Widget {
 	plain := ggui.Bind(func() string {
@@ -995,13 +991,17 @@ func buildSteps(m *Model, detail ggui.Readable[buildhist.Detail], view ggui.Widg
 		}), func(l stepLine) ggui.Widget { return stepRow(m, l) })
 		open := ggui.Map(it.Value, func(l stepLine) bool { return l.Open })
 		out := ggui.If(open, func() ggui.Widget {
-			return ggui.View(ggui.Map(it.Value, stepOutput), func(text string) ggui.Widget {
-				var body ggui.Widget = ui.Mono(text).Size(12).Selectable()
-				if text == "" {
-					body = ui.Caption(tr("This step wrote no output.")).Size(12)
+			lines := ggui.Map(it.Value, stepOutput).WithEqual(slices.Equal[[]string])
+			// Every line the step wrote: only those in view are built,
+			// and a selection runs across them.
+			body := ggui.View(ggui.Map(lines, func(l []string) bool { return len(l) == 0 }), func(none bool) ggui.Widget {
+				if none {
+					return ui.Caption(tr("This step wrote no output.")).Size(12)
 				}
-				return widget.Box(widget.Box(body).Pad(8, 12).Radius(6).Fill(colorSurfaceInset)).Pad(2, 0, 8, stepGutter+stepCols[0].width+colGap)
+				return widget.Lines(lines, func(s string) []widget.TextSpan { return []widget.TextSpan{widget.Span(s)} }).
+					StyleKey(uitheme.MonoKey, uitheme.Default().Mono).Style(ggui.TextStyle{Size: 12}).Wrap(true)
 			})
+			return widget.Box(widget.Box(body).Pad(8, 12).Radius(6).Fill(colorSurfaceInset)).Pad(2, 0, 8, stepGutter+stepCols[0].width+colGap)
 		})
 		return widget.Column(head, out).Stretch()
 	}).Stretch()
@@ -1046,7 +1046,7 @@ func stepRow(m *Model, l stepLine) ggui.Widget {
 	}
 	cells := listCells(stepCols,
 		ui.Mono(fmt.Sprintf("#%d", l.N)).Size(11).Color(colorDim).NoWrap(),
-		tip(ui.Mono(s.Name).Size(12).NoWrap().Ellipsis(), s.Name),
+		ui.OverflowTooltip(ui.Mono(s.Name).Size(12).NoWrap().Ellipsis()),
 		mark,
 		tip(timeBar(l.From, l.To, kindColor(s.Kind)), kindText(s.Kind)+" · "+buildDuration(s.Elapsed)),
 		ui.Mono(took).Size(12).Color(colorGray).NoWrap(),
@@ -1055,38 +1055,42 @@ func stepRow(m *Model, l stepLine) ggui.Widget {
 		Lead(glyph(arrow, 13).Color(colorGray))
 }
 
-// stepOutput is what shows under a step's row: what it moved, the end of
+// stepOutput is the lines that show under a step's row: what it moved,
 // what it printed, and what it failed with.
-func stepOutput(l stepLine) string {
+func stepOutput(l stepLine) []string {
 	s := l.Step
-	var b strings.Builder
+	var out []string
 	for _, it := range s.Items {
-		b.WriteString(it.ID)
+		line := it.ID
 		switch {
 		case it.Total > 0:
-			fmt.Fprintf(&b, "  %s / %s", byteCount(it.Current), byteCount(it.Total))
+			line += fmt.Sprintf("  %s / %s", byteCount(it.Current), byteCount(it.Total))
 		case it.Current > 0:
-			fmt.Fprintf(&b, "  %s", byteCount(it.Current))
+			line += fmt.Sprintf("  %s", byteCount(it.Current))
 		}
-		b.WriteByte('\n')
+		out = append(out, line)
 	}
-	lines := strings.Split(strings.TrimRight(string(s.Log), "\n"), "\n")
-	if len(lines) > maxStepLines {
-		fmt.Fprintf(&b, "%s\n", tr("… %d earlier lines are in the plain text view", len(lines)-maxStepLines))
-		lines = lines[len(lines)-maxStepLines:]
-	}
-	for _, line := range lines {
-		// What a terminal would draw over is the last of it.
-		if at := strings.LastIndexByte(strings.TrimRight(line, "\r"), '\r'); at >= 0 {
-			line = line[at+1:]
+	if log := strings.TrimRight(string(s.Log), "\n"); log != "" {
+		for line := range strings.SplitSeq(log, "\n") {
+			// What a terminal would draw over is the last of it.
+			line = strings.TrimRight(line, "\r")
+			if at := strings.LastIndexByte(line, '\r'); at >= 0 {
+				line = line[at+1:]
+			}
+			out = append(out, line)
 		}
-		b.WriteString(strings.TrimRight(line, "\r"))
-		b.WriteByte('\n')
 	}
 	if s.Error != "" {
-		b.WriteString("ERROR: " + s.Error + "\n")
+		out = append(out, strings.Split("ERROR: "+strings.TrimSpace(s.Error), "\n")...)
 	}
-	return strings.TrimSpace(b.String())
+	// No empty lines before the first word or after the last.
+	for len(out) > 0 && strings.TrimSpace(out[0]) == "" {
+		out = out[1:]
+	}
+	for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+		out = out[:len(out)-1]
+	}
+	return out
 }
 
 func byteCount(n int64) string {
@@ -1348,7 +1352,7 @@ func spanRow(m *Model, l spanLine) ggui.Widget {
 		widget.Box().Width(float64(l.Node.Depth) * spanIndent),
 		arrow,
 		widget.Box().Size(7, 7).Radius(2).Fill(serviceColor(s.Service)),
-		widget.Expanded(tip(widget.Text(s.Name).Size(12).NoWrap().Ellipsis(), s.Name)),
+		widget.Expanded(ui.OverflowTooltip(widget.Text(s.Name).Size(12).NoWrap().Ellipsis())),
 	}
 	if s.Failed {
 		nameCells = append(nameCells, tip(glyph(lucide.CircleX, 12).Color(colorRed), tr("This span failed")))

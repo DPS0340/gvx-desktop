@@ -8,6 +8,7 @@ import (
 	"github.com/ironpark/ggui/icons/lucide"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/icons"
+	uitheme "github.com/ironpark/ggui/ui/theme"
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/recipes"
@@ -232,51 +233,50 @@ func logViewer(m *Model, lines ggui.Readable[[]sandbox.LogLine], empty string, a
 		}
 		return out
 	}).WithEqual(nil)
-	makeRow := func(l sandbox.LogLine, wrapped bool) ggui.Widget {
-		t := ui.Mono(l.Text).Size(12).Selectable()
-		if !wrapped {
-			t = t.NoWrap().Ellipsis()
-		}
+	// A line is its time, where it says one, and its words in the color
+	// of what wrote them.
+	line := func(l sandbox.LogLine) []widget.TextSpan {
+		text := widget.Span(l.Text)
 		switch l.Stream {
 		case sandbox.System:
-			t = t.Color(colorLink)
+			text = text.Color(colorLink)
 		case sandbox.Stderr:
 			lower := strings.ToLower(l.Text)
 			switch {
 			case hasProgramPrefix(l.Text, ":"):
-				t = t.Color(colorGray)
+				text = text.Color(colorGray)
 			case strings.Contains(lower, "[error]") || strings.Contains(lower, "error:") || strings.Contains(lower, "fatal") || strings.Contains(lower, "panic"):
-				t = t.Color(colorRed)
+				text = text.Color(colorRed)
 			case strings.Contains(lower, "[warn]") || strings.Contains(lower, "warning:"):
-				t = t.Color(colorAmber)
+				text = text.Color(colorAmber)
 			}
 		}
 		if l.Time.IsZero() {
 			// A line that does not say when it was written.
-			return widget.Row(widget.Expanded(t)).Align(widget.AlignStart)
+			return []widget.TextSpan{text}
 		}
-		return widget.Row(
-			ui.Mono(l.Time.Format("15:04:05")).Size(11).Color(colorGray).NoWrap(),
-			widget.Expanded(t),
-		).Gap(10).Align(widget.AlignStart)
+		return []widget.TextSpan{widget.Span(l.Time.Format("15:04:05") + "  ").Size(11).Color(colorGray), text}
 	}
-	list := ggui.View(wrap, func(wrapped bool) ggui.Widget {
-		each := widget.EachKeyed(shown, func(l sandbox.LogLine) int64 { return l.Seq }, func(row widget.EachItem[sandbox.LogLine]) ggui.Widget {
-			return makeRow(row.Initial(), wrapped)
-		}).Else(func() ggui.Widget {
+	none := ggui.Map(shown, func(l []sandbox.LogLine) bool { return len(l) == 0 })
+	list := ggui.View(ggui.Combine(wrap, none, func(wrapped, none bool) [2]bool { return [2]bool{wrapped, none} }), func(st [2]bool) ggui.Widget {
+		if st[1] {
 			return ggui.View(ggui.Map(filter, func(s string) bool { return strings.TrimSpace(s) != "" }), func(filtered bool) ggui.Widget {
 				if filtered {
-					return widget.Padding(ui.Caption(tr("No matching lines.")), 12)
+					return widget.Padding(ui.Caption(tr("No matching lines.")), 20, 12)
 				}
-				return widget.Padding(ui.Caption(empty), 12)
+				return widget.Padding(ui.Caption(empty), 20, 12)
 			})
-		})
-		if !wrapped {
-			each = each.ItemExtent(19)
-		} else {
-			each = each.Gap(2)
 		}
-		return widget.Scroll(widget.Padding(each, 8, 12)).FollowEnd()
+		// Only the lines in view are built, and a selection runs across
+		// them: a drag past the edge scrolls, and copying takes the
+		// lines out of view between its ends too.
+		var body ggui.Widget = widget.Padding(widget.LinesKeyed(shown, func(l sandbox.LogLine) int64 { return l.Seq }, line).
+			StyleKey(uitheme.MonoKey, uitheme.Default().Mono).Style(ggui.TextStyle{Size: 12}).Wrap(st[0]), 8, 12)
+		if !st[0] {
+			// A long line is scrolled to, not cut.
+			body = widget.Scroll(body).Horizontal()
+		}
+		return widget.Scroll(body).FollowEnd().Gutter()
 	})
 	clearFilter := ggui.If(ggui.Map(filter, func(s string) bool { return s != "" }), func() ggui.Widget {
 		return iconButton(lucide.X, tr("Clear the filter"), func() { filter.Set("") })

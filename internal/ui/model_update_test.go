@@ -105,15 +105,9 @@ func TestSelectAndInstallSpecificRungvRelease(t *testing.T) {
 
 	waitFor := func(desc string, cond func() bool) {
 		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			p.Frame()
-			if cond() {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		if !p.WaitFor(cond, 3*time.Second) {
+			t.Fatalf("timed out waiting for %s", desc)
 		}
-		t.Fatalf("timed out waiting for %s", desc)
 	}
 
 	m.CheckUpdate(true)
@@ -308,15 +302,9 @@ func TestInstallRungvWithGPUHandlesMissingRendererInRelease(t *testing.T) {
 
 	waitFor := func(desc string, cond func() bool) {
 		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			p.Frame()
-			if cond() {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		if !p.WaitFor(cond, 3*time.Second) {
+			t.Fatalf("timed out waiting for %s", desc)
 		}
-		t.Fatalf("timed out waiting for %s", desc)
 	}
 
 	m.CheckUpdate(true)

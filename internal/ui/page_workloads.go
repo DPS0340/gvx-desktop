@@ -136,7 +136,7 @@ func workloadsTable(m *Model) ggui.Widget {
 		}},
 		{title: tr("Images"), col: listCol{flex: 1}, cell: func(r ggui.Readable[W]) ggui.Widget {
 			return ggui.View(ggui.Map(r, func(w W) string { return strings.Join(w.Images, ", ") }), func(s string) ggui.Widget {
-				return tip(widget.Text(s).Size(13).Color(colorGray).NoWrap().Ellipsis(), s)
+				return ui.OverflowTooltip(widget.Text(s).Size(13).Color(colorGray).NoWrap().Ellipsis())
 			})
 		}},
 	}

@@ -72,15 +72,9 @@ func tapSem(t *testing.T, p *ggui.Probe, role ggui.Role, name string) {
 
 func waitUntil(t *testing.T, p *ggui.Probe, desc string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		p.Frame()
-		if cond() {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
+	if !p.WaitFor(cond, 4*time.Second) {
+		t.Fatalf("timed out waiting for %s", desc)
 	}
-	t.Fatalf("timed out waiting for %s", desc)
 }
 
 func TestBulkSelectCachedImages(t *testing.T) {

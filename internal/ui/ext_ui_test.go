@@ -306,15 +306,9 @@ func extUINewBlockProbe(t *testing.T, wFn func() ggui.Widget, size ggui.Size) *g
 
 func extUISettle(t *testing.T, p *ggui.Probe, cond func() bool, what string) {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
-	for time.Now().Before(deadline) {
-		p.Frame()
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !p.WaitFor(cond, 6*time.Second) {
+		t.Fatalf("timed out waiting for %s; semantics:\n%s", what, p.Semantics())
 	}
-	t.Fatalf("timed out waiting for %s; semantics:\n%s", what, p.Semantics())
 }
 
 func extUISemHasText(sem *ggui.SemTree, substr string) bool {

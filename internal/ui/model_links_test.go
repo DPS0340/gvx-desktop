@@ -291,13 +291,8 @@ func probeModel(t *testing.T, f *fakeDocker) (*Model, *ggui.Probe) {
 // until runs frames until cond holds, for work done in the background.
 func until(t *testing.T, p *ggui.Probe, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
-		p.Frame()
+	if !p.WaitFor(cond, 10*time.Second) {
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 

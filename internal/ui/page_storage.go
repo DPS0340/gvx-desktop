@@ -1200,7 +1200,7 @@ func volumesPage(m *Model) ggui.Widget {
 		nameWidget := ggui.View(ggui.Map(r, volKey), func(name string) ggui.Widget {
 			return widget.Row(
 				glyph(lucide.HardDrive, 15).Color(colorGray),
-				widget.Flexible(tip(widget.Text(name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis(), name)),
+				widget.Flexible(ui.OverflowTooltip(widget.Text(name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis())),
 			).Gap(8).Align(widget.AlignCenter)
 		})
 

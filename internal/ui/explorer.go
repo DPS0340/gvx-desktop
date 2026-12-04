@@ -215,9 +215,9 @@ func explorerEntryRow(m *Model, e imagefs.Entry, showLayer bool) ggui.Widget {
 	if e.Kind == imagefs.KindDir {
 		nameText = nameText.Weight(ggui.WeightMedium)
 	}
-	nameCol := []ggui.Widget{widget.Flexible(nameText)}
+	nameCol := []ggui.Widget{widget.Shrinkable(nameText)}
 	if e.Kind == imagefs.KindSymlink && e.Target != "" {
-		nameCol = append(nameCol, widget.Flexible(ui.Caption("→ "+e.Target).Size(11).NoWrap().Ellipsis()))
+		nameCol = append(nameCol, widget.Shrinkable(ui.Caption("→ "+e.Target).Size(11).NoWrap().Ellipsis()))
 	}
 	sizeStr := "—"
 	if e.Kind == imagefs.KindFile {
@@ -395,7 +395,7 @@ func explorerLayersView(m *Model) ggui.Widget {
 				if layer.Empty {
 					metaParts = append(metaParts, tr("empty"))
 				}
-				col := []ggui.Widget{tip(ui.Mono(cmd).Size(12).NoWrap().Ellipsis(), cmd)}
+				col := []ggui.Widget{ui.OverflowTooltip(ui.Mono(cmd).Size(12).NoWrap().Ellipsis())}
 				if len(metaParts) > 0 {
 					col = append(col, ui.Caption(strings.Join(metaParts, " · ")).Size(11).NoWrap())
 				}

@@ -6,10 +6,10 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.3
-	github.com/ironpark/ggfx v0.3.2
-	github.com/ironpark/ggui v0.13.1
+	github.com/ironpark/ggfx v0.4.0
+	github.com/ironpark/ggui v0.16.1
 	github.com/ironpark/ggui/icons/lucide v0.0.0-20261203121658-acf56e79f9bf
-	github.com/ironpark/ggwd v0.0.0-20261123092851-969c1988e18d
+	github.com/ironpark/ggwd v0.1.0
 	github.com/ironpark/gostty v0.0.0-20261108124048-de82fbcca291
 	github.com/ironpark/gvx-desktop-vm v0.2.0
 	github.com/ironpark/keychain v0.1.1
@@ -18,6 +18,7 @@ require (
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
+	google.golang.org/protobuf v1.36.11
 	z.gfire.dev/gvx v0.30.10032026113000
 )
 
@@ -37,5 +38,4 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
-	google.golang.org/protobuf v1.36.11 // indirect
 )

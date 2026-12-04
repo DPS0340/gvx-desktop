@@ -152,7 +152,7 @@ func TestTheBuildsPageShowsABuildAndItsTrace(t *testing.T) {
 	// Its failed step's output shows without asking.
 	m.BuildTab.Set(BuildLogs)
 	frames(p)
-	if !hasRow(p, "[1/1] RUN npm ci") || !shows(p, "npm error EUSAGE\nERROR: exit code: 1") {
+	if !hasRow(p, "[1/1] RUN npm ci") || !shows(p, "npm error EUSAGE") || !shows(p, "ERROR: exit code: 1") {
 		t.Fatalf("a failed build's logs:\n%s", p.Semantics())
 	}
 	m.BuildTab.Set(BuildSource)
@@ -178,13 +178,13 @@ func TestTheBuildsPageShowsABuildAndItsTrace(t *testing.T) {
 	// view is all of it as a terminal prints it.
 	m.BuildTab.Set(BuildLogs)
 	frames(p)
-	if !hasRow(p, "[app 2/2] RUN make") || shows(p, "compiling\nlinking") || !shows(p, "Cached") {
+	if !hasRow(p, "[app 2/2] RUN make") || shows(p, "compiling") || !shows(p, "Cached") {
 		t.Fatalf("logs:\n%s", p.Semantics())
 	}
 	f, _ = p.FindRole(ggui.RoleRow, "[app 2/2] RUN make")
 	p.Click(f.Center())
 	frames(p)
-	if !shows(p, "compiling\nlinking") {
+	if !shows(p, "compiling") || !shows(p, "linking") {
 		t.Fatalf("a step's output:\n%s", p.Semantics())
 	}
 	m.BuildPlain.Set(true)

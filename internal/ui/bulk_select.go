@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"maps"
-
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
 	"github.com/ironpark/ggui/ui"
@@ -15,37 +13,11 @@ func newBulkSelection() *ggui.StateValue[map[string]bool] {
 }
 
 func toggleSelectionKey(sel *ggui.StateValue[map[string]bool], key string, on bool) {
-	sel.Update(func(cur map[string]bool) map[string]bool {
-		next := maps.Clone(cur)
-		if on {
-			if next == nil {
-				next = map[string]bool{}
-			}
-			next[key] = true
-		} else if len(next) > 0 {
-			delete(next, key)
-		}
-		return next
-	})
+	ggui.SetKeys(sel, on, key)
 }
 
 func setSelectionKeys(sel *ggui.StateValue[map[string]bool], keys []string, on bool) {
-	sel.Update(func(cur map[string]bool) map[string]bool {
-		next := maps.Clone(cur)
-		if on {
-			if next == nil {
-				next = map[string]bool{}
-			}
-			for _, k := range keys {
-				next[k] = true
-			}
-		} else if len(next) > 0 {
-			for _, k := range keys {
-				delete(next, k)
-			}
-		}
-		return next
-	})
+	ggui.SetKeys(sel, on, keys...)
 }
 
 func clearSelection(sel *ggui.StateValue[map[string]bool]) {

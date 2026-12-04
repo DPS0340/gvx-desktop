@@ -231,6 +231,8 @@ func TestContainerUsageWhileThePageShows(t *testing.T) {
 		return append([]string(nil), asked...)
 	}
 
+	// A page that shows none of it: the Overview's tiles do.
+	m.Page.Set(PageSettings)
 	m.LoadContainerUsage()
 	p.Frame()
 	if len(took()) != 0 || ggui.Peek(m.ContainerUsage) != nil {
@@ -257,7 +259,7 @@ func TestContainerUsageWhileThePageShows(t *testing.T) {
 		t.Errorf("second asked %v", got)
 	}
 
-	m.Page.Set(PageDashboard)
+	m.Page.Set(PageSettings)
 	m.LoadContainerUsage()
 	p.Frame()
 	if ggui.Peek(m.ContainerUsage) != nil || m.containerStats != nil {
@@ -297,12 +299,12 @@ func TestSandboxUsageWhileThePageShows(t *testing.T) {
 
 // The table heads each Compose project with a row that folds its
 // containers away, and shows what each uses.
-func TestTheContainersTableGroupsProjects(t *testing.T) {
+func TestTheSandboxesTableGroupsSources(t *testing.T) {
 	m, p, _ := usageModel(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) })
 	m.Offline = true
 	m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Items: composeContainers()})
 	m.ContainerUsage.Set(map[string]Usage{"a1": {CPU: 3.2, HasCPU: true, Memory: 48 << 20}})
-	m.Go(PageContainers)
+	m.Go(PageSandboxes)
 	for range 4 {
 		p.Frame()
 	}
@@ -314,15 +316,15 @@ func TestTheContainersTableGroupsProjects(t *testing.T) {
 		}
 		return false
 	}
-	if !shows("Compose project shop") || !shows("shop-web-1") || !shows("1 of 2 running") || !shows("3.2%") || !shows("48.0 MiB") {
+	// A Compose project is no row of its own: its containers say theirs in
+	// the Source column, under Docker's head, which counts them all.
+	if shows("Compose project shop") || !shows("shop-web-1") || !shows("Compose · shop") || !shows("docker run") ||
+		!shows("4") || !shows("3.2%") || !shows("48.0 MiB") {
 		t.Fatalf("the table:\n%s", p.Semantics())
 	}
-	if !shows("Fold shop") {
+	if !shows("Fold Docker") {
 		t.Fatalf("no fold button:\n%s", p.Semantics())
 	}
-	m.ToggleProject("shop")
-	p.Frame()
-	p.Frame()
 	row := func(name string) bool {
 		for _, n := range p.Semantics().Nodes(ggui.RoleRow) {
 			if n.Name == name {
@@ -331,36 +333,66 @@ func TestTheContainersTableGroupsProjects(t *testing.T) {
 		}
 		return false
 	}
-	if row("shop-web-1") || !row("blog-db-1") || !shows("Unfold shop") || !row("Compose project shop") {
+	m.ToggleSource(ScopeDocker)
+	p.Frame()
+	p.Frame()
+	if row("shop-web-1") || row("blog-db-1") || !shows("Unfold Docker") || !row("Docker") {
 		t.Errorf("folded:\n%s", p.Semantics())
 	}
-	// Clicking a head leaves the container chosen and unfolds the project;
-	// its fold button folds and unfolds it without double-toggling.
-	m.SelectContainer("d4")
-	p.Frame()
-	f, ok := p.FindRole(ggui.RoleRow, "Compose project shop")
+	// Clicking a head unfolds its source and opens nothing in the sheet; its
+	// fold button folds and unfolds it without double-toggling.
+	f, ok := p.FindRole(ggui.RoleRow, "Docker")
 	if !ok {
 		t.Fatalf("no head:\n%s", p.Semantics())
 	}
 	p.Click(f.Center())
 	p.Frame()
 	p.Frame()
-	if got := ggui.Peek(m.Container).ID; got != "d4" {
-		t.Errorf("chosen %s after the head", got)
+	if got := ggui.Peek(m.Page); got != PageSandboxes || ggui.Peek(m.SheetOpen) {
+		t.Errorf("after the head: page %s, sheet open %v", got, ggui.Peek(m.SheetOpen))
 	}
 	if !row("shop-web-1") {
-		t.Errorf("clicking folded head did not unfold shop:\n%s", p.Semantics())
+		t.Errorf("clicking folded head did not unfold Docker:\n%s", p.Semantics())
 	}
-	p.Tap("Fold shop")
+	p.Tap("Fold Docker")
 	p.Frame()
 	p.Frame()
 	if row("shop-web-1") {
-		t.Errorf("Fold button did not fold shop:\n%s", p.Semantics())
+		t.Errorf("Fold button did not fold Docker:\n%s", p.Semantics())
 	}
-	p.Tap("Unfold shop")
+	p.Tap("Unfold Docker")
 	p.Frame()
 	p.Frame()
 	if !row("shop-web-1") {
 		t.Errorf("unfolded:\n%s", p.Semantics())
+	}
+
+	// The flat list has no heads, and says the source in full.
+	m.GroupSources.Set(false)
+	p.Frame()
+	p.Frame()
+	if row("Docker") || !shows("Docker · shop") || !row("migrate") {
+		t.Errorf("flat:\n%s", p.Semantics())
+	}
+
+	// A container's row opens it in the sheet, on the same page.
+	f, ok = p.FindRole(ggui.RoleRow, "blog-db-1")
+	if !ok {
+		t.Fatalf("no row:\n%s", p.Semantics())
+	}
+	p.Click(f.Center())
+	p.Frame()
+	p.Frame()
+	if got := ggui.Peek(m.Container).ID; got != "d4" || ggui.Peek(m.Page) != PageContainers {
+		t.Errorf("chosen %s on %s after the row", got, ggui.Peek(m.Page))
+	}
+	if !shows("Close the details") || !row("shop-web-1") {
+		t.Errorf("the sheet did not open beside the list:\n%s", p.Semantics())
+	}
+	p.Tap("Close the details")
+	p.Frame()
+	p.Frame()
+	if ggui.Peek(m.Page) != PageSandboxes || shows("Close the details") {
+		t.Errorf("the sheet did not close: page %s", ggui.Peek(m.Page))
 	}
 }

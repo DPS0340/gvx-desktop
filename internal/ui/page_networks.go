@@ -15,9 +15,16 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 )
 
-// networksPage lists the engine's networks as the Containers page lists
-// containers: a table to filter, and the chosen network under it with the
-// containers on it.
+// The states of the Networks page, past the engine's: dockerd did not
+// answer, it has yet to, or it has listed its networks.
+const (
+	networksFailed = iota + 1
+	networksLoading
+	networksListed
+)
+
+// networksPage lists the engine's networks: a table to filter, and the
+// chosen network under it with the containers on it.
 func networksPage(m *Model) ggui.Widget {
 	listing := m.DockerNetworks
 	summary := ui.CaptionOf(ggui.Map(listing, func(l Listing[dockerapi.Network]) string {
@@ -42,20 +49,20 @@ func networksPage(m *Model) ggui.Widget {
 		case a != ContainersOpen:
 			return netViewState{state: 0}
 		case l.Err != "":
-			return netViewState{state: containersFailed, err: l.Err}
+			return netViewState{state: networksFailed, err: l.Err}
 		case !l.Loaded:
-			return netViewState{state: containersLoading}
+			return netViewState{state: networksLoading}
 		}
-		return netViewState{state: containersListed}
+		return netViewState{state: networksListed}
 	})
 	body := ggui.View(state, func(s netViewState) ggui.Widget {
 		switch s.state {
 		case 0:
 			stage := ggui.Map(m.ContainersAccess, func(a ContainersAccess) int { return int(a) })
 			return ggui.View(gateOf(m, recipes.Docker, stage), func(g engineGate) ggui.Widget { return engineNotRunning(m, g, networksGate()) })
-		case containersFailed:
+		case networksFailed:
 			return ui.Alert(tr("Could not list networks"), s.err).Destructive().Icon(icons.Alert)
-		case containersLoading:
+		case networksLoading:
 			return widget.Row(ui.Spinner(), ui.Caption(tr("Loading networks…"))).Gap(8)
 		}
 		return networksSection(m)

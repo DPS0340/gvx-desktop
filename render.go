@@ -76,17 +76,30 @@ func renderAll(tmp, out, lang string) error {
 		{"dashboard", func(m *ui.Model) { m.Page.Set(ui.PageDashboard) }},
 		// The whole page, down to the recipes.
 		{"dashboard-whole", func(m *ui.Model) { m.Page.Set(ui.PageDashboard) }},
-		{"sandboxes-logs", func(m *ui.Model) { m.Page.Set(ui.PageSandboxes); m.Detail.Set(0) }},
-		{"sandboxes-connect", func(m *ui.Model) { m.Page.Set(ui.PageSandboxes); m.Detail.Set(1) }},
-		{"sandboxes-config", func(m *ui.Model) { m.Page.Set(ui.PageSandboxes); m.Detail.Set(2) }},
-		{"sandboxes-terminal", func(m *ui.Model) { m.Page.Set(ui.PageSandboxes); m.Detail.Set(ui.SandboxTerminalTab) }},
+		// The page as its own editor, and as changed in it.
+		{"dashboard-edit", func(m *ui.Model) { m.Page.Set(ui.PageDashboard); m.EditOverview() }},
+		{"dashboard-custom", func(m *ui.Model) {
+			m.Page.Set(ui.PageDashboard)
+			m.EditOverview()
+			m.ToggleTile(ui.TileQuick)
+			m.ToggleTile(ui.TileEngine)
+			m.SizeTile(ui.TileAttention, ui.TileHalf)
+			m.MoveTile(ui.TileEngine, 1)
+			m.DoneOverview()
+		}},
+		{"sandboxes", func(m *ui.Model) { m.Go(ui.PageSandboxes) }},
+		{"sandboxes-flat", func(m *ui.Model) { m.Go(ui.PageSandboxes); m.GroupSources.Set(false) }},
+		{"sandboxes-logs", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], 0) }},
+		{"sandboxes-connect", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], 1) }},
+		{"sandboxes-config", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], 2) }},
+		{"sandboxes-terminal", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], ui.SandboxTerminalTab) }},
 		{"sandboxes-paused", func(m *ui.Model) { m.ShowSandbox(demoIDs[4], 0) }},
 		{"containers-logs", func(m *ui.Model) { m.Go(ui.PageContainers); m.ContainerDetail.Set(0) }},
 		{"containers-connect", func(m *ui.Model) { m.Go(ui.PageContainers); m.ContainerDetail.Set(1) }},
 		// A terminal's shell is a made-up one: the model starts no process.
 		{"containers-terminal", func(m *ui.Model) { m.Go(ui.PageContainers); m.ContainerDetail.Set(2) }},
-		// A Compose project folded away, and one filtered to one of its
-		// containers.
+		// Docker's rows folded away under their head, and filtered to one
+		// container further down.
 		// A container whose bind mount is of a folder the engine does not share.
 		{"containers-unshared", func(m *ui.Model) {
 			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
@@ -94,7 +107,7 @@ func renderAll(tmp, out, lang string) error {
 			m.SelectContainer(demoContainers()[2].ID)
 			m.ContainerDetail.Set(1)
 		}},
-		{"containers-folded", func(m *ui.Model) { m.Go(ui.PageContainers); m.ToggleProject("shop") }},
+		{"containers-folded", func(m *ui.Model) { m.Go(ui.PageSandboxes); m.ToggleSource(ui.ScopeDocker) }},
 		// Something on this computer has the port a container publishes.
 		{"containers-port-busy", func(m *ui.Model) {
 			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
@@ -136,7 +149,7 @@ func renderAll(tmp, out, lang string) error {
 			m.ShowNetwork("bridge")
 		}},
 		{"networks-remove", func(m *ui.Model) { m.ShowNetwork("scratch"); m.AskRemoveNetwork(demoNetworks()[5]) }},
-		{"containers-filtered", func(m *ui.Model) { m.Go(ui.PageContainers); m.ContainerQuery.Set("redis") }},
+		{"containers-filtered", func(m *ui.Model) { m.ShowScope(ui.ScopeDocker); m.Query.Set("redis") }},
 		{"containers-remove-project", func(m *ui.Model) {
 			m.Go(ui.PageContainers)
 			ctrs := demoContainers()
@@ -146,14 +159,14 @@ func renderAll(tmp, out, lang string) error {
 		// says so, and the sidebar's item is greyed out.
 		{"containers-stopped", func(m *ui.Model) {
 			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.Go(ui.PageContainers)
+			m.ShowScope(ui.ScopeDocker)
 			stopEngine(m)
 		}},
 		// The engine paused while its containers were on screen: the page
 		// offers Resume instead of polling the frozen VM.
 		{"containers-paused-engine", func(m *ui.Model) {
 			m.UpdateSettings(func(s *store.Settings) { s.SandboxEngine = false })
-			m.Go(ui.PageContainers)
+			m.ShowScope(ui.ScopeDocker)
 			states := maps.Clone(ggui.Peek(m.States))
 			st := states[demoIDs[1]]
 			st.Paused = true
@@ -183,13 +196,13 @@ func renderAll(tmp, out, lang string) error {
 		}},
 		// k3s is up and its API server has yet to answer.
 		{"pods-starting", func(m *ui.Model) {
-			m.Go(ui.PagePods)
+			m.ShowScope(ui.ScopeKubernetes)
 			m.PodsWaiting.Set(true)
 			m.Pods.Set(ui.Listing[kubeapi.Pod]{})
 		}},
 		// The cluster stopped while its pods were on screen.
 		{"pods-stopped", func(m *ui.Model) {
-			m.Go(ui.PagePods)
+			m.ShowScope(ui.ScopeKubernetes)
 			stopCluster(m)
 		}},
 		// The pods of one workload, asked for from its row.
@@ -228,6 +241,42 @@ func renderAll(tmp, out, lang string) error {
 			m.AskForwardService(demoServices(ggui.Peek(m.Now))[3])
 		}},
 		{"images", func(m *ui.Model) { m.GoImages(ui.ImagesGVX) }},
+		{"builds", func(m *ui.Model) { m.Go(ui.PageBuilds) }},
+		{"builds-info", func(m *ui.Model) { m.Go(ui.PageBuilds); m.OpenBuild("k9x2m4q7v1b8n3c5"); m.SheetSize.Set(ui.SheetFull) }},
+		{"builds-logs", func(m *ui.Model) {
+			m.Go(ui.PageBuilds)
+			m.OpenBuild("k9x2m4q7v1b8n3c5")
+			m.BuildTab.Set(ui.BuildLogs)
+			m.ToggleStep("sha256:125c3a9e1f")
+		}},
+		{"builds-trace", func(m *ui.Model) {
+			m.Go(ui.PageBuilds)
+			m.OpenBuild("k9x2m4q7v1b8n3c5")
+			m.BuildTab.Set(ui.BuildTrace)
+			m.BuildSpan.Set("0000000000000010")
+			m.SheetSize.Set(ui.SheetFull)
+		}},
+		{"builds-source", func(m *ui.Model) {
+			m.Go(ui.PageBuilds)
+			m.OpenBuild("k9x2m4q7v1b8n3c5")
+			m.BuildTab.Set(ui.BuildSource)
+		}},
+		{"builds-failed", func(m *ui.Model) { m.Go(ui.PageBuilds); m.OpenBuild("z9y8x7w6v5u4t3s2"); m.SheetSize.Set(ui.SheetFull) }},
+		{"builds-failed-logs", func(m *ui.Model) { m.Go(ui.PageBuilds); m.OpenBuild("z9y8x7w6v5u4t3s2"); m.BuildTab.Set(ui.BuildLogs) }},
+		{"builds-failed-source", func(m *ui.Model) {
+			m.Go(ui.PageBuilds)
+			m.OpenBuild("z9y8x7w6v5u4t3s2")
+			m.BuildTab.Set(ui.BuildSource)
+		}},
+		{"builds-running", func(m *ui.Model) {
+			m.Go(ui.PageBuilds)
+			m.BuildsActive.Set(true)
+			m.OpenBuild("a1s2d3f4g5h6j7k8")
+			m.BuildTab.Set(ui.BuildLogs)
+		}},
+		{"builds-history", func(m *ui.Model) { m.Go(ui.PageBuilds); m.OpenBuild("k9x2m4q7v1b8n3c5"); m.BuildTab.Set(ui.BuildPast) }},
+		{"builds-empty", func(m *ui.Model) { m.SetBuilds(nil, nil); m.Go(ui.PageBuilds) }},
+		{"builds-flat", func(m *ui.Model) { m.Go(ui.PageBuilds); m.BuildsGrouped.Set(false) }},
 		{"images-docker", func(m *ui.Model) { m.GoImages(ui.ImagesDocker) }},
 		// Pushing an image to the cluster's registry while it is stopped.
 		{"images-docker-push", func(m *ui.Model) {
@@ -395,7 +444,12 @@ func renderAll(tmp, out, lang string) error {
 			m.SearchTags.Set([]string{"stable-alpine", "mainline-alpine", "alpine", "1.31", "1.31-alpine", "stable", "latest", "bookworm"})
 		}},
 		{"palette", func(m *ui.Model) { m.PaletteOpen.Set(true) }},
-		{"sidebar-hidden", func(m *ui.Model) { m.Page.Set(ui.PageImages); m.SidebarNarrow.Set(true) }},
+	}
+	if only := os.Getenv("GVX_RENDER_ONLY"); only != "" {
+		// A comma-separated list of shots to render alone, for looking at
+		// a screen while it is worked on.
+		names := strings.Split(only, ",")
+		shots = slices.DeleteFunc(shots, func(s shot) bool { return !slices.Contains(names, s.name) })
 	}
 	const w = 1280
 	for _, dark := range []bool{false, true} {
@@ -434,8 +488,8 @@ func renderAll(tmp, out, lang string) error {
 				m.Offline = true
 				m.Attach(p)
 				demoState(m, now)
-				preset := uitheme.Preset{Base: uitheme.BaseZinc, Accent: uitheme.AccentBlue}
-				uitheme.Bind(ggui.Const(dark), preset.Dark(), preset.Light())
+				darkTheme, lightTheme := ui.Themes()
+				uitheme.Bind(ggui.Const(dark), darkTheme, lightTheme)
 			})
 			p.Frame()
 			s.setup(m)
@@ -534,6 +588,7 @@ func demoNodes(m *ui.Model, now time.Time) {
 }
 
 func demoState(m *ui.Model, now time.Time) {
+	m.SetBuilds(demoBuilds(now))
 	// The uptimes read the model's clock, which starts at the real time.
 	m.Now.Set(now)
 	m.Update.Set(ui.Update{Tag: "v0.17.10002026110900", Page: rungv.ReleasesURL})

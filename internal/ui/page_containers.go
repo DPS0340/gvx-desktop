@@ -10,7 +10,6 @@ import (
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
 	"github.com/ironpark/ggui/ui"
-	"github.com/ironpark/ggui/ui/icons"
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
@@ -19,101 +18,6 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
-
-// The states of the Containers page, past the engine's: dockerd did not
-// answer, it has yet to, it has no containers, or it has some.
-const (
-	containersFailed = iota + 1
-	containersLoading
-	containersNone
-	containersListed
-)
-
-// containersPage lists the Docker Engine's containers as the Sandboxes page
-// lists sandboxes: a table to filter, and the details of the chosen one
-// under it. It tells what to do while the engine is not running.
-func containersPage(m *Model) ggui.Widget {
-	listing := m.DockerContainers
-	summary := ui.CaptionOf(ggui.Derived(func() string {
-		open, l, se := m.ContainersOpen.Get(), listing.Get(), m.Settings.Get().SandboxEngine
-		if !open || !l.Loaded || l.Err != "" {
-			if se {
-				return tr("Containers run directly as gvx sandboxes.")
-			}
-			return tr("Containers run inside the Docker Engine sandbox.")
-		}
-		running := 0
-		for _, c := range l.Items {
-			if c.State == "running" {
-				running++
-			}
-		}
-		if se {
-			return tr("%d running · %d total. Containers run directly as gvx sandboxes.", running, len(l.Items))
-		}
-		return tr("%d running · %d total. Containers run inside the Docker Engine sandbox.", running, len(l.Items))
-	}))
-
-	type pageState struct {
-		stage int
-		err   string
-		se    bool
-	}
-	state := ggui.Derived(func() pageState {
-		a, l, se := m.ContainersAccess.Get(), listing.Get(), m.Settings.Get().SandboxEngine
-		switch {
-		case a != ContainersOpen:
-			return pageState{stage: 0, se: se}
-		case l.Err != "":
-			return pageState{stage: containersFailed, err: l.Err, se: se}
-		case !l.Loaded:
-			return pageState{stage: containersLoading, se: se}
-		case len(l.Items) == 0:
-			return pageState{stage: containersNone, se: se}
-		}
-		return pageState{stage: containersListed, se: se}
-	})
-	body := ggui.View(state, func(s pageState) ggui.Widget {
-		empty := func(title, text string) *ui.EmptyWidget {
-			return ui.EmptyState(title, text).Media(glyph(lucide.Container, 32).Color(colorGray)).Outline()
-		}
-		switch s.stage {
-		case 0:
-			stage := ggui.Map(m.ContainersAccess, func(a ContainersAccess) int { return int(a) })
-			return ggui.View(gateOf(m, recipes.Docker, stage), func(g engineGate) ggui.Widget { return engineNotRunning(m, g, dockerGate()) })
-		case containersFailed:
-			title := tr("Could not reach dockerd")
-			if s.se {
-				title = tr("Could not reach the sandbox engine")
-			}
-			return ui.Alert(title, s.err).Destructive().Icon(icons.Alert)
-		case containersLoading:
-			msg := tr("Asking dockerd…")
-			if s.se {
-				msg = tr("Loading containers…")
-			}
-			return widget.Row(ui.Spinner(), ui.Caption(msg)).Gap(8)
-		case containersNone:
-			return empty(tr("No containers"), tr("Run one with the docker CLI: docker run -d -p 9000:80 nginx:alpine"))
-		}
-		return widget.Column(
-			containersSection(m),
-			containerDetail(m),
-		).Gap(16).Stretch()
-	})
-
-	return page(
-		pageHeader(tr("Containers"), summary,
-			tip(iconButton(lucide.RefreshCw, tr("Refresh containers"), func() {
-				m.LoadDocker()
-				m.LoadContainerLogs()
-				m.LoadContainerUsage()
-			}).BindDisabled(ggui.Not(m.ContainersOpen)), tr("Refresh")),
-			ui.Button("Docker", func() { m.Go(PageDocker) }).Outline().Icon(glyph(dockerIcon, 16)),
-		),
-		body,
-	)
-}
 
 // dockerGate words the Containers page while the engine does not run.
 func dockerGate() gateWords {
@@ -128,296 +32,6 @@ func dockerGate() gateWords {
 		start:    tr("Start Docker Engine"),
 		resume:   tr("Resume Docker Engine"),
 	}
-}
-
-// containersSection wraps containersTable with an inline "No matches" row when
-// active search or status filters leave zero matching containers.
-func containersSection(m *Model) ggui.Widget {
-	noMatch := ggui.Derived(func() bool {
-		all := m.DockerContainers.Get().Items
-		if len(all) == 0 {
-			return false
-		}
-		shown := filterContainers(filterContainersByStatus(all, m.ContainerStatus.Get()), m.ContainerQuery.Get())
-		return len(shown) == 0
-	})
-	emptyNote := ggui.If(noMatch, func() ggui.Widget {
-		return widget.Padding(widget.Row(
-			widget.Expanded(ui.Caption(tr("No containers match the current filter.")).Size(12)),
-			ui.Button(tr("Clear filter"), func() {
-				m.ContainerQuery.Set("")
-				m.ContainerStatus.Set("all")
-			}).Outline().Size(ui.ButtonExtraSmall),
-		).Gap(8).Align(widget.AlignCenter), 8, 12)
-	})
-	return tableCard(widget.Column(containersTable(m), emptyNote).Stretch())
-}
-
-// containersTable is the engine's containers, filtered by status and query,
-// each Compose project's under a head that folds them away.
-func containersTable(m *Model) ggui.Widget {
-	all := ggui.Map(m.DockerContainers, func(l Listing[dockerapi.Container]) []dockerapi.Container { return l.Items }).WithEqual(nil)
-	rows := ggui.Derived(func() []containerRow {
-		return containerRowsFiltered(all.Get(), m.ContainerStatus.Get(), m.ContainerQuery.Get(), m.ComposeFolded.Get())
-	}).WithEqual(nil)
-	count := ggui.Derived(func() string {
-		total := all.Get()
-		shown := filterContainers(filterContainersByStatus(total, m.ContainerStatus.Get()), m.ContainerQuery.Get())
-		return showing(len(shown), len(total))
-	})
-	statusFilter := ui.ToggleGroup(m.ContainerStatus).Options([]string{"all", "running", "stopped"}).Format(func(v string) string {
-		switch v {
-		case "running":
-			return tr("Running")
-		case "stopped":
-			return tr("Stopped")
-		}
-		return tr("All")
-	}).Outline().Size(ui.ButtonExtraSmall).Spacing(0).Name(tr("Status"))
-
-	visibleContainers := ggui.Derived(func() []dockerapi.Container {
-		return filterContainers(filterContainersByStatus(all.Get(), m.ContainerStatus.Get()), m.ContainerQuery.Get())
-	}).WithEqual(nil)
-	checked := newBulkSelection()
-	checkedItems := ggui.Combine(visibleContainers, checked, func(items []dockerapi.Container, sel map[string]bool) []dockerapi.Container {
-		return selectedItems(items, sel, func(c dockerapi.Container) string { return c.ID }, nil)
-	}).WithEqual(nil)
-	checkedCount := ggui.Map(checkedItems, func(items []dockerapi.Container) int { return len(items) })
-	canStartAny := ggui.Map(checkedItems, func(items []dockerapi.Container) bool { return len(projectTargets("start", items)) > 0 })
-	canStopAny := ggui.Map(checkedItems, func(items []dockerapi.Container) bool { return len(projectTargets("stop", items)) > 0 })
-	bulkBusy := ggui.Map(m.BusyOps, func(b map[string]bool) bool { return b["ctr:bulk"] })
-	clearChecked := func() { clearSelection(checked) }
-
-	mainToolbar := widget.Row(
-		widget.Expanded(filterBar(m.ContainerQuery, tr("Filter by name, image or project"), count)),
-		statusFilter,
-	).Gap(12).Align(widget.AlignCenter)
-	toolbar := bulkToolbar(mainToolbar, checkedCount, clearChecked,
-		ui.Button(tr("Start"), func() { m.BulkContainerAction("start", ggui.Peek(checkedItems), clearChecked) }).
-			Outline().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Play, 13)).
-			BindDisabled(ggui.Combine(canStartAny, bulkBusy, func(ok, busy bool) bool { return !ok || busy })),
-		ui.Button(tr("Stop"), func() { m.BulkContainerAction("stop", ggui.Peek(checkedItems), clearChecked) }).
-			Outline().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Square, 13)).
-			BindDisabled(ggui.Combine(canStopAny, bulkBusy, func(ok, busy bool) bool { return !ok || busy })),
-		ui.Button(tr("Remove…"), func() { m.AskRemoveContainers(ggui.Peek(checkedItems), clearChecked) }).
-			Destructive().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Trash, 13)).
-			BindDisabled(bulkBusy),
-	)
-
-	// cell builds a column's cell for a container's row, or with head for a
-	// project's head, which has nothing in the column without one. A row
-	// keeps its key, and so whether it is a head.
-	cell := func(ctr func(ggui.Readable[dockerapi.Container]) ggui.Widget, head func(ggui.Readable[containerRow]) ggui.Widget) func(ggui.Readable[containerRow]) ggui.Widget {
-		return func(r ggui.Readable[containerRow]) ggui.Widget {
-			if ggui.Peek(r).Head {
-				if head == nil {
-					return ggui.Empty()
-				}
-				return head(r)
-			}
-			return ctr(ggui.Map(r, func(row containerRow) dockerapi.Container { return row.C }).WithEqual(dockerapi.Container.Equal))
-		}
-	}
-
-	// Header tri-state checkbox toggles all visible containers.
-	headerAll := ggui.Bind(
-		func() bool {
-			v := visibleContainers.Get()
-			c := checkedCount.Get()
-			return len(v) > 0 && c == len(v)
-		},
-		func(on bool) {
-			v := ggui.Peek(visibleContainers)
-			keys := make([]string, len(v))
-			for i, c := range v {
-				keys[i] = c.ID
-			}
-			setSelectionKeys(checked, keys, on)
-		},
-	)
-	headerInd := ggui.Combine(visibleContainers, checkedCount, func(v []dockerapi.Container, c int) bool {
-		return c > 0 && c < len(v)
-	})
-	selectCol := ui.Col("", cell(func(r ggui.Readable[dockerapi.Container]) ggui.Widget {
-		c := ggui.Peek(r)
-		id := c.ID
-		b := ggui.Bind(
-			func() bool { return checked.Get()[id] },
-			func(on bool) { toggleSelectionKey(checked, id, on) },
-		)
-		return quietTableCheckbox(ui.Checkbox(b, "").Name(tr("Select %s", c.Name())))
-	}, func(r ggui.Readable[containerRow]) ggui.Widget {
-		project := ggui.Peek(r).Project
-		type projSel struct {
-			total   int
-			checked int
-		}
-		ps := ggui.Combine(r, checked, func(row containerRow, sel map[string]bool) projSel {
-			var st projSel
-			for _, mem := range row.Members {
-				st.total++
-				if sel[mem.ID] {
-					st.checked++
-				}
-			}
-			return st
-		})
-		b := ggui.Bind(
-			func() bool {
-				st := ps.Get()
-				return st.total > 0 && st.checked == st.total
-			},
-			func(on bool) {
-				members := ggui.Peek(r).Members
-				keys := make([]string, len(members))
-				for i, mem := range members {
-					keys[i] = mem.ID
-				}
-				setSelectionKeys(checked, keys, on)
-			},
-		)
-		ind := ggui.Map(ps, func(st projSel) bool { return st.checked > 0 && st.checked < st.total })
-		return quietTableCheckbox(ui.Checkbox(b, "").BindIndeterminate(ind).Name(tr("Select %s", project)))
-	})).W(38).Center().Identified("select")
-	selectCol.Header = quietTableCheckbox(
-		ui.Checkbox(headerAll, "").
-			BindIndeterminate(headerInd).
-			BindDisabled(ggui.Map(visibleContainers, func(v []dockerapi.Container) bool { return len(v) == 0 })).
-			Name(tr("Select all")),
-	)
-
-	// Clicking a Compose head folds/unfolds it; clicking a container selects it.
-	selected := ggui.Bind(ggui.Map(m.Container, func(c dockerapi.Container) string { return c.ID }).Get, func(id string) {
-		if project, ok := strings.CutPrefix(id, composeKey("")); ok {
-			m.ToggleProject(project)
-			return
-		}
-		m.SelectContainer(id)
-	})
-	engine := engineSpecOf(m)
-	liveMounts := dockerLiveMountsOf(m)
-	// As tall as its rows up to six, as the sandboxes' table is.
-	return ui.Table(rows, containerRow.key,
-		selectCol,
-		ui.Col(tr("Status"), cell(func(r ggui.Readable[dockerapi.Container]) ggui.Widget {
-			return ggui.View(r, containerStatusLabel)
-		}, func(r ggui.Readable[containerRow]) ggui.Widget {
-			return ggui.View(ggui.Map(r, func(row containerRow) []dockerapi.Container { return row.Members }).WithEqual(nil), projectStatusLabel)
-		})).W(150),
-		ui.Col(tr("Name"), cell(func(r ggui.Readable[dockerapi.Container]) ggui.Widget {
-			unshared := ggui.Derived(func() unsharedView {
-				if m.Settings.Get().SandboxEngine {
-					return unsharedView{}
-				}
-				return unsharedView{
-					binds: unsharedBinds(r.Get(), engine.Get()),
-					live:  liveMounts.Get(),
-				}
-			}).WithEqual(unsharedView.equal)
-			rtBadges := ggui.Derived(func() runtimeBadgeView {
-				if !m.Settings.Get().SandboxEngine {
-					return runtimeBadgeView{}
-				}
-				return containerRuntimeBadgeView(r.Get(), m.EngineContainerRuntimes.Get())
-			})
-			name := widget.Row(
-				widget.Flexible(widget.Column(
-					widget.TextOf(ggui.Map(r, dockerapi.Container.Name)).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis(),
-					ui.CaptionOf(ggui.Map(r, dockerapi.Container.ShortID)).Size(11).NoWrap(),
-				).Gap(1)),
-				ggui.View(rtBadges, containerRuntimeBadges),
-				ggui.View(unshared, unsharedMark),
-			).Gap(6).Align(widget.AlignCenter)
-			if ggui.Peek(r).Project() == "" {
-				return name
-			}
-			// A project's container stands in from its head's name.
-			return widget.Padding(name, 0, 0, 0, projectIndent)
-		}, func(r ggui.Readable[containerRow]) ggui.Widget { return projectName(m, r) })).Grow(2),
-		ui.Col(tr("Image"), cell(func(r ggui.Readable[dockerapi.Container]) ggui.Widget {
-			return ui.CaptionOf(ggui.Map(r, func(c dockerapi.Container) string { return c.Image })).Size(12).NoWrap().Ellipsis()
-		}, nil)).Grow(2),
-		ui.Col(tr("Ports"), cell(func(r ggui.Readable[dockerapi.Container]) ggui.Widget {
-			return ui.CaptionOf(ggui.Map(r, containerPortsSummary)).Size(12).NoWrap().Ellipsis()
-		}, nil)).Grow(2),
-		ui.Col(tr("CPU / Memory"), cell(func(r ggui.Readable[dockerapi.Container]) ggui.Widget {
-			return usageCell(ggui.Combine(r, m.ContainerUsage, func(c dockerapi.Container, all map[string]Usage) usageView {
-				u, ok := all[c.ID]
-				return usageOf(u, ok)
-			}))
-		}, func(r ggui.Readable[containerRow]) ggui.Widget {
-			return usageCell(ggui.Combine(r, m.ContainerUsage, func(row containerRow, all map[string]Usage) usageView {
-				u, ok := projectUsage(row.Members, all)
-				return usageOf(u, ok)
-			}))
-		})).W(usageWidth),
-		ui.Col(tr("Created"), cell(func(r ggui.Readable[dockerapi.Container]) ggui.Widget {
-			return ui.CaptionOf(ggui.Combine(r, m.Now, func(c dockerapi.Container, now time.Time) string {
-				if c.Created == 0 {
-					return "—"
-				}
-				return since(time.Unix(c.Created, 0), now)
-			})).Size(12).NoWrap()
-		}, nil)).W(130),
-		ui.Col("", cell(func(r ggui.Readable[dockerapi.Container]) ggui.Widget {
-			return ggui.View(ggui.Combine(r, m.BusyOps, func(c dockerapi.Container, busy map[string]bool) struct {
-				c    dockerapi.Container
-				busy bool
-			} {
-				return struct {
-					c    dockerapi.Container
-					busy bool
-				}{c, busy["ctr:"+c.ID]}
-			}), func(v struct {
-				c    dockerapi.Container
-				busy bool
-			}) ggui.Widget {
-				return widget.Row(containerQuickAction(m, v.c, v.busy), containerMenu(m, v.c)).Gap(2).Justify(widget.JustifyEnd)
-			})
-		}, func(r ggui.Readable[containerRow]) ggui.Widget {
-			return ggui.View(ggui.Combine(r, m.BusyOps, func(row containerRow, busy map[string]bool) struct {
-				row  containerRow
-				busy bool
-			} {
-				return struct {
-					row  containerRow
-					busy bool
-				}{row, busy["proj:"+row.Project]}
-			}), func(v struct {
-				row  containerRow
-				busy bool
-			}) ggui.Widget {
-				return widget.Row(projectQuickAction(m, v.row, v.busy), projectMenu(m, v.row)).Gap(2).Justify(widget.JustifyEnd)
-			})
-		})).W(84).Identified("actions"),
-	).BindSelected(selected).RowName(containerRow.name).RowHeight(48).MaxRows(5).
-		Toolbar(toolbar)
-}
-
-// projectIndent is how far a project's containers stand in from its name.
-const projectIndent = 26
-
-// projectName is a Compose project's name in its head, after the button
-// that folds its containers away or brings them back.
-func projectName(m *Model, r ggui.Readable[containerRow]) ggui.Widget {
-	project := ggui.Peek(r).Project
-	fold := ggui.View(ggui.Map(r, func(row containerRow) bool { return row.Folded }), func(folded bool) ggui.Widget {
-		icon, name := lucide.ChevronDown, tr("Fold %s", project)
-		if folded {
-			icon, name = lucide.ChevronRight, tr("Unfold %s", project)
-		}
-		return ui.ButtonWith(glyph(icon, 14), func() { m.ToggleProject(project) }).Name(name).Size(ui.ButtonIconExtraSmall).Ghost()
-	})
-	services := ui.CaptionOf(ggui.Map(r, func(row containerRow) string {
-		return trn(len(row.Members), "Compose · %d container", "Compose · %d containers")
-	})).Size(11).NoWrap().Ellipsis()
-	return widget.Row(
-		fold,
-		widget.Flexible(widget.Column(
-			widget.Text(project).Size(13).Weight(ggui.WeightSemibold).NoWrap().Ellipsis(),
-			services,
-		).Gap(1)),
-	).Gap(4).Align(widget.AlignCenter)
 }
 
 // projectStatusLabel is a project's state: green with all its containers
@@ -641,20 +255,7 @@ func containerMenu(m *Model, c dockerapi.Container) ggui.Widget {
 // containerDetail is the chosen container: its state and actions, and tabs
 // with its logs and how to reach it. Hidden when active filters match nothing.
 func containerDetail(m *Model) ggui.Widget {
-	id := ggui.Derived(func() string {
-		all := m.DockerContainers.Get().Items
-		shown := filterContainers(filterContainersByStatus(all, m.ContainerStatus.Get()), m.ContainerQuery.Get())
-		if len(shown) == 0 {
-			return ""
-		}
-		c := m.Container.Get()
-		for _, s := range shown {
-			if s.ID == c.ID {
-				return c.ID
-			}
-		}
-		return shown[0].ID
-	})
+	id := ggui.Map(m.Container, func(c dockerapi.Container) string { return c.ID })
 	return entering(id, func(shownID string) ggui.Widget {
 		if shownID == "" {
 			return ggui.Empty()
@@ -696,13 +297,13 @@ func containerDetail(m *Model) ggui.Widget {
 			}
 		})
 		tabs := ui.Tabs(m.ContainerDetail,
-			ui.Tab(tr("Logs"), containerLogsView(m)),
-			ui.Tab(tr("Connect"), ggui.View(conn, func(v connState) ggui.Widget {
+			headTab(tr("Logs"), containerLogsView(m)),
+			headTab(tr("Connect"), sheetScroll(ggui.View(conn, func(v connState) ggui.Widget {
 				return containerConnect(m, v.c, v.se, v.lan, v.ctrl, v.engine)
-			})),
-			ui.Tab(tr("Terminal"), containerTerminal(m)),
+			}))),
+			headTab(tr("Terminal"), containerTerminal(m)),
 		).Line().Name(tr("Container details"))
-		return ui.Card(widget.Column(header, tabs).Gap(12).Stretch())
+		return sheetFrame(m, header, tabs)
 	})
 }
 
@@ -768,7 +369,7 @@ func containerHeader(m *Model, c dockerapi.Container, se, busy bool, rt runtimeB
 			parts = append(parts, "compose: "+p)
 		}
 		return strings.Join(parts, " · ")
-	})).Size(12)
+	})).Size(13).NoWrap().Ellipsis()
 	usage := usageLine(ggui.Map(m.ContainerUsage, func(all map[string]Usage) usageView {
 		u, ok := all[c.ID]
 		return usageOf(u, ok)
@@ -779,7 +380,7 @@ func containerHeader(m *Model, c dockerapi.Container, se, busy bool, rt runtimeB
 	}
 	stateParts = append(stateParts, usage)
 	state := widget.Row(stateParts...).Gap(12).Align(widget.AlignCenter)
-	return detailHead(c.Name(), state, meta, actions...)
+	return sheetHead(c.Name(), state, meta, actions...)
 }
 
 // containerLogsView shows the last lines the chosen container wrote, read

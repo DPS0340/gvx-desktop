@@ -626,6 +626,53 @@ func (e *Engine) ensureBuilderImage(ctx context.Context) error {
 	})
 }
 
+// ErrBuilderIdle is the builder not running, to a caller that would not
+// start it.
+var ErrBuilderIdle = errors.New("the builder is not running")
+
+// DialBuilderRunning connects to the BuildKit daemon while it runs, for
+// what reads its history: the connection does not start the builder and
+// does not keep it from stopping when idle, which ends it.
+func (e *Engine) DialBuilderRunning(ctx context.Context) (net.Conn, error) {
+	e.bld.mu.Lock()
+	running := e.bld.running && !e.bld.closed
+	sock := e.bld.backendSock
+	e.bld.mu.Unlock()
+	if !running || sock == "" {
+		return nil, ErrBuilderIdle
+	}
+	return dialBuilderBackend(ctx, sock, time.Second)
+}
+
+// DialBuilder connects to the BuildKit daemon, starting the builder if it
+// is idle, and keeps it running until the connection is closed, as a
+// connection of buildx does.
+func (e *Engine) DialBuilder(ctx context.Context) (net.Conn, error) {
+	sock, release, err := e.acquireBuilder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dialBuilderBackend(ctx, sock, builderDialRetryTimeout)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &builderConn{Conn: conn, release: release}, nil
+}
+
+// builderConn is a connection that holds the builder running.
+type builderConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *builderConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+
 func dialBuilderBackend(ctx context.Context, sockPath string, timeout time.Duration) (net.Conn, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error

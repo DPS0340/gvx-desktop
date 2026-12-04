@@ -45,7 +45,8 @@ type Settings struct {
 	StopOnQuit     bool   `json:"stopOnQuit"`          // stop running sandboxes on quit without asking
 	HideOnClose    bool   `json:"hideOnClose"`         // closing the window keeps the app in the tray
 	StopTimeout    int    `json:"stopTimeout,omitempty"`
-	SidebarNarrow  bool   `json:"sidebarNarrow,omitempty"`
+	Overview       string `json:"overview,omitempty"`       // the Overview page's tiles and their widths; empty: the default
+	HideOverview   bool   `json:"hideOverview,omitempty"`   // hide the Overview page from navigation and make Sandboxes the main page
 	NoTray         bool   `json:"noTray,omitempty"`         // keep out of the menu bar or notification area
 	SearchRegistry string `json:"searchRegistry,omitempty"` // the registry the pull dialog searches: hub (default), quay
 	DockerPath     string `json:"dockerPath,omitempty"`     // the docker command; empty: find it

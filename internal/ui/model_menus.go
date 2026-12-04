@@ -264,7 +264,7 @@ func containerItems(m *Model, s MenuState, show func()) []ggui.MenuItem {
 		items = append(items, ggui.Menu(label, acts...))
 	}
 	if s.More > 0 {
-		items = append(items, ggui.MenuAction(tr("All %d Containers…", len(s.Containers)+s.More), "", func() { show(); m.Go(PageContainers) }))
+		items = append(items, ggui.MenuAction(tr("All %d Containers…", len(s.Containers)+s.More), "", func() { show(); m.ShowScope(ScopeDocker) }))
 	}
 	return items
 }
@@ -322,7 +322,7 @@ func podItems(m *Model, s MenuState, show func()) []ggui.MenuItem {
 		))
 	}
 	if s.PodsMore > 0 {
-		items = append(items, ggui.MenuAction(tr("All %d Pods…", len(s.Pods)+s.PodsMore), "", func() { show(); m.Go(PagePods) }))
+		items = append(items, ggui.MenuAction(tr("All %d Pods…", len(s.Pods)+s.PodsMore), "", func() { show(); m.ShowScope(ScopeKubernetes) }))
 	}
 	return items
 }

@@ -273,7 +273,7 @@ func TestTranslateFollowsTheLanguage(t *testing.T) {
 	if got := quitText(2); got != "샌드박스 2개가 실행 중입니다. gvx에는 데몬이 없어서 샌드박스는 GVX Desktop이 실행되는 동안에만 유지됩니다." {
 		t.Errorf("a plural: %q", got)
 	}
-	if got := tr("%d of %d sandboxes running", 1, 4); got != "샌드박스 4개 중 1개 실행 중" {
+	if got := tr("%d of %d", 1, 4); got != "4개 중 1개" {
 		t.Errorf("reordered arguments: %q", got)
 	}
 	if got := tr("a text with no translation"); got != "a text with no translation" {
@@ -315,13 +315,14 @@ func TestTheWindowFollowsTheLanguageSetting(t *testing.T) {
 		if _, ok := p.Find(not); ok {
 			t.Errorf("%s: %q is still in the window", lang, not)
 		}
-		if got := tr("Settings"); got != want {
+		if got := tr("Open Settings"); got != want {
 			t.Errorf("%s: tr says %q", lang, got)
 		}
 	}
-	shows(LangKorean, "설정", "Settings")
-	shows(LangEnglish, "Settings", "설정")
-	shows(LangKorean, "설정", "Settings")
+	// The header's button that opens the settings is on every page.
+	shows(LangKorean, "설정 열기", "Open Settings")
+	shows(LangEnglish, "Open Settings", "설정 열기")
+	shows(LangKorean, "설정 열기", "Open Settings")
 }
 
 func TestResolveLanguage(t *testing.T) {

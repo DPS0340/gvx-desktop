@@ -426,7 +426,9 @@ func TestTheKubernetesViews(t *testing.T) {
 	}
 	m.ShowWorkloadPods(web)
 	p.Frame()
-	if ggui.Peek(m.Page) != PagePods || !shows("web-7d4b9c8f6d-a") || shows("redis-0") || !shows("Show all pods") {
+	// A workload's pods are the cluster's rows of the Sandboxes page, cut
+	// down to its own.
+	if ggui.Peek(m.Page) != PageSandboxes || ggui.Peek(m.Scope) != ScopeKubernetes || !shows("web-7d4b9c8f6d-a") || shows("redis-0") || !shows("Show all pods") {
 		t.Errorf("the pods of web:\n%s", p.Semantics())
 	}
 	if got := ggui.Peek(m.Pod).Name(); got != "web-7d4b9c8f6d-a" {

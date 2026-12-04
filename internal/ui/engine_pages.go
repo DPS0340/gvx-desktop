@@ -107,11 +107,11 @@ func engineNotRunning(m *Model, g engineGate, w gateWords) ggui.Widget {
 // color, or a spinner while it is changing, and its words, with more in a
 // tip when there is more to say.
 func stateLabel(col color.Color, text string, changing bool, more string) ggui.Widget {
-	var mark ggui.Widget = widget.Box(dot(col, 8)).Pad(2)
+	mark := stateDot(col)
 	if changing {
 		mark = ui.Spinner().Size(12).Color(col)
 	}
-	label := widget.Row(mark, widget.Text(text).Size(13).NoWrap().Ellipsis()).Gap(8).Align(widget.AlignCenter)
+	label := widget.Row(mark, widget.Text(text).Size(13).Color(stateTextColor(col)).NoWrap().Ellipsis()).Gap(8).Align(widget.AlignCenter)
 	if more == "" {
 		return label
 	}
@@ -155,7 +155,7 @@ func engineLogsView(m *Model, logs ggui.Readable[ContainerLogs], caption, empty 
 		}
 		return ui.Alert(tr("Could not read the logs"), s).Destructive().Icon(icons.Alert)
 	})
-	return widget.Column(logViewer(m, lines, empty, actions...), status).Gap(8).Stretch()
+	return widget.Column(widget.Expanded(logViewer(m, lines, empty, actions...)), status).Gap(8).Stretch()
 }
 
 // runningBadge is how many of a sidebar item's things run, or nothing for

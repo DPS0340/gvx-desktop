@@ -9,11 +9,11 @@ require (
 	github.com/ironpark/ggfx v0.3.2
 	github.com/ironpark/ggui v0.13.1
 	github.com/ironpark/ggui/icons/lucide v0.0.0-20261203121658-acf56e79f9bf
-	github.com/ironpark/ggui/icons/tabler v0.0.0-20261203121658-acf56e79f9bf
 	github.com/ironpark/ggwd v0.0.0-20261123092851-969c1988e18d
 	github.com/ironpark/gostty v0.0.0-20261108124048-de82fbcca291
 	github.com/ironpark/gvx-desktop-vm v0.2.0
 	github.com/ironpark/keychain v0.1.1
+	github.com/ironpark/svgx v0.1.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
@@ -26,7 +26,6 @@ require (
 	github.com/gogpu/naga v0.21.10 // indirect
 	github.com/google/btree v1.1.2 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
-	github.com/ironpark/svgx v0.1.1 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect

@@ -48,6 +48,7 @@ const (
 	PageWorkloads  = "workloads"
 	PageServices   = "services"
 	PageImages     = "images"
+	PageBuilds     = "builds"
 	PageVolumes    = "volumes"
 	PageSnapshots  = "snapshots"
 	PageDocker     = "docker"
@@ -160,7 +161,8 @@ type Model struct {
 	appRestart *appupdate.Staged // to finish once the app has ended
 	appChecked time.Time         // when the app's releases were last asked for, by the wall clock
 	dataDir    string
-	Now        *ggui.StateValue[time.Time]
+	buildsState
+	Now *ggui.StateValue[time.Time]
 	// Lang is the language the app is worded in, from the settings or the
 	// system: one of LanguageTags.
 	Lang *ggui.DerivedValue[string]
@@ -221,15 +223,10 @@ type Model struct {
 	// The Containers page: what filters its table, the container chosen in
 	// it, which is the first when none is, the tab of its details, and the
 	// last lines of its logs.
-	ContainerQuery    *ggui.StateValue[string]
-	ContainerStatus   *ggui.StateValue[string]
 	SelectedContainer *ggui.StateValue[string]
 	Container         *ggui.DerivedValue[dockerapi.Container]
 	ContainerDetail   *ggui.StateValue[int]
 	ContainerLogs     *ggui.StateValue[ContainerLogs]
-	// ComposeFolded are the Compose projects whose containers the table
-	// folds under their row.
-	ComposeFolded *ggui.StateValue[map[string]bool]
 	// The Networks page: the engine's networks, what filters them, and the
 	// one chosen (by ID or name), which is the first when none is.
 	DockerNetworks  *ggui.StateValue[Listing[dockerapi.Network]]
@@ -254,7 +251,6 @@ type Model struct {
 	// pods, the pod chosen in it (namespace/name), which is the first shown
 	// when none is, the tab of its details, the container whose logs show,
 	// as chosen and as it is, and the last lines of those.
-	PodQuery        *ggui.StateValue[string]
 	SystemPods      *ggui.StateValue[bool]
 	SelectedPod     *ggui.StateValue[string]
 	Pod             *ggui.DerivedValue[kubeapi.Pod]
@@ -380,16 +376,36 @@ type Model struct {
 	PaletteOpen      *ggui.StateValue[bool]
 	PaletteQuery     *ggui.StateValue[string]
 	QuitOpen         *ggui.StateValue[bool]
-	SidebarNarrow    *ggui.StateValue[bool]
-	DockerNavOpen    *ggui.StateValue[bool]
-	KubeNavOpen      *ggui.StateValue[bool]
-	SandboxStatus    *ggui.StateValue[string]
-	ImageQuery       *ggui.StateValue[string]
-	VolumeQuery      *ggui.StateValue[string]
-	SnapshotQuery    *ggui.StateValue[string]
-	ExploreSplit     *ggui.StateValue[float64]
-	SelectedImage    *ggui.StateValue[string]
-	SelectedVolume   *ggui.StateValue[string]
+	// The Sandboxes page: the source it lists (ScopeAll for every one),
+	// whether each source's rows are under a head, the sources and the
+	// nodes folded, and the sheet that shows the chosen row under the
+	// list, with the share of the page the list keeps beside it.
+	Scope        *ggui.StateValue[string]
+	GroupSources *ggui.StateValue[bool]
+	SourceFolded *ggui.StateValue[map[string]bool]
+	NodeFolded   *ggui.StateValue[map[string]bool]
+	UnitSort     *ggui.StateValue[UnitSort]
+	SheetOpen    *ggui.StateValue[bool]
+	SheetSize    *ggui.StateValue[int] // SheetHalf, SheetFull or SheetPeek
+	// The Overview page's tiles, and whether they are being changed.
+	Overview     *ggui.StateValue[[]Tile]
+	OverviewEdit *ggui.StateValue[bool]
+	// What the page held when its edit began, for Cancel, and where the
+	// tiles taken off it since were.
+	overviewBefore    []Tile
+	overviewAt        map[string]int
+	SandboxStatus     *ggui.StateValue[string]
+	ImageQuery        *ggui.StateValue[string]
+	ImageUnusedOnly   *ggui.StateValue[bool]
+	ImageSort         *ggui.StateValue[TableSort]
+	LocalRegistrySort *ggui.StateValue[TableSort]
+	VolumeQuery       *ggui.StateValue[string]
+	VolumeScope       *ggui.StateValue[string]
+	VolumeSort        *ggui.StateValue[TableSort]
+	SnapshotQuery     *ggui.StateValue[string]
+	ExploreSplit      *ggui.StateValue[float64]
+	SelectedImage     *ggui.StateValue[string]
+	SelectedVolume    *ggui.StateValue[string]
 
 	dirty     atomic.Bool
 	scheduled atomic.Bool
@@ -530,7 +546,7 @@ func NewModel(st store.Store, dataDir string) *Model {
 		dataDir: dataDir,
 		Toasts:  ui.NewToaster().Limit(3),
 
-		Page:            ggui.State(PageDashboard),
+		Page:            ggui.State(homePage(settings)),
 		Settings:        ggui.State(settings),
 		Engine:          ggui.State(Engine{Loading: true}),
 		RungvFeatures:   ggui.State(rungv.Features{}),
@@ -595,12 +611,9 @@ func NewModel(st store.Store, dataDir string) *Model {
 		DockerBindSymlinks:  ggui.State(settings.DockerBindSymlinks),
 		BundledDocker:       ggui.State(BundledDockerState{}).WithEqual(BundledDockerState.Equal),
 		RungvPath:           ggui.State(RungvPathState{}).WithEqual(RungvPathState.Equal),
-		ContainerQuery:      ggui.State(""),
-		ContainerStatus:     ggui.State("all"),
 		SelectedContainer:   ggui.State(""),
 		ContainerDetail:     ggui.State(0),
 		ContainerLogs:       ggui.State(ContainerLogs{}).WithEqual(ContainerLogs.Equal),
-		ComposeFolded:       ggui.State(map[string]bool{}).WithEqual(maps.Equal[map[string]bool]),
 		DockerNetworks:      ggui.State(Listing[dockerapi.Network]{}).WithEqual(nil),
 		NetworkQuery:        ggui.State(""),
 		SelectedNetwork:     ggui.State(""),
@@ -611,7 +624,6 @@ func NewModel(st store.Store, dataDir string) *Model {
 		Pods:                ggui.State(Listing[kubeapi.Pod]{}).WithEqual(podsEqual),
 		KubeNodes:           ggui.State([]kubeapi.Node(nil)).WithEqual(nodesEqual),
 		PodsWaiting:         ggui.State(false),
-		PodQuery:            ggui.State(""),
 		SystemPods:          ggui.State(false),
 		SelectedPod:         ggui.State(""),
 		PodDetail:           ggui.State(0),
@@ -637,67 +649,78 @@ func NewModel(st store.Store, dataDir string) *Model {
 		EditorTouched: ggui.State(false),
 		Draft:         ggui.State(Draft{}),
 
-		ConfirmOpen:      ggui.State(false),
-		ConfirmTitle:     ggui.State(""),
-		ConfirmText:      ggui.State(""),
-		ConfirmLabel:     ggui.State(tr("Confirm")),
-		ConfirmSafe:      ggui.State(false),
-		PullOpen:         ggui.State(false),
-		PullTarget:       ggui.State(PullTargetGVX),
-		PullRef:          ggui.State(""),
-		PullLog:          ggui.State(""),
-		Pulling:          ggui.State(false),
-		SearchResults:    ggui.State([]registry.Result(nil)),
-		SearchFor:        ggui.State(""),
-		SearchBusy:       ggui.State(false),
-		SearchErr:        ggui.State(""),
-		SearchTags:       ggui.State([]string(nil)),
-		SearchTagsOf:     ggui.State(""),
-		SearchTagsBusy:   ggui.State(false),
-		ExploreOpen:      ggui.State(false),
-		ExploreTitle:     ggui.State(""),
-		ExploreSource:    ggui.State(""),
-		ExploreTab:       ggui.State(ExploreFiles),
-		ExploreLoading:   ggui.State(false),
-		ExploreProgress:  ggui.State(""),
-		ExploreErr:       ggui.State(""),
-		ExploreDirErr:    ggui.State(""),
-		ExploreFilesNote: ggui.State(""),
-		ExploreLayers:    ggui.State([]imagefs.Layer(nil)).WithEqual(func(a, b []imagefs.Layer) bool { return slices.EqualFunc(a, b, imagefs.Layer.Equal) }),
-		ExploreLayer:     ggui.State(0),
-		ExplorePath:      ggui.State("/"),
-		ExploreQuery:     ggui.State(""),
-		ExploreEntries:   ggui.State([]imagefs.Entry(nil)).WithEqual(func(a, b []imagefs.Entry) bool { return slices.EqualFunc(a, b, imagefs.Entry.Equal) }),
-		ExploreSelected:  ggui.State(""),
-		ExplorePreview:   ggui.State(FilePreview{}).WithEqual(FilePreview.Equal),
-		ExploreInspect:   ggui.State(""),
-		VolumeOpen:       ggui.State(false),
-		VolumeName:       ggui.State(""),
-		VolumeDriver:     ggui.State("ext4lite"),
-		DockerConfigOpen: ggui.State(false),
-		DockerConfigText: ggui.State(""),
-		DockerConfigErr:  ggui.State(""),
-		PaletteOpen:      ggui.State(false),
-		PaletteQuery:     ggui.State(""),
-		QuitOpen:         ggui.State(false),
-		SidebarNarrow:    ggui.State(settings.SidebarNarrow),
-		DockerNavOpen:    ggui.State(true),
-		KubeNavOpen:      ggui.State(true),
-		SandboxStatus:    ggui.State("all"),
-		ImageQuery:       ggui.State(""),
-		VolumeQuery:      ggui.State(""),
-		SnapshotQuery:    ggui.State(""),
-		ExploreSplit:     ggui.State(0.47),
-		SelectedImage:    ggui.State(""),
-		SelectedVolume:   ggui.State(""),
-		Extensions:       ggui.State([]ext.ExtensionInfo(nil)).WithEqual(extensionsEqual),
-		ExtensionSecrets: ggui.State(ext.SecretStoreStatus{}),
-		ExtNavOpen:       ggui.State(true),
-		ExtBuildLogsTick: ggui.State(0),
-		extViews:         map[string]*extViewSession{},
-		runCLI:           runCLI,
-		runVMHelper:      defaultVMHelperRunner,
-		forwarder:        forwardThroughCluster,
+		ConfirmOpen:       ggui.State(false),
+		ConfirmTitle:      ggui.State(""),
+		ConfirmText:       ggui.State(""),
+		ConfirmLabel:      ggui.State(tr("Confirm")),
+		ConfirmSafe:       ggui.State(false),
+		PullOpen:          ggui.State(false),
+		PullTarget:        ggui.State(PullTargetGVX),
+		PullRef:           ggui.State(""),
+		PullLog:           ggui.State(""),
+		Pulling:           ggui.State(false),
+		SearchResults:     ggui.State([]registry.Result(nil)),
+		SearchFor:         ggui.State(""),
+		SearchBusy:        ggui.State(false),
+		SearchErr:         ggui.State(""),
+		SearchTags:        ggui.State([]string(nil)),
+		SearchTagsOf:      ggui.State(""),
+		SearchTagsBusy:    ggui.State(false),
+		ExploreOpen:       ggui.State(false),
+		ExploreTitle:      ggui.State(""),
+		ExploreSource:     ggui.State(""),
+		ExploreTab:        ggui.State(ExploreFiles),
+		ExploreLoading:    ggui.State(false),
+		ExploreProgress:   ggui.State(""),
+		ExploreErr:        ggui.State(""),
+		ExploreDirErr:     ggui.State(""),
+		ExploreFilesNote:  ggui.State(""),
+		ExploreLayers:     ggui.State([]imagefs.Layer(nil)).WithEqual(func(a, b []imagefs.Layer) bool { return slices.EqualFunc(a, b, imagefs.Layer.Equal) }),
+		ExploreLayer:      ggui.State(0),
+		ExplorePath:       ggui.State("/"),
+		ExploreQuery:      ggui.State(""),
+		ExploreEntries:    ggui.State([]imagefs.Entry(nil)).WithEqual(func(a, b []imagefs.Entry) bool { return slices.EqualFunc(a, b, imagefs.Entry.Equal) }),
+		ExploreSelected:   ggui.State(""),
+		ExplorePreview:    ggui.State(FilePreview{}).WithEqual(FilePreview.Equal),
+		ExploreInspect:    ggui.State(""),
+		VolumeOpen:        ggui.State(false),
+		VolumeName:        ggui.State(""),
+		VolumeDriver:      ggui.State("ext4lite"),
+		DockerConfigOpen:  ggui.State(false),
+		DockerConfigText:  ggui.State(""),
+		DockerConfigErr:   ggui.State(""),
+		PaletteOpen:       ggui.State(false),
+		PaletteQuery:      ggui.State(""),
+		QuitOpen:          ggui.State(false),
+		Scope:             ggui.State(ScopeAll),
+		GroupSources:      ggui.State(true),
+		SourceFolded:      ggui.State(map[string]bool{ScopeSystem: true}),
+		NodeFolded:        ggui.State(map[string]bool(nil)),
+		UnitSort:          ggui.State(UnitSort{}),
+		SheetOpen:         ggui.State(false),
+		SheetSize:         ggui.State(SheetHalf),
+		Overview:          ggui.State(parseOverview(settings.Overview)),
+		OverviewEdit:      ggui.State(false),
+		SandboxStatus:     ggui.State("all"),
+		ImageQuery:        ggui.State(""),
+		ImageUnusedOnly:   ggui.State(false),
+		ImageSort:         ggui.State(TableSort{}),
+		LocalRegistrySort: ggui.State(TableSort{}),
+		VolumeQuery:       ggui.State(""),
+		VolumeScope:       ggui.State(VolumeScopeAll),
+		VolumeSort:        ggui.State(TableSort{}),
+		SnapshotQuery:     ggui.State(""),
+		ExploreSplit:      ggui.State(0.47),
+		SelectedImage:     ggui.State(""),
+		SelectedVolume:    ggui.State(""),
+		Extensions:        ggui.State([]ext.ExtensionInfo(nil)).WithEqual(extensionsEqual),
+		ExtensionSecrets:  ggui.State(ext.SecretStoreStatus{}),
+		ExtNavOpen:        ggui.State(true),
+		ExtBuildLogsTick:  ggui.State(0),
+		extViews:          map[string]*extViewSession{},
+		runCLI:            runCLI,
+		runVMHelper:       defaultVMHelperRunner,
+		forwarder:         forwardThroughCluster,
 	}
 	m.dockerExposeLAN.Store(settings.DockerExposeLAN)
 	m.dockerSSHAgent.Store(settings.DockerSSHAgent)
@@ -729,6 +752,7 @@ func NewModel(st store.Store, dataDir string) *Model {
 		return rows
 	}).WithEqual(func(a, b []Row) bool { return slices.EqualFunc(a, b, Row.Equal) })
 	m.initDockerProxy(dataDir)
+	m.initBuilds(dataDir)
 	m.DockerEndpoint = ggui.Map(m.Settings, func(set store.Settings) string {
 		return dockerSettingOf(set).Host()
 	})
@@ -984,10 +1008,22 @@ func (m *Model) RunConfirmed() {
 	}
 }
 
+// homePage is the app's main page: Overview unless hidden in Settings, in
+// which case Sandboxes is the main page.
+func homePage(s store.Settings) string {
+	if s.HideOverview {
+		return PageSandboxes
+	}
+	return PageDashboard
+}
+
 // Go switches the page. The Containers page opens only while the Docker
 // Engine runs, and the cluster's Pods, Workloads and Services only while
 // the cluster does, as the sidebar and the menus that lead there say.
 func (m *Model) Go(page string) {
+	if page == PageDashboard && ggui.Peek(m.Settings).HideOverview {
+		page = PageSandboxes
+	}
 	if (page == PageContainers || page == PageNetworks) && ggui.Peek(m.ContainersAccess) != ContainersOpen ||
 		clusterPage(page) && ggui.Peek(m.PodsAccess) != PodsOpen {
 		return
@@ -995,18 +1031,33 @@ func (m *Model) Go(page string) {
 	if prev := ggui.Peek(m.Page); prev != page && strings.HasPrefix(prev, PageExtensionPrefix) {
 		m.cancelExtensionStream()
 	}
+	if page != PageDashboard {
+		// Its tiles as they were changed are kept, as by Done.
+		m.DoneOverview()
+	}
 	m.Page.Set(page)
 	switch page {
 	case PageImages:
 		m.LoadImages()
 		m.LoadDockerImages()
 		m.LoadLocalRegistry()
+	case PageBuilds:
+		// The builder's state as it is now: its history is followed while
+		// it runs.
+		m.refreshBuilderState()
 	case PageVolumes:
 		m.LoadVolumes()
 	case PageSnapshots:
 		m.LoadSnapshots()
 	case PageDashboard:
 		m.LoadDisk()
+		m.LoadSnapshots()
+		m.LoadDocker()
+		m.LoadDockerNetworks()
+		m.LoadPods()
+	case PageSandboxes:
+		m.LoadDocker()
+		m.LoadPods()
 	case PageSettings:
 		m.LoadDisk()
 		m.LoadLocalRegistry()
@@ -1024,17 +1075,20 @@ func (m *Model) Go(page string) {
 		m.LoadDockerImages()
 		m.LoadDockerNetworks()
 	case PageContainers:
-		m.DockerNavOpen.Set(true)
+		m.SheetOpen.Set(true)
+		m.raiseSheet()
 		m.LoadDocker()
 	case PageNetworks:
-		m.DockerNavOpen.Set(true)
 		m.LoadDocker()
 		m.LoadDockerNetworks()
 	case PageKubernetes:
 		m.CheckKubeconfig()
 		m.LoadPods()
-	case PagePods, PageWorkloads, PageServices:
-		m.KubeNavOpen.Set(true)
+	case PagePods:
+		m.SheetOpen.Set(true)
+		m.raiseSheet()
+		m.LoadPods()
+	case PageWorkloads, PageServices:
 		m.LoadPods()
 	}
 }
@@ -1320,6 +1374,8 @@ func (m *Model) Select(id string) {
 func (m *Model) ShowSandbox(id string, tab int) {
 	m.Select(id)
 	m.Detail.Set(tab)
+	m.SheetOpen.Set(true)
+	m.raiseSheet()
 	m.Go(PageSandboxes)
 }
 

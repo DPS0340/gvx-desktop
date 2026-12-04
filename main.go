@@ -208,7 +208,7 @@ func quit(app *ggui.App, m *ui.Model) {
 func trayAvailable() bool { return runtime.GOOS == "darwin" || runtime.GOOS == "windows" }
 
 func bindTheme(m *ui.Model) {
-	preset := uitheme.Preset{Base: uitheme.BaseZinc, Accent: uitheme.AccentBlue}
+	darkTheme, lightTheme := ui.Themes()
 	dark := ggui.Combine(m.Settings, ggui.SystemDark(), func(s store.Settings, system bool) bool {
 		switch s.Theme {
 		case "dark":
@@ -218,28 +218,40 @@ func bindTheme(m *ui.Model) {
 		}
 		return system
 	})
-	uitheme.Bind(dark, preset.Dark(), preset.Light())
+	uitheme.Bind(dark, darkTheme, lightTheme)
 }
 
 func installShortcuts(app *ggui.App, m *ui.Model) {
-	// ⌘1 and on go to the sidebar's pages in its order. Go does not open the
-	// Containers page while the Docker Engine is not running, nor the Pods
-	// page while the cluster is not.
-	pages := []string{
-		ui.PageDashboard,
-		ui.PageSandboxes,
-		ui.PageImages,
-		ui.PageVolumes,
-		ui.PageSnapshots,
-		ui.PageDocker,
-		ui.PageContainers,
-		ui.PageKubernetes,
-		ui.PagePods,
+	// ⌘1 and on go where they went before the engine's containers and the
+	// cluster's pods became rows of the Sandboxes page: ⌘7 and ⌘9 open it
+	// on those, while their engine runs.
+	pages := []func(){
+		func() { m.Go(ui.PageDashboard) },
+		func() { m.Go(ui.PageSandboxes) },
+		func() { m.Go(ui.PageImages) },
+		func() { m.Go(ui.PageVolumes) },
+		func() { m.Go(ui.PageSnapshots) },
+		func() { m.Go(ui.PageDocker) },
+		func() { showScope(m, ui.ScopeDocker) },
+		func() { m.Go(ui.PageKubernetes) },
+		func() { showScope(m, ui.ScopeKubernetes) },
 	}
-	for i, p := range pages {
-		app.Shortcut(fmt.Sprintf("cmd+%d", i+1), func() { m.Go(p) })
+	for i, open := range pages {
+		app.Shortcut(fmt.Sprintf("cmd+%d", i+1), open)
 	}
 	app.Shortcut("cmd+k", func() { m.PaletteQuery.Set(""); m.PaletteOpen.Set(true) })
+}
+
+// showScope opens the Sandboxes page on a source's rows while its engine
+// runs, as the menus' entries for it are enabled then.
+func showScope(m *ui.Model, scope string) {
+	open := m.ContainersOpen
+	if scope == ui.ScopeKubernetes {
+		open = m.PodsOpen
+	}
+	if ggui.Peek(open) {
+		m.ShowScope(scope)
+	}
 }
 
 func installMenus(app *ggui.App, m *ui.Model) {
@@ -251,18 +263,20 @@ func installMenus(app *ggui.App, m *ui.Model) {
 		ggui.MenuAction(ui.T("Command Palette"), "cmd+k", func() { m.PaletteQuery.Set(""); m.PaletteOpen.Set(true) }),
 		ggui.MenuAction(ui.T("Refresh"), "cmd+r", m.RefreshAll),
 		ggui.MenuSeparator(),
-		ggui.MenuAction(ui.T("Dashboard"), "cmd+1", func() { m.Go(ui.PageDashboard) }),
+		ggui.MenuAction(ui.T("Overview"), "cmd+1", func() { m.Go(ui.PageDashboard) }).
+			BindEnabled(ggui.Map(m.Settings, func(s store.Settings) bool { return !s.HideOverview })),
 		ggui.MenuAction(ui.T("Sandboxes"), "cmd+2", func() { m.Go(ui.PageSandboxes) }),
 		ggui.MenuAction(ui.T("Images"), "cmd+3", func() { m.Go(ui.PageImages) }),
+		ggui.MenuAction(ui.T("Builds"), "", func() { m.Go(ui.PageBuilds) }),
 		ggui.MenuAction(ui.T("Volumes"), "cmd+4", func() { m.Go(ui.PageVolumes) }),
 		ggui.MenuAction(ui.T("Snapshots"), "cmd+5", func() { m.Go(ui.PageSnapshots) }),
 		ggui.MenuSeparator(),
 		ggui.MenuAction("Docker", "cmd+6", func() { m.Go(ui.PageDocker) }),
 		ggui.MenuAction(ui.T("Networks"), "", func() { m.Go(ui.PageNetworks) }).BindEnabled(m.ContainersOpen),
-		ggui.MenuAction(ui.T("Containers"), "cmd+7", func() { m.Go(ui.PageContainers) }).BindEnabled(m.ContainersOpen),
+		ggui.MenuAction(ui.T("Containers"), "cmd+7", func() { showScope(m, ui.ScopeDocker) }).BindEnabled(m.ContainersOpen),
 		ggui.MenuSeparator(),
 		ggui.MenuAction("Kubernetes", "cmd+8", func() { m.Go(ui.PageKubernetes) }),
-		ggui.MenuAction(ui.T("Pods"), "cmd+9", func() { m.GoKube(ui.KubePods) }).BindEnabled(m.PodsOpen),
+		ggui.MenuAction(ui.T("Pods"), "cmd+9", func() { showScope(m, ui.ScopeKubernetes) }).BindEnabled(m.PodsOpen),
 		ggui.MenuAction(ui.T("Workloads"), "", func() { m.GoKube(ui.KubeWorkloads) }).BindEnabled(m.PodsOpen),
 		ggui.MenuAction(ui.T("Services"), "", func() { m.GoKube(ui.KubeServices) }).BindEnabled(m.PodsOpen),
 		ggui.MenuSeparator(),
@@ -374,7 +388,7 @@ func installTray(app *ggui.App, m *ui.Model) {
 		engRunning := ggui.Peek(m.EngineRunning)
 		if len(rows) == 0 {
 			if engRunning > 0 {
-				items = append(items, ggui.MenuAction(ui.TN(engRunning, "%d container running", "%d containers running"), "", func() { show(); m.Go(ui.PageContainers) }))
+				items = append(items, ggui.MenuAction(ui.TN(engRunning, "%d container running", "%d containers running"), "", func() { show(); m.ShowScope(ui.ScopeDocker) }))
 			} else {
 				items = append(items, ggui.MenuAction(ui.T("No sandboxes"), "", nil).BindEnabled(ggui.Const(false)))
 			}

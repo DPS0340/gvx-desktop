@@ -965,14 +965,15 @@ func TestExtLabsToggleAndSidebarMenuBetweenLabsAndSettings(t *testing.T) {
 	defer p.Close()
 	defer m.CloseExtensions(2 * time.Second)
 
-	// 1. Default (Extensions disabled): footer shows Labs and Settings, NOT Extensions.
+	// 1. Default (Extensions disabled): footer shows Labs, NOT Extensions.
 	p.Frame()
 	if _, ok := extUIFindSemNode(p.Semantics(), ggui.RoleTab, "Extensions"); ok {
 		t.Fatalf("expected sidebar Extensions menu hidden when Labs toggle is off:\n%s", p.Semantics())
 	}
 
 	// 2. Enable Extensions in Labs -> persists store.Settings.Extensions, starts manager,
-	//    and shows Extensions menu between Labs and Settings in sidebar footer.
+	//    and shows Extensions menu after Labs in sidebar footer. Settings are
+	//    not in the sidebar: the header's button opens them.
 	m.Go(PageLabs)
 	extUISettle(t, p, func() bool {
 		_, ok := extUIFindSemNode(p.Semantics(), ggui.RoleSwitch, "Enable extensions")
@@ -992,13 +993,14 @@ func TestExtLabsToggleAndSidebarMenuBetweenLabsAndSettings(t *testing.T) {
 
 	labsTab, ok1 := extUIFindSemNode(p.Semantics(), ggui.RoleTab, "Labs")
 	extTab, ok2 := extUIFindSemNode(p.Semantics(), ggui.RoleTab, "Extensions")
-	settingsTab, ok3 := extUIFindSemNode(p.Semantics(), ggui.RoleTab, "Settings")
-	if !ok1 || !ok2 || !ok3 {
-		t.Fatalf("missing footer tabs: labs=%v ext=%v settings=%v\n%s", ok1, ok2, ok3, p.Semantics())
+	_, inSidebar := extUIFindSemNode(p.Semantics(), ggui.RoleTab, "Settings")
+	_, inHeader := extUIFindSemNode(p.Semantics(), ggui.RoleButton, "Open Settings")
+	if !ok1 || !ok2 || inSidebar || !inHeader {
+		t.Fatalf("footer tabs: labs=%v ext=%v; settings in sidebar=%v, in header=%v\n%s", ok1, ok2, inSidebar, inHeader, p.Semantics())
 	}
-	if !(labsTab.Rect.Origin.Y < extTab.Rect.Origin.Y && extTab.Rect.Origin.Y < settingsTab.Rect.Origin.Y) {
-		t.Fatalf("expected sidebar footer order Labs < Extensions < Settings, got Y=(%.1f, %.1f, %.1f)",
-			labsTab.Rect.Origin.Y, extTab.Rect.Origin.Y, settingsTab.Rect.Origin.Y)
+	if !(labsTab.Rect.Origin.Y < extTab.Rect.Origin.Y) {
+		t.Fatalf("expected sidebar footer order Labs < Extensions, got Y=(%.1f, %.1f)",
+			labsTab.Rect.Origin.Y, extTab.Rect.Origin.Y)
 	}
 
 	// 3. Tapping sidebar Extensions menu opens PageExtensions with install & Developer Mode UI.
@@ -2323,7 +2325,15 @@ chrome = "toolbar"
 			sem := p.Semantics()
 			reloadBtn, ok1 := extUIFindSemNode(sem, ggui.RoleButton, "Reload")
 			logsBtn, ok2 := extUIFindSemNode(sem, ggui.RoleButton, "Logs")
-			settingsBtn, ok3 := extUIFindSemNode(sem, ggui.RoleButton, "Settings")
+			// The extension's own, not the app's Open Settings in the header.
+			var settingsBtn ggui.SemNode
+			ok3 := false
+			for _, n := range sem.All() {
+				if n.Role == ggui.RoleButton && n.Name == "Settings" {
+					settingsBtn, ok3 = n, true
+					break
+				}
+			}
 			if !ok1 || !ok2 || !ok3 {
 				t.Fatalf("missing host header buttons: reload=%v logs=%v settings=%v\n%s", ok1, ok2, ok3, sem)
 			}

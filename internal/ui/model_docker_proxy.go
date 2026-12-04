@@ -439,6 +439,7 @@ func (m *Model) CloseSandboxEngine(timeout time.Duration) {
 	if m.dockerProxy != nil {
 		m.dockerProxy.SetLocal(nil)
 	}
+	m.stopFollowingBuilds()
 	if m.Offline || m.sandboxEngine == nil {
 		return
 	}
@@ -470,6 +471,7 @@ func (m *Model) refreshBuilderState() {
 		return
 	}
 	m.BuilderState.Set(m.sandboxEngine.BuilderState())
+	m.followBuilds()
 }
 
 // ActiveCount reports the total number of running user sandboxes plus running

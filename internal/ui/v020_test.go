@@ -1081,7 +1081,9 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 		t.Error("wantsPodUsage should be false while Kubernetes is paused")
 	}
 
-	// Containers page shows paused gate (with Resume button, not red error).
+	// Docker's rows show the paused gate (with Resume button, not red error).
+	m.Scope.Set(ScopeDocker)
+	p.Frame()
 	if !shows("The Docker Engine is paused") || !shows("Resume Docker Engine") {
 		t.Errorf("Containers paused gate missing expected text:\n%s", p.Semantics())
 	}
@@ -1089,11 +1091,12 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 		t.Errorf("Containers paused gate should not show error:\n%s", p.Semantics())
 	}
 
-	// Pods page shows paused gate.
+	// Kubernetes's rows are the paused node's sandbox, to resume it by.
 	m.Page.Set(PagePods)
+	m.Scope.Set(ScopeKubernetes)
 	p.Frame()
-	if !shows("Kubernetes is paused") || !shows("Resume Kubernetes") {
-		t.Errorf("Pods paused gate missing expected text:\n%s", p.Semantics())
+	if !shows(k3sSpec.Name) || !shows("Paused") || !shows("Resume "+k3sSpec.Name) {
+		t.Errorf("the paused node's row missing expected text:\n%s", p.Semantics())
 	}
 
 	// Docker recipe page hero shows Paused + Resume.
@@ -1103,7 +1106,8 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 		t.Errorf("Docker recipe hero missing Paused/Resume:\n%s", p.Semantics())
 	}
 
-	// Dashboard recipe cards show Paused + Resume.
+	// Dashboard recipe cards show Paused + Resume, on the presets' tile.
+	m.Overview.Set(append(defaultOverview(), Tile{TileQuick, TileFull}))
 	m.Go(PageDashboard)
 	p.Frame()
 	if !shows("Paused") || !shows("Resume") {

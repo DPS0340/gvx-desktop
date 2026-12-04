@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
@@ -20,165 +19,6 @@ import (
 func hasProgramPrefix(line, sep string) bool {
 	_, ok := rungv.CutProgram(line, sep)
 	return ok
-}
-
-func sandboxesPage(m *Model) ggui.Widget {
-	visible := ggui.Derived(func() []Row {
-		rows := m.Rows.Get()
-		q := strings.ToLower(strings.TrimSpace(m.Query.Get()))
-		status := m.SandboxStatus.Get()
-		var out []Row
-		for _, r := range rows {
-			switch status {
-			case "running":
-				if !r.State.Status.Active() {
-					continue
-				}
-			case "stopped":
-				if r.State.Status.Active() {
-					continue
-				}
-			}
-			if q == "" || strings.Contains(strings.ToLower(r.Spec.Name+" "+r.Spec.Image), q) {
-				out = append(out, r)
-			}
-		}
-		return out
-	})
-	summary := ui.CaptionOf(ggui.Combine(m.Running, m.Specs, func(n int, s []sandbox.Spec) string {
-		return fmt.Sprintf(tr("%d running · %d total. Ports and mounts are fixed when a sandbox starts."), n, len(s))
-	}))
-	selected := ggui.Bind(m.Selected.Get, m.Select)
-
-	count := ggui.Combine(visible, m.Rows, func(v, all []Row) string { return showing(len(v), len(all)) })
-	statusFilter := ui.ToggleGroup(m.SandboxStatus).Options([]string{"all", "running", "stopped"}).Format(func(v string) string {
-		switch v {
-		case "running":
-			return tr("Running")
-		case "stopped":
-			return tr("Stopped")
-		}
-		return tr("All")
-	}).Outline().Size(ui.ButtonExtraSmall).Spacing(0).Name(tr("Status"))
-	mainToolbar := widget.Row(
-		widget.Expanded(filterBar(m.Query, tr("Filter by name or image"), count)),
-		statusFilter,
-	).Gap(12).Align(widget.AlignCenter)
-	rowKey := func(r Row) string { return r.Spec.ID }
-	rowLabel := func(r Row) string { return r.Spec.Name }
-	checked := newBulkSelection()
-	checkedItems := ggui.Combine(visible, checked, func(rows []Row, sel map[string]bool) []Row {
-		return selectedItems(rows, sel, rowKey, nil)
-	}).WithEqual(nil)
-	checkedCount := ggui.Map(checkedItems, func(rows []Row) int { return len(rows) })
-	canStartAny := ggui.Map(checkedItems, func(rows []Row) bool {
-		for _, r := range rows {
-			if !r.State.Status.Active() {
-				return true
-			}
-		}
-		return false
-	})
-	canStopAny := ggui.Map(checkedItems, func(rows []Row) bool {
-		for _, r := range rows {
-			if r.State.Status.Active() {
-				return true
-			}
-		}
-		return false
-	})
-	checkedIDs := func() []string {
-		rows := ggui.Peek(checkedItems)
-		ids := make([]string, len(rows))
-		for i, r := range rows {
-			ids[i] = r.Spec.ID
-		}
-		return ids
-	}
-	clearChecked := func() { clearSelection(checked) }
-	toolbar := bulkToolbar(mainToolbar, checkedCount, clearChecked,
-		ui.Button(tr("Start"), func() { m.BulkStartSandboxes(checkedIDs(), clearChecked) }).
-			Outline().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Play, 13)).
-			BindDisabled(ggui.Not(canStartAny)),
-		ui.Button(tr("Stop"), func() { m.BulkStopSandboxes(checkedIDs(), clearChecked) }).
-			Outline().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Square, 13)).
-			BindDisabled(ggui.Not(canStopAny)),
-		ui.Button(tr("Delete…"), func() { m.AskDeleteSandboxes(checkedIDs(), clearChecked) }).
-			Destructive().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Trash, 13)),
-	)
-	// The table is as tall as its rows up to five, and scrolls past that, so
-	// the details below stay in reach above the fold.
-	table := ui.Table(visible, rowKey,
-		selectCheckboxColumn(visible, checked, rowKey, rowLabel, nil),
-		ui.Col(tr("Status"), func(r ggui.Readable[Row]) ggui.Widget {
-			return ggui.View(ggui.Map(r, func(r Row) sandbox.State { return r.State }), statusLabel)
-		}).W(150),
-		ui.Col(tr("Name"), func(r ggui.Readable[Row]) ggui.Widget {
-			return widget.Column(
-				widget.TextOf(ggui.Map(r, func(r Row) string { return r.Spec.Name })).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis(),
-				ui.CaptionOf(ggui.Map(r, func(r Row) string { return r.Spec.Image })).Size(11).NoWrap().Ellipsis(),
-			).Gap(1)
-		}).Grow(2),
-		ui.Col(tr("Ports"), func(r ggui.Readable[Row]) ggui.Widget {
-			return ui.CaptionOf(ggui.Map(r, portsSummary)).Size(12).NoWrap().Ellipsis()
-		}).Grow(2),
-		ui.Col(tr("CPU / Memory"), func(r ggui.Readable[Row]) ggui.Widget {
-			return usageCell(ggui.Combine(r, m.SandboxUsage, func(r Row, all map[string]Usage) usageView {
-				u, ok := all[r.Spec.ID]
-				return usageOf(u, ok && r.State.Status.Active())
-			}))
-		}).W(usageWidth),
-		ui.Col(tr("Uptime"), func(r ggui.Readable[Row]) ggui.Widget {
-			return ui.CaptionOf(ggui.Combine(r, m.Now, func(r Row, now time.Time) string {
-				if r.State.Status.Active() {
-					return uptime(r.State.StartedAt, now)
-				}
-				if !r.State.ExitedAt.IsZero() {
-					return tr("stopped %s", ago(r.State.ExitedAt, now))
-				}
-				return "—"
-			})).Size(12).NoWrap()
-		}).W(160),
-		ui.Col("", func(r ggui.Readable[Row]) ggui.Widget {
-			return ggui.View(r, func(r Row) ggui.Widget {
-				return widget.Row(sandboxQuickActions(m, r), rowMenu(m, r)).Gap(2).Justify(widget.JustifyEnd)
-			})
-		}).W(120).Identified("actions"),
-	).BindSelected(selected).RowName(func(r Row) string { return r.Spec.Name }).RowHeight(48).MaxRows(5).
-		Toolbar(toolbar)
-
-	empty := ui.EmptyState(tr("No sandboxes"), tr("A sandbox runs one OCI image in its own unprivileged process. Create one, or open Docker or Kubernetes.")).
-		Media(glyph(lucide.Box, 32).Color(colorGray)).
-		Action(widget.Row(
-			ui.Button(tr("New sandbox"), func() { m.NewSandbox("") }).Icon(glyph(lucide.Plus, 16)),
-			ui.Button("Docker", m.OpenDocker).Outline(),
-		).Gap(8)).Outline()
-
-	hasVisible := ggui.Map(visible, func(v []Row) bool { return len(v) > 0 })
-	filteredEmpty := ggui.If(ggui.Not(hasVisible), func() ggui.Widget {
-		return widget.Padding(widget.Row(
-			ui.Caption(tr("No sandboxes match the current filter.")),
-			ui.Button(tr("Clear filter"), func() {
-				m.Query.Set("")
-				m.SandboxStatus.Set("all")
-			}).Outline().Size(ui.ButtonExtraSmall),
-		).Gap(10).Align(widget.AlignCenter).Justify(widget.JustifyCenter), 16, 12)
-	})
-
-	list := ggui.If(ggui.Map(m.Specs, func(s []sandbox.Spec) bool { return len(s) > 0 }), func() ggui.Widget {
-		return widget.Column(
-			tableCard(widget.Column(table, filteredEmpty).Stretch()),
-			ggui.If(hasVisible, func() ggui.Widget { return detailPanel(m) }),
-		).Gap(16).Stretch()
-	}).Else(func() ggui.Widget { return empty })
-
-	return page(
-		pageHeader(tr("Sandboxes"), summary,
-			tip(iconButton(lucide.RefreshCw, tr("Refresh sandboxes"), m.RefreshAll), tr("Refresh")),
-			ui.Button(tr("New sandbox"), func() { m.NewSandbox("") }).Icon(glyph(lucide.Plus, 16)),
-		),
-		list,
-	)
 }
 
 func portsSummary(r Row) string {
@@ -250,7 +90,9 @@ func rowMenu(m *Model, r Row) ggui.Widget {
 
 // ---- Detail -------------------------------------------------------------
 
-func detailPanel(m *Model) ggui.Widget {
+// sandboxDetail is the chosen sandbox in the sheet: its state and
+// actions, and tabs with its logs, how to reach it and what it is made of.
+func sandboxDetail(m *Model) ggui.Widget {
 	current := ggui.Combine(m.Rows, m.Selected, func(rows []Row, id string) Row {
 		for _, r := range rows {
 			if r.Spec.ID == id {
@@ -259,21 +101,21 @@ func detailPanel(m *Model) ggui.Widget {
 		}
 		return Row{}
 	})
-	hasSelection := ggui.Map(current, func(r Row) bool { return r.Spec.ID != "" })
 	return entering(m.Selected, func(string) ggui.Widget {
-		return ggui.If(hasSelection, func() ggui.Widget {
-			header := ggui.View(current, func(r Row) ggui.Widget { return detailHeader(m, r) })
-			tabs := ui.Tabs(m.Detail,
-				ui.Tab(tr("Logs"), logsView(m, current)),
-				ui.Tab(tr("Connect"), ggui.View(current, func(r Row) ggui.Widget { return connectView(m, r) })),
-				ui.Tab(tr("Configuration"), ggui.View(ggui.Map(current, func(r Row) sandbox.Spec { return r.Spec }).WithEqual(sandbox.Spec.Equal), func(s sandbox.Spec) ggui.Widget { return configView(m, s) })),
-				ui.Tab(tr("Snapshots"), ggui.View(current, func(r Row) ggui.Widget { return sandboxSnapshots(m, r) })),
-				ui.Tab(tr("Terminal"), sandboxTerminal(m)),
-			).Line().Name(tr("Sandbox details"))
-			return ui.Card(widget.Column(header, tabs).Gap(12).Stretch())
-		}).Else(func() ggui.Widget {
-			return ui.EmptyState(tr("Select a sandbox"), tr("Its logs, ports and settings show here.")).Outline()
+		header := ggui.View(current, func(r Row) ggui.Widget {
+			if r.Spec.ID == "" {
+				return ggui.Empty()
+			}
+			return detailHeader(m, r)
 		})
+		tabs := ui.Tabs(m.Detail,
+			headTab(tr("Logs"), logsView(m, current)),
+			headTab(tr("Connect"), sheetScroll(ggui.View(current, func(r Row) ggui.Widget { return connectView(m, r) }))),
+			headTab(tr("Configuration"), sheetScroll(ggui.View(ggui.Map(current, func(r Row) sandbox.Spec { return r.Spec }).WithEqual(sandbox.Spec.Equal), func(s sandbox.Spec) ggui.Widget { return configView(m, s) }))),
+			headTab(tr("Snapshots"), sheetScroll(ggui.View(current, func(r Row) ggui.Widget { return sandboxSnapshots(m, r) }))),
+			headTab(tr("Terminal"), sandboxTerminal(m)),
+		).Line().Name(tr("Sandbox details"))
+		return sheetFrame(m, header, tabs, ggui.View(current, sandboxProblem))
 	})
 }
 
@@ -318,25 +160,21 @@ func detailHeader(m *Model, r Row) ggui.Widget {
 		u, ok := all[id]
 		return usageOf(u, ok && st.Status.Active())
 	}))
-	head := widget.Column(
-		widget.Row(ui.Title(r.Spec.Name).Size(20), statusLabel(st), usage).Gap(12).Align(widget.AlignCenter),
-		ui.Caption(strings.Join(meta, " · ")).Size(12),
-	).Gap(4)
-	var problem ggui.Widget = widget.Box()
-	if st.Status == sandbox.Failed {
-		desc := st.Error
-		if st.Advice != "" {
-			desc = st.Advice + "\n" + st.Error
-		}
-		problem = ui.Alert(tr("Exited with code %d", st.ExitCode), desc).Destructive().Icon(icons.Alert)
+	state := widget.Row(statusLabel(st), usage).Gap(12).Align(widget.AlignCenter)
+	return sheetHead(r.Spec.Name, state, quietText(ggui.Derived(func() string { return strings.Join(meta, " · ") })), actions...)
+}
+
+// sandboxProblem says why a sandbox failed, under its head.
+func sandboxProblem(r Row) ggui.Widget {
+	st := r.State
+	if r.Spec.ID == "" || st.Status != sandbox.Failed {
+		return ggui.Empty()
 	}
-	return widget.Column(
-		widget.Responsive(680,
-			widget.Row(widget.Expanded(head), widget.Row(actions...).Gap(8)).Gap(16).Align(widget.AlignCenter),
-			widget.Column(head, widget.Wrap(actions...).Gap(8)).Gap(12).Stretch(),
-		),
-		problem,
-	).Gap(12).Stretch()
+	desc := st.Error
+	if st.Advice != "" {
+		desc = st.Advice + "\n" + st.Error
+	}
+	return widget.Box(ui.Alert(tr("Exited with code %d", st.ExitCode), desc).Destructive().Icon(icons.Alert)).Pad(0, 0, 8, 0)
 }
 
 func shortPath(p string) string {
@@ -413,6 +251,10 @@ func logViewer(m *Model, lines ggui.Readable[[]sandbox.LogLine], empty string, a
 				t = t.Color(colorAmber)
 			}
 		}
+		if l.Time.IsZero() {
+			// A line that does not say when it was written.
+			return widget.Row(widget.Expanded(t)).Align(widget.AlignStart)
+		}
 		return widget.Row(
 			ui.Mono(l.Time.Format("15:04:05")).Size(11).Color(colorGray).NoWrap(),
 			widget.Expanded(t),
@@ -470,9 +312,10 @@ func logViewer(m *Model, lines ggui.Readable[[]sandbox.LogLine], empty string, a
 		}), tr("Copy")),
 	}
 	toolbar := widget.Row(append(bar, actions...)...).Gap(6).Align(widget.AlignCenter)
+	// The lines take what the sheet has left under the toolbar.
 	return widget.Column(
 		toolbar,
-		widget.Box(list).Height(340).Radius(8).Border(1, colorBorder).Fill(colorSurfaceInset),
+		widget.Expanded(widget.Box(list).Radius(8).Border(1, colorBorder).Fill(colorSurfaceInset)),
 	).Gap(10).Stretch()
 }
 

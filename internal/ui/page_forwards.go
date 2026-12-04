@@ -11,18 +11,19 @@ import (
 )
 
 // forwardsCard lists the port forwards that run, over each view of the
-// Pods page, with what can be done to each; nothing while none runs.
+// cluster, with what can be done to each; nothing while none runs.
 func forwardsCard(m *Model) ggui.Widget {
 	return ggui.View(m.Forwards, func(list []PortForward) ggui.Widget {
 		if len(list) == 0 {
 			return ggui.Empty()
 		}
-		rows := []ggui.Widget{sectionTitle(tr("Port forwards"),
-			tr("Ports of this computer the app carries into the cluster. They stop when you stop them, when their pod or service goes, when the cluster stops, and when the app quits."))}
+		rows := []ggui.Widget{sectionHead(tr("Port forwards"),
+			tip(dimText(trn(len(list), "%d port forward", "%d port forwards")),
+				tr("Ports of this computer the app carries into the cluster. They stop when you stop them, when their pod or service goes, when the cluster stops, and when the app quits.")))}
 		for _, f := range list {
 			rows = append(rows, forwardRow(m, f))
 		}
-		return widget.Padding(ui.Card(widget.Column(rows...).Gap(10).Stretch()), 0, 0, 16, 0)
+		return widget.Padding(widget.Column(append(rows, hairline())...).Stretch(), 0, 0, 20, 0)
 	})
 }
 
@@ -30,31 +31,23 @@ func forwardsCard(m *Model) ggui.Widget {
 // its connections went, and its actions.
 func forwardRow(m *Model, f PortForward) ggui.Widget {
 	col, state := colorGreen, trn(f.Served, "%d connection carried", "%d connections carried")
-	var statusParts []ggui.Widget
 	if f.Err != "" {
 		col, state = colorAmber, tr("The last connection failed")
-		statusParts = append(statusParts, glyph(lucide.TriangleExclamationPoint, 12).Color(colorAmber))
 	}
-	statusParts = append(statusParts, widget.Flexible(ui.Caption(f.Target.Namespace+" · "+state).Size(12).NoWrap().Ellipsis()))
-	status := widget.Row(statusParts...).Gap(5).Align(widget.AlignCenter)
-	var line ggui.Widget = status
+	var note ggui.Widget = widget.Text(f.Target.Namespace + " · " + state).Size(13).Color(colorGray).NoWrap().Ellipsis()
 	if f.Err != "" {
-		line = tip(status, f.Err)
+		note = tip(note, f.Err)
 	}
-	return widget.Row(
-		widget.Box(dot(col, 8)).Pad(2),
-		widget.Expanded(widget.Column(
-			widget.Row(
-				ui.Mono(f.Address()).Size(13),
-				glyph(lucide.ArrowRight, 13).Color(colorGray),
-				widget.Flexible(widget.Text(f.TargetText()).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()),
-			).Gap(8).Align(widget.AlignCenter),
-			line,
-		).Gap(2)),
+	return lineRow(
+		stateDot(col),
+		ui.Mono(f.Address()).Size(12).NoWrap(),
+		dimText(tr("to")).Size(13),
+		widget.Text(f.TargetText()).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis(),
+		widget.Expanded(note),
 		tip(iconButton(lucide.ExternalLink, tr("Open %s", f.URL()), func() { m.Open(f.URL()) }), tr("Open in browser")),
 		tip(iconButton(lucide.Copy, tr("Copy address %s", f.Address()), func() { m.Copy(f.Address(), f.Address()) }), tr("Copy address")),
-		ui.Button(tr("Stop"), func() { m.StopForward(f.ID, "") }).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Square, 12)),
-	).Gap(8).Align(widget.AlignCenter)
+		smallButton(tr("Stop"), func() { m.StopForward(f.ID, "") }),
+	)
 }
 
 // digits keeps the digits of what is typed in a port's field.

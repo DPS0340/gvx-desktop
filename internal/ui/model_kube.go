@@ -70,14 +70,16 @@ func clusterPage(page string) bool {
 	return page == PagePods || page == PageWorkloads || page == PageServices
 }
 
-// ShowWorkloadPods opens the Pods view on the pods of a workload.
+// ShowWorkloadPods opens the Sandboxes page on the pods of a workload:
+// the cluster's rows, or the system's for a workload of its own.
 func (m *Model) ShowWorkloadPods(w kubeapi.Workload) {
+	scope := ScopeKubernetes
 	if systemNamespace(w.Namespace()) {
 		m.SystemPods.Set(true)
+		scope = ScopeSystem
 	}
+	m.ShowScope(scope)
 	m.PodOwner.Set(refOf(w))
-	m.PodQuery.Set("")
-	m.Go(PagePods)
 }
 
 // ---- Workloads ----------------------------------------------------------

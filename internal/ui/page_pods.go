@@ -34,12 +34,9 @@ const (
 // workloads that keep them; and the services that lead to them, with the
 // port forwards that run above each. They tell what to do while the
 // cluster is not running.
-func podsPage(m *Model) ggui.Widget      { return kubeViewPage(m, KubePods, podsView) }
-func workloadsPage(m *Model) ggui.Widget { return kubeViewPage(m, KubeWorkloads, workloadsView) }
-func servicesPage(m *Model) ggui.Widget  { return kubeViewPage(m, KubeServices, servicesView) }
 
 // kubeViewPage is the page of the cluster's view v, which view makes.
-func kubeViewPage(m *Model, v int, view func(*Model) ggui.Widget) ggui.Widget {
+func kubeViewBody(m *Model, v int, view func(*Model) ggui.Widget) ggui.Widget {
 	type pageState struct {
 		stage int
 		err   string
@@ -74,13 +71,9 @@ func kubeViewPage(m *Model, v int, view func(*Model) ggui.Widget) ggui.Widget {
 		}
 		return kubeView(m, view(m))
 	})
-	header := pageHeader(kubeViewTitle(v), ui.CaptionOf(ggui.Derived(func() string { return kubeViewSummary(m, v) })),
-		tip(iconButton(lucide.RefreshCw, tr("Refresh"), func() {
-			m.LoadPods()
-			m.LoadPodLogs()
-		}).BindDisabled(ggui.Not(m.PodsOpen)), tr("Refresh")),
-	)
-	return page(header, body)
+	// What the view lists, in a line under it.
+	foot := widget.Box(widget.TextOf(ggui.Derived(func() string { return kubeViewSummary(m, v) })).Size(12.5).Color(colorDim)).Pad(14, 0, 0, 0)
+	return widget.Box(widget.Column(body, foot).Stretch()).Pad(12, 0, 0, 0)
 }
 
 func kubeWaitingText(v int) string {
@@ -91,17 +84,6 @@ func kubeWaitingText(v int) string {
 		return tr("Its services show here once the API server answers. k3s takes up to two minutes to come up.")
 	}
 	return tr("Its pods show here once the API server answers. k3s takes up to two minutes to come up.")
-}
-
-// kubeViewTitle is the title of the page on a view.
-func kubeViewTitle(v int) string {
-	switch v {
-	case KubeWorkloads:
-		return tr("Workloads")
-	case KubeServices:
-		return tr("Services")
-	}
-	return tr("Pods")
 }
 
 // kubeViewSummary is the line under the page's title on a view: what it
@@ -153,15 +135,6 @@ func kubeView(m *Model, view ggui.Widget) ggui.Widget {
 	return widget.Column(forwardsCard(m), view).Stretch()
 }
 
-// podsView is the Pods view: the table of pods (filtered via the toolbar
-// query, owner chip, and System pods switch) and the chosen pod's details.
-func podsView(m *Model) ggui.Widget {
-	return widget.Column(
-		podsSection(m),
-		podDetail(m),
-	).Gap(16).Stretch()
-}
-
 func kubeGateFor(v int) gateWords {
 	g := gateWords{
 		recipe: recipes.Kubernetes, page: PageKubernetes, icon: lucide.Hexagon,
@@ -193,121 +166,6 @@ func kubeGateFor(v int) gateWords {
 
 // podsSection wraps podsTable with a calm 1-line inline caption when no rows
 // are visible (keeping the table and System pods switch intact).
-func podsSection(m *Model) ggui.Widget {
-	type emptyState struct {
-		visible  int
-		total    int
-		filtered bool
-		system   bool
-	}
-	st := ggui.Derived(func() emptyState {
-		total := m.Pods.Get().Items
-		sys := m.SystemPods.Get()
-		owner := m.PodOwner.Get()
-		q := m.PodQuery.Get()
-		vis := filterPods(ownedPods(userPods(total, sys), owner), q)
-		return emptyState{
-			visible:  len(vis),
-			total:    len(total),
-			filtered: strings.TrimSpace(q) != "" || owner != (WorkloadRef{}),
-			system:   sys,
-		}
-	})
-	note := ggui.View(st, func(s emptyState) ggui.Widget {
-		if s.visible > 0 {
-			return ggui.Empty()
-		}
-		if s.filtered {
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(tr("No pods match the current filter.")).Size(12)),
-				ui.Button(tr("Clear filter"), func() {
-					m.PodQuery.Set("")
-					m.PodOwner.Set(WorkloadRef{})
-				}).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 8, 12)
-		}
-		if !s.system && s.total > 0 {
-			return widget.Padding(
-				ui.Caption(trn(s.total, "%d system pod hidden by the switch above.", "%d system pods hidden by the switch above.")).Size(12),
-				10, 12,
-			)
-		}
-		return widget.Padding(ui.Caption(tr("No pods in the cluster yet.")).Size(12), 10, 12)
-	})
-	return tableCard(widget.Column(podsTable(m), note).Stretch())
-}
-
-// podsTable is the cluster's pods, the system's only when asked for, those
-// of one workload when one is chosen, filtered by the query.
-func podsTable(m *Model) ggui.Widget {
-	all := ggui.Derived(func() []kubeapi.Pod {
-		return ownedPods(userPods(m.Pods.Get().Items, m.SystemPods.Get()), m.PodOwner.Get())
-	}).WithEqual(nil)
-	visible := ggui.Combine(all, m.PodQuery, filterPods).WithEqual(nil)
-	count := ggui.Combine(visible, m.Pods, func(v []kubeapi.Pod, l Listing[kubeapi.Pod]) string { return showing(len(v), len(l.Items)) })
-	selected := ggui.Bind(ggui.Map(m.Pod, kubeapi.Pod.Key).Get, m.SelectPod)
-	// The workload whose pods alone show, with a way back to all of them.
-	owner := ggui.View(m.PodOwner, func(ref WorkloadRef) ggui.Widget {
-		if ref == (WorkloadRef{}) {
-			return ggui.Empty()
-		}
-		return tip(ui.Button(ref.Kind+" "+ref.Name, func() { m.PodOwner.Set(WorkloadRef{}) }).Outline().Size(ui.ButtonExtraSmall).
-			Icon(glyph(lucide.X, 12)).Name(tr("Show all pods")), tr("Show all pods"))
-	})
-	toolbar := widget.Row(
-		widget.Expanded(filterBar(m.PodQuery, tr("Filter by name, namespace or status"), count)),
-		owner,
-		ui.Switch(m.SystemPods, tr("System pods")).Small(),
-	).Gap(16).Align(widget.AlignCenter)
-	return ui.Table(visible, kubeapi.Pod.Key,
-		ui.Col(tr("Status"), func(r ggui.Readable[kubeapi.Pod]) ggui.Widget {
-			return ggui.View(r, podStatusLabel)
-		}).W(170),
-		ui.Col(tr("Name"), func(r ggui.Readable[kubeapi.Pod]) ggui.Widget {
-			return widget.Column(
-				widget.TextOf(ggui.Map(r, kubeapi.Pod.Name)).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis(),
-				ui.CaptionOf(ggui.Map(r, kubeapi.Pod.Namespace)).Size(11).NoWrap().Ellipsis(),
-			).Gap(1)
-		}).Grow(3),
-		ui.Col(tr("Ready"), func(r ggui.Readable[kubeapi.Pod]) ggui.Widget {
-			return widget.TextOf(ggui.Map(r, func(p kubeapi.Pod) string { return p.Summarize().ReadyText() })).Size(13).NoWrap()
-		}).W(76),
-		ui.Col(tr("Restarts"), func(r ggui.Readable[kubeapi.Pod]) ggui.Widget {
-			return ggui.View(ggui.Map(r, kubeapi.Pod.Summarize), func(s kubeapi.Summary) ggui.Widget {
-				n := widget.Text(itoa(s.Restarts)).Size(13).NoWrap()
-				if s.Restarts == 0 || s.LastRestart.IsZero() {
-					return n
-				}
-				last := s.LastRestart
-				return widget.Column(n, ui.CaptionOf(ggui.Map(m.Now, func(now time.Time) string { return ago(last, now) })).Size(11).NoWrap()).Gap(1)
-			})
-		}).W(100),
-		ui.Col(tr("CPU / Memory"), func(r ggui.Readable[kubeapi.Pod]) ggui.Widget {
-			return usageCell(ggui.Combine(r, m.PodUsage, func(p kubeapi.Pod, all map[string]PodUse) usageView {
-				u, ok := all[p.Key()]
-				return podUsageOf(u.Total, ok)
-			}))
-		}).W(usageWidth),
-		ui.Col(tr("Age"), func(r ggui.Readable[kubeapi.Pod]) ggui.Widget {
-			return ui.CaptionOf(ggui.Combine(r, m.Now, func(p kubeapi.Pod, now time.Time) string {
-				if p.Metadata.Created.IsZero() {
-					return "—"
-				}
-				return since(p.Metadata.Created, now)
-			})).Size(12).NoWrap()
-		}).W(120),
-		ui.Col("", func(r ggui.Readable[kubeapi.Pod]) ggui.Widget {
-			return ggui.View(r, func(p kubeapi.Pod) ggui.Widget {
-				return widget.Row(
-					tip(iconButton(lucide.ScrollText, tr("Logs of %s", p.Name()), func() { m.ShowPodLogs(p) }), tr("Logs")),
-					podMenu(m, p),
-				).Gap(2).Justify(widget.JustifyEnd)
-			})
-		}).W(84).Identified("actions"),
-	).BindSelected(selected).RowName(kubeapi.Pod.Name).RowHeight(48).MaxRows(5).
-		Toolbar(toolbar)
-}
-
 // healthColor is the color of a pod's health.
 func healthColor(h kubeapi.Health) color.Color {
 	switch h {
@@ -354,18 +212,11 @@ func podMenu(m *Model, p kubeapi.Pod) ggui.Widget {
 // podDetail is the chosen pod: its state and actions, and tabs with its
 // logs and what it is made of. Nothing shows while no pod matches the filter.
 func podDetail(m *Model) ggui.Widget {
-	key := ggui.Derived(func() string {
-		vis := filterPods(ownedPods(userPods(m.Pods.Get().Items, m.SystemPods.Get()), m.PodOwner.Get()), m.PodQuery.Get())
-		if len(vis) == 0 {
+	key := ggui.Map(m.Pod, func(p kubeapi.Pod) string {
+		if p.Name() == "" {
 			return ""
 		}
-		p := m.Pod.Get()
-		for _, v := range vis {
-			if v.Key() == p.Key() {
-				return p.Key()
-			}
-		}
-		return vis[0].Key()
+		return p.Key()
 	})
 	return entering(key, func(k string) ggui.Widget {
 		if k == "" {
@@ -373,11 +224,11 @@ func podDetail(m *Model) ggui.Widget {
 		}
 		header := ggui.View(m.Pod, func(p kubeapi.Pod) ggui.Widget { return podHeader(m, p) })
 		tabs := ui.Tabs(m.PodDetail,
-			ui.Tab(tr("Logs"), podLogsView(m)),
-			ui.Tab(tr("Info"), ggui.View(m.Pod, func(p kubeapi.Pod) ggui.Widget { return podInfo(m, p) })),
-			ui.Tab(tr("Terminal"), podTerminal(m)),
+			headTab(tr("Logs"), podLogsView(m)),
+			headTab(tr("Info"), sheetScroll(ggui.View(m.Pod, func(p kubeapi.Pod) ggui.Widget { return podInfo(m, p) }))),
+			headTab(tr("Terminal"), podTerminal(m)),
 		).Line().Name(tr("Pod details"))
-		return ui.Card(widget.Column(header, tabs).Gap(12).Stretch())
+		return sheetFrame(m, header, tabs)
 	})
 }
 
@@ -402,13 +253,13 @@ func podHeader(m *Model, p kubeapi.Pod) ggui.Widget {
 			parts = append(parts, tr("created %s", since(p.Metadata.Created, now)))
 		}
 		return strings.Join(parts, " · ")
-	})).Size(12).NoWrap().Ellipsis()
+	})).Size(13).NoWrap().Ellipsis()
 	usage := usageLine(ggui.Map(m.PodUsage, func(all map[string]PodUse) usageView {
 		u, ok := all[p.Key()]
 		return podUsageOf(u.Total, ok)
 	}))
 	state := widget.Row(podStatusLabel(p), usage).Gap(16).Align(widget.AlignCenter)
-	return detailHead(p.Name(), state, meta,
+	return sheetHead(p.Name(), state, meta,
 		ui.Button(tr("Forward a port…"), func() { m.AskForwardPod(p) }).Outline().Icon(glyph(lucide.ArrowLeftRight, 14)).Disabled(!podForwardable(p)),
 		ui.Button(tr("Delete"), func() { m.AskDeletePod(p) }).Outline().Icon(glyph(lucide.Trash, 14)).Disabled(p.Metadata.Deleted != nil),
 		podMenu(m, p),
@@ -589,9 +440,10 @@ func podContainerRow(m *Model, p kubeapi.Pod, c kubeapi.Container) ggui.Widget {
 	).Gap(10).Align(widget.AlignCenter)
 }
 
-// podsSummary counts the cluster's pods, workloads, services and the port
-// forwards that run, and leads to the Pods page, which lists them.
-func podsSummary(m *Model) ggui.Widget {
+// podsFact counts the cluster's pods, workloads, services and the port
+// forwards that run, in a line of the cluster's facts, and leads to the
+// Sandboxes page, which lists the pods.
+func podsFact(m *Model) ggui.Widget {
 	line := ggui.Derived(func() [3]string {
 		a, l := m.PodsAccess.Get(), m.Pods.Get()
 		switch {
@@ -611,21 +463,15 @@ func podsSummary(m *Model) ggui.Widget {
 		}
 		return [3]string{tr("%d running · %d total", running, total), clusterCounts(m.Workloads.Get(), m.Services.Get(), m.Forwards.Get()), strings.Join(mine, ", ")}
 	})
-	text := ggui.View(line, func(t [3]string) ggui.Widget {
-		col := []ggui.Widget{widget.Text(t[0]).Size(13).Weight(ggui.WeightMedium)}
-		for _, s := range t[1:] {
-			if s != "" {
-				col = append(col, ui.Caption(s).Size(12).NoWrap().Ellipsis())
-			}
+	return ggui.View(line, func(t [3]string) ggui.Widget {
+		cells := []ggui.Widget{
+			widget.Box(dimText(tr("Pods")).Size(13)).Width(132),
+			widget.Text(t[0]).Size(13).NoWrap(),
+			widget.Expanded(tip(widget.Text(t[1]).Size(13).Color(colorGray).NoWrap().Ellipsis(), strings.TrimSpace(t[1]+"\n"+t[2]))),
+			quietLink(tr("Open in Sandboxes"), func() { m.ShowScope(ScopeKubernetes) }).BindDisabled(ggui.Not(m.PodsOpen)),
 		}
-		return widget.Column(col...).Gap(2)
+		return widget.Column(hairline(), widget.Box(widget.Row(cells...).Gap(12).Align(widget.AlignCenter)).Height(35)).Stretch()
 	})
-	return ui.Card(widget.Row(
-		glyph(lucide.Hexagon, 20).Color(colorGray),
-		widget.Expanded(text),
-		ui.Button(tr("Open Pods"), func() { m.GoKube(KubePods) }).Outline().Size(ui.ButtonSmall).
-			Icon(glyph(lucide.ArrowRight, 14)).BindDisabled(ggui.Not(m.PodsOpen)),
-	).Gap(14).Align(widget.AlignCenter))
 }
 
 // clusterCounts counts in a line the workloads and services, as far as

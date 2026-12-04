@@ -44,9 +44,6 @@ type unavailable struct{ title, text string }
 
 func (u unavailable) Error() string { return u.title }
 
-// terminalHeight is how tall a terminal tab's screen is.
-const terminalHeight = 420
-
 // shellRun is a shell to run: its target, and how many times it was
 // restarted.
 type shellRun struct {
@@ -186,9 +183,9 @@ func shellView(m *Model, t shellTarget, restart func(), activeSess *ggui.StateVa
 			).Gap(10).Stretch()
 		case s.s == nil:
 			return widget.Box(widget.Center(widget.Row(ui.Spinner().Size(14), ui.Caption(tr("Starting a shell…"))).Gap(8).Align(widget.AlignCenter))).
-				Height(terminalHeight).Radius(8).Border(1, colorBorder)
+				Radius(8).Border(1, colorBorder)
 		}
-		return widget.Box(newTerminalView(s.s, true)).Height(terminalHeight).Radius(8).Border(1, colorBorder).Clip()
+		return widget.Box(newTerminalView(s.s, true)).Radius(8).Border(1, colorBorder).Clip()
 	})
 	ended := ggui.View(ggui.Map(st, func(s shellState) shellState { return shellState{exited: s.exited, code: s.code} }).WithEqual(shellState.Equal), func(s shellState) ggui.Widget {
 		if !s.exited {
@@ -204,7 +201,8 @@ func shellView(m *Model, t shellTarget, restart func(), activeSess *ggui.StateVa
 			ui.Button(tr("Restart"), restart).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.RotateCcw, 14)),
 		).Gap(8).Align(widget.AlignCenter)
 	})
-	return widget.Column(screen, ended).Gap(8).Stretch()
+	// The screen takes what the sheet has left.
+	return widget.Column(widget.Expanded(screen), ended).Gap(8).Stretch()
 }
 
 // liveTerminals are the shells running in the app's terminals, which the

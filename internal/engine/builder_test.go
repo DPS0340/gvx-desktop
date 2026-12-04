@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -339,5 +340,74 @@ func TestBuilderVolumeAndImageProtection(t *testing.T) {
 	owned, users = te.VolumeOwnership()
 	if !owned[BuilderVolumeName] || !slices.Contains(users[BuilderVolumeName], BuilderName) {
 		t.Fatalf("VolumeOwnership (closed) did not protect %s: owned=%v users=%v", BuilderVolumeName, owned, users)
+	}
+}
+
+// What reads the builder's history connects to it only while it runs and
+// does not keep it awake; what must have it starts it and holds it.
+func TestBuilderDialRunningAndDialHolding(t *testing.T) {
+	dir, err := os.MkdirTemp("", "gvxd-ut-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	fake := newFakeRunner()
+	var starts atomic.Int32
+	startFakeBuildkit(t, fake, 0, &starts)
+	e := New(Config{Dir: dir, Runner: fake, Version: "0.0.0-test", BuilderSocketDir: dir, BuilderIdleTimeout: 120 * time.Millisecond})
+	if err := e.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(time.Second) })
+	ctx := context.Background()
+
+	if _, err := e.DialBuilderRunning(ctx); !errors.Is(err, ErrBuilderIdle) || starts.Load() != 0 {
+		t.Fatalf("an idle builder: %v, started %d times", err, starts.Load())
+	}
+
+	echo := func(c net.Conn) string {
+		t.Helper()
+		_, _ = c.Write([]byte("hi"))
+		_ = c.(interface{ CloseWrite() error }).CloseWrite()
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		data, _ := io.ReadAll(c)
+		return string(data)
+	}
+	held, err := e.DialBuilder(ctx)
+	if err != nil || starts.Load() != 1 || e.BuilderState().Status != BuilderRunning {
+		t.Fatalf("DialBuilder: %v, started %d times, %+v", err, starts.Load(), e.BuilderState())
+	}
+	peek, err := e.DialBuilderRunning(ctx)
+	if err != nil {
+		t.Fatalf("DialBuilderRunning while it runs: %v", err)
+	}
+	if got := echo(peek); got != "echo:hi" {
+		t.Errorf("the daemon answered %q", got)
+	}
+	_ = peek.Close()
+
+	// Held, it runs past its idle time; a connection that only reads does
+	// not hold it.
+	time.Sleep(300 * time.Millisecond)
+	if st := e.BuilderState(); st.Status != BuilderRunning {
+		t.Fatalf("stopped while held: %+v", st)
+	}
+	watching, err := e.DialBuilderRunning(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watching.Close()
+	_ = held.Close()
+	_ = held.Close() // released once
+	deadline := time.Now().Add(3 * time.Second)
+	for e.BuilderState().Status != BuilderIdle && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := e.BuilderState(); st.Status != BuilderIdle {
+		t.Fatalf("a reader kept the builder running: %+v", st)
+	}
+	if _, err := e.DialBuilderRunning(ctx); !errors.Is(err, ErrBuilderIdle) {
+		t.Errorf("after it stopped: %v", err)
 	}
 }

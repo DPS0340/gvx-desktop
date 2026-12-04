@@ -96,6 +96,7 @@ func settingsPage(m *Model) ggui.Widget {
 		}
 		return LangSystem
 	}, func(v string) { m.UpdateSettings(func(s *storeSettings) { s.Language = v }) })
+	showOverview := flag(func(s storeSettings) bool { return !s.HideOverview }, func(s *storeSettings, v bool) { s.HideOverview = !v })
 	tray := flag(func(s storeSettings) bool { return !s.NoTray }, func(s *storeSettings, v bool) { s.NoTray = !v })
 	hideOnClose := flag(func(s storeSettings) bool { return s.HideOnClose }, func(s *storeSettings, v bool) { s.HideOnClose = v })
 	stopOnQuit := flag(func(s storeSettings) bool { return s.StopOnQuit }, func(s *storeSettings, v bool) { s.StopOnQuit = v })
@@ -118,6 +119,9 @@ func settingsPage(m *Model) ggui.Widget {
 				ui.ToggleGroup[string](theme).Options([]string{"system", "light", "dark"}).Format(themeName).Icon(themeIcon).Outline().Spacing(0).Name(tr("Appearance"))),
 			settingRow(tr("Language"), tr("The language the app is worded in."),
 				ui.Select(language).Options(append([]string{LangSystem}, LanguageTags()...)).Format(languageName).MinWidth(180).Name(tr("Language"))),
+			settingRow(tr("Show Overview"),
+				tr("Show the Overview page in the sidebar and open it at launch. When off, Sandboxes is the main page."),
+				ui.Switch(showOverview, "").Name(tr("Show Overview"))),
 			settingRow(tr("Start at login"),
 				tr("Starts the app when you log in, in the tray without its window when the tray icon is shown. Sandboxes set to start with the app start then."),
 				ui.Switch(ggui.Bind(m.Autostart.Get, m.SetAutostart), "").Name(tr("Start at login"))),

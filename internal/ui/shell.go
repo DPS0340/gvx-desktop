@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
+	"image"
 	"image/color"
 	"image/png"
 	"runtime"
@@ -19,7 +20,9 @@ import (
 	"github.com/ironpark/ggui/ship/updater"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/icons"
+	uitheme "github.com/ironpark/ggui/ui/theme"
 	"github.com/ironpark/ggui/widget"
+	"github.com/ironpark/svgx"
 
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/registry"
@@ -46,22 +49,20 @@ func Build(m *Model) ggui.Widget {
 }
 
 func build(m *Model) ggui.Widget {
-	pages := entering(m.Page, func(p string) ggui.Widget {
+	// A container's or a pod's details are the Sandboxes page's sheet, and
+	// the cluster's workloads and services tabs of the Kubernetes page: the
+	// page stays as what it shows changes.
+	shown := ggui.Map(m.Page, sidebarPage)
+	pages := entering(shown, func(p string) ggui.Widget {
 		switch p {
 		case PageSandboxes:
 			return sandboxesPage(m)
-		case PageContainers:
-			return containersPage(m)
 		case PageNetworks:
 			return networksPage(m)
-		case PagePods:
-			return podsPage(m)
-		case PageWorkloads:
-			return workloadsPage(m)
-		case PageServices:
-			return servicesPage(m)
 		case PageImages:
 			return imagesPage(m)
+		case PageBuilds:
+			return buildsPage(m)
 		case PageVolumes:
 			return volumesPage(m)
 		case PageSnapshots:
@@ -82,28 +83,26 @@ func build(m *Model) ggui.Widget {
 		}
 		return dashboardPage(m)
 	})
-	// The sidebar runs from the top of the window, with the traffic lights
-	// over its header, down to the status bar, which has the window's
-	// width; the top bar belongs to the content beside the sidebar and
-	// holds its trigger. With the sidebar away the bar reaches the window's
-	// edge, and makes room for the lights itself.
+	// The header has the window's width and one surface with the sidebar
+	// under it: the brand over the sidebar, the page's title over its
+	// content. The page is a panel set into that surface, with the status
+	// bar at its foot.
 	var menubar ggui.Widget = widget.Box()
 	if !ggui.NativeMenuSupported() && m.appMenu != nil {
 		menubar = ggui.View(m.Menus, func(MenuState) ggui.Widget { return ui.AppMenubar(m.appMenus()) })
 	}
-	main := widget.Column(
+	main := widget.Box(widget.Column(
 		menubar,
+		header(m),
 		widget.Expanded(widget.Row(
 			sidebar(m),
-			widget.Expanded(widget.Column(
-				topBar(m),
-				ui.Divider(),
+			widget.Expanded(insetPanel(widget.Column(
 				widget.Expanded(pages),
-			).Stretch()),
+				ui.Divider(),
+				statusBar(m),
+			).Stretch())),
 		).Align(widget.AlignStretch)),
-		ui.Divider(),
-		statusBar(m),
-	).Stretch()
+	).Stretch()).Fill(colorChrome)
 
 	var updateDlg ggui.Widget = widget.Box()
 	if m.UpdateCtrl != nil {
@@ -150,15 +149,15 @@ type sidebarExtKey struct {
 }
 
 type sidebarKey struct {
-	containers bool
-	pods       bool
-	extEnabled bool
-	extItems   []sidebarExtKey
+	docker       bool // the Docker Engine runs: its networks can be opened
+	extEnabled   bool
+	hideOverview bool
+	extItems     []sidebarExtKey
 }
 
-// sidebar is built again when the Containers, Pods, or Extensions items come or go,
-// which a sidebar's entries are only as it is made; the sidebar carries its
-// highlight, hover and collapse across.
+// sidebar is built again when the Networks item opens or closes or the
+// Extensions items come or go, which a sidebar's entries are only as it is
+// made; the sidebar carries its highlight and hover across.
 func sidebar(m *Model) ggui.Widget {
 	state := ggui.Derived(func() sidebarKey {
 		lang := m.Lang.Get()
@@ -187,16 +186,19 @@ func sidebar(m *Model) ggui.Widget {
 				})
 			}
 		}
+		settings := m.Settings.Get()
 		return sidebarKey{
-			containers: m.ContainersOpen.Get(),
-			pods:       m.PodsOpen.Get(),
-			extEnabled: m.Settings.Get().Extensions,
-			extItems:   extItems,
+			docker:       m.ContainersOpen.Get(),
+			extEnabled:   settings.Extensions,
+			hideOverview: settings.HideOverview,
+			extItems:     extItems,
 		}
 	}).WithEqual(func(a, b sidebarKey) bool {
-		return a.containers == b.containers && a.pods == b.pods && a.extEnabled == b.extEnabled && slices.Equal(a.extItems, b.extItems)
+		return a.docker == b.docker && a.extEnabled == b.extEnabled && a.hideOverview == b.hideOverview && slices.Equal(a.extItems, b.extItems)
 	})
-	return ggui.View(state, func(k sidebarKey) ggui.Widget { return sidebarFor(m, k.containers, k.pods, k.extEnabled, k.extItems) })
+	return ggui.View(state, func(k sidebarKey) ggui.Widget {
+		return sidebarFor(m, k.docker, k.extEnabled, k.hideOverview, k.extItems)
+	})
 }
 
 // LabsSupported reports whether the current platform has any Labs features.
@@ -206,50 +208,53 @@ func LabsSupported() bool {
 	return true
 }
 
-// sidebarFor is the sidebar with Docker's Networks/Containers and
-// Kubernetes's Pods/Workloads/Services nested under their engine while it runs.
-func sidebarFor(m *Model, containers, pods, extEnabled bool, extItems []sidebarExtKey) ggui.Widget {
-	nav := ggui.Bind(m.Page.Get, m.Go)
+// sidebarWidth is the width of the sidebar, and of the brand over it in
+// the header, which has room there after the window's buttons.
+const sidebarWidth = 216
+
+// sidebarPage is the sidebar's item a page is under: the page itself, or
+// where what it lists has gone. A sandbox is the one thing that runs, so
+// the engine's containers and the cluster's pods are under Sandboxes, and
+// the cluster's workloads and services under Kubernetes.
+func sidebarPage(page string) string {
+	switch page {
+	case PageContainers, PagePods:
+		return PageSandboxes
+	case PageWorkloads, PageServices:
+		return PageKubernetes
+	}
+	return page
+}
+
+// sidebarFor is the sidebar: the overview and the sandboxes, what they are
+// made of and keep under Resources, and what else starts them under
+// Sources. docker says the Docker Engine runs, whose networks open then.
+// The settings are not a place among these: the header opens them.
+func sidebarFor(m *Model, docker, extEnabled, hideOverview bool, extItems []sidebarExtKey) ggui.Widget {
+	nav := ggui.Bind(func() string { return sidebarPage(m.Page.Get()) }, m.Go)
 	item := func(key, label string, g *icons.Glyph) ui.SidebarEntry {
 		return ui.SidebarItem(key, label).Leading(glyph(g, 16)).Tooltip(label)
 	}
-	// Docker and Kubernetes open their engine's page; while running, their
-	// views nest underneath in a compact collapsible group.
-	docker := item(PageDocker, "Docker", dockerIcon)
-	if containers {
-		dockerBadge := runningBadge(m.RunningContainers,
-			func(n int) string { return trn(n, "%d container running", "%d containers running") })
-		docker = ui.SidebarCustom(newSidebarTreeGroup(m,
-			sidebarNavItem{key: PageDocker, label: "Docker", icon: dockerIcon},
-			m.DockerNavOpen,
-			runningBadge(m.RunningContainers, func(n int) string { return trn(n, "%d container running", "%d containers running") }),
-			sidebarNavItem{key: PageNetworks, label: tr("Networks"), icon: lucide.Network},
-			sidebarNavItem{key: PageContainers, label: tr("Containers"), icon: lucide.Container, action: dockerBadge},
-		))
+	networks := item(PageNetworks, tr("Networks"), lucide.Network)
+	if !docker {
+		networks = networks.Disabled(true).Tooltip(tr("Networks show while the Docker Engine runs."))
 	}
-	kube := item(PageKubernetes, "Kubernetes", lucide.ShipWheel)
-	if pods {
-		kubeBadge := runningBadge(m.RunningPods,
-			func(n int) string { return trn(n, "%d pod running", "%d pods running") })
-		kube = ui.SidebarCustom(newSidebarTreeGroup(m,
-			sidebarNavItem{key: PageKubernetes, label: "Kubernetes", icon: lucide.ShipWheel},
-			m.KubeNavOpen,
-			runningBadge(m.RunningPods, func(n int) string { return trn(n, "%d pod running", "%d pods running") }),
-			sidebarNavItem{key: PagePods, label: tr("Pods"), icon: lucide.Hexagon, action: kubeBadge},
-			sidebarNavItem{key: PageWorkloads, label: tr("Workloads"), icon: lucide.Boxes},
-			sidebarNavItem{key: PageServices, label: tr("Services"), icon: lucide.Waypoints},
-		))
+	var entries []ui.SidebarEntry
+	if !hideOverview {
+		entries = append(entries, item(PageDashboard, tr("Overview"), lucide.LayoutDashboard))
 	}
-	entries := []ui.SidebarEntry{
-		item(PageDashboard, tr("Dashboard"), lucide.LayoutDashboard),
-		item(PageSandboxes, tr("Sandboxes"), lucide.Box).Action(runningBadge(m.Running, func(n int) string { return trn(n, "%d sandbox running", "%d sandboxes running") })),
+	entries = append(entries,
+		item(PageSandboxes, tr("Sandboxes"), lucide.Box).Action(runningBadge(ggui.Derived(func() int { return sandboxCounts(m).running }), func(n int) string { return trn(n, "%d sandbox running", "%d sandboxes running") })),
+		ui.SidebarSection(tr("Resources")),
 		item(PageImages, tr("Images"), lucide.Layers),
+		item(PageBuilds, tr("Builds"), lucide.Hammer).Action(runningBadge(m.ActiveBuilds, func(n int) string { return trn(n, "%d build running", "%d builds running") })),
 		item(PageVolumes, tr("Volumes"), lucide.HardDrive),
+		networks,
 		item(PageSnapshots, tr("Snapshots"), lucide.Camera),
-		ui.SidebarSeparator(),
-		docker,
-		kube,
-	}
+		ui.SidebarSection(tr("Sources")),
+		item(PageDocker, "Docker", dockerIcon),
+		item(PageKubernetes, "Kubernetes", lucide.ShipWheel),
+	)
 	if len(extItems) > 0 {
 		entries = append(entries, ui.SidebarSection(tr("Extensions")).Collapsible().BindOpen(m.ExtNavOpen))
 		for _, it := range extItems {
@@ -273,18 +278,6 @@ func sidebarFor(m *Model, containers, pods, extEnabled bool, extItems []sidebarE
 			entries = append(entries, entry)
 		}
 	}
-	brandTop := 4.0
-	if TitlebarHidden {
-		brandTop = 40 // room for the traffic lights
-	}
-	brand := dragRegion(widget.Padding(widget.Row(
-		widget.Image(brandMark()).Size(40, 40),
-		widget.Column(
-			widget.Text("GVX Desktop").Size(15).Weight(ggui.WeightSemibold).NoWrap(),
-			ui.CaptionOf(ggui.Map(m.Engine, engineShort)).Size(11).NoWrap(),
-		).Gap(1),
-	).Gap(10), brandTop, 12, 8, 12))
-
 	footer := []ui.SidebarEntry{}
 	if LabsSupported() {
 		footer = append(footer, item(PageLabs, tr("Labs"), lucide.FlaskConical))
@@ -292,14 +285,14 @@ func sidebarFor(m *Model, containers, pods, extEnabled bool, extItems []sidebarE
 	if extEnabled {
 		footer = append(footer, item(PageExtensions, tr("Extensions"), lucide.Puzzle))
 	}
-	footer = append(footer, item(PageSettings, tr("Settings"), lucide.Settings))
 
-	return ui.Sidebar(nav, entries...).Header(brand).
-		FooterItems(footer...).
-		Width(232).
-		Collapsible(ui.SidebarCollapseOffcanvas).BindCollapsed(m.SidebarNarrow).
-		Shortcut("cmd+b").Name(tr("Navigation")).
-		Easing(sidebarEasing)
+	// One surface with the header: the sidebar has the chrome's color and
+	// no line at its edge, which the panel beside it draws.
+	return uitheme.Override(func(t *uitheme.Theme) { t.SidebarBorder = t.Sidebar },
+		ui.Sidebar(nav, entries...).
+			FooterItems(footer...).
+			Width(sidebarWidth).
+			Name(tr("Navigation")))
 }
 
 //go:embed mark.png
@@ -318,6 +311,35 @@ var brandMark = sync.OnceValue(func() *ggfx.Image {
 // MarkPNG is the app's mark as a PNG, for what draws it outside the window.
 func MarkPNG() []byte { return markPNG }
 
+// gvxLogoSVG is GVX's astronaut-helmet mark for GVX sandboxes.
+const gvxLogoSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><g><path d="M35.3.2c1.5.2 3 .5 4.5.9 5.5 1.5 9.8 4.8 13.3 9.1.9 1.1 1.8 1.8 3.2 2.2 3.9 1.3 5.9 5 4.7 8.9-.1.3-.2.6-.3.8-1 1.4-.9 2.2-.8 3.5.7 6.3 0 12.5-1.5 18.7-.1.5-.2.9.2 1.4.9 1.1.8 2.2.2 3.4-2.2 4.5-5.6 7.7-10.2 9.7-.9.4-1.9.7-2.9 1.1-.4.2-.8.3-1 .8-.4 1.9-1.9 2.7-3.7 2.9-14.7 1.8-26.3-3.3-34-16.1-8.4-14.1-5-35.8 12-44.4C21.7 1.8 24.5.9 27.4.5c.3 0 1.2-.2 1.6-.2 2.2-.4 4-.4 6.3-.1z" fill="#262262"/><path d="M39.1 61c-11.7 1.8-23.3-4-29.7-15-6.5-11.3-5.2-28.2 6.3-37.5C25.8.3 41.3 1.2 50.2 10.6c.3.3.5.6 1 1.1-8.9-1.3-16.9-.2-23.3 6.4 3.7-1.2 7.3-2.4 11.2-3.1 4.9-.9 9.7-1.3 14.6-.4 2.2.4 4.3 1.1 4.9 3.7.1.6.3 1.2-.2 1.9-.8-1-1.8-1.3-2.9-1.2-8.4.3-16.9.5-25.2 1.8-4 .6-6.7 3.4-6.9 7.4-.1 3.2-.1 6.4.2 9.7 0 2.7 1.4 5.1 3.4 7.1 7.8 8.1 20.6 9.1 28.5 2.8.3-.2.5-.5 1-.4-1.1 2.8-2.9 5-5.2 6.6-6 4.3-12.5 4.6-19.3 2.3-3.9-1.3-7.1-3.7-10.5-5.9 1.7 3.3 4.3 5.6 7.5 7.4 3.2 1.8 6.6 2.6 10.1 3.2z" fill="#fefefe"/><path d="M57.4 30.3c.1 4.3-.6 8.4-1.4 12.4-.9 4.3-4.2 5.9-8 6.8-1.9.4-3.8.5-5.8.4-1.2-.1-1.2-.4-.6-1.3 3.1-4.2 5.3-8.8 6.4-14 .8-4 1-8.1.3-12.2-.2-1.1.1-1.4 1.2-1.4 1.7.1 3.5 0 5.2 0 1.1 0 1.6.3 1.8 1.4.6 2.6 1 5.4.9 7.9z" fill="#faaf3b"/><path d="M32.4 24.9c.9 1.8 1.7 3.4 3.5 4.3-1.5 1-2.8 2-3.5 3.9-.7-1.8-2-2.8-3.4-3.9 1.7-.9 2.7-2.3 3.4-4.3z" fill="#f8ae3b"/><path d="M39.4 35.8c-1.7-.8-1.1-1.7-.2-2.5 1.3 1.3 1.3 1.3.2 2.5z" fill="#eea73d"/><path d="M15.2 22.7c-1.2-.9-2.5-.8-3.7-.8.9-6 7.3-13.2 13.4-15-5.2 4-9.8 8.3-9.7 15.8z" fill="#272363"/><path d="M10.6 24.5c1.8-.6 3.3 0 4.5 1.6 2.1 2.7 2.2 7.3.3 10.3-1.2 1.9-2.7 2.5-4.7 2.1 3.5-1.4 4-4.4 3.9-7.5-.1-2.8-.7-5.5-4-6.5z" fill="#282463"/></g></svg>`
+
+func rasterizeGVXLogo(px int) (*image.RGBA, error) {
+	doc, err := svgx.Parse(strings.NewReader(gvxLogoSVG))
+	if err != nil {
+		return nil, err
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, px, px))
+	if err := doc.Draw(dst, doc.FitMatrix(float64(px), float64(px)), nil); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
+// gvxMark rasterizes the multi-color GVX logo once at high resolution so it
+// draws crisply on Retina displays without losing its colors.
+var gvxMark = sync.OnceValue(func() *ggfx.Image {
+	dst, err := rasterizeGVXLogo(128)
+	if err != nil {
+		panic("ui: gvx logo svg: " + err.Error())
+	}
+	return ggfx.NewImageFromImage(dst)
+})
+
+func gvxLogo(size float64) ggui.Widget {
+	return widget.Image(gvxMark()).Size(size, size)
+}
+
 // AppVersion is the version of the app, which main sets.
 var AppVersion = "dev"
 
@@ -331,13 +353,6 @@ func ShortVersion(v string) string { return shortVersion(v) }
 // trafficLightsWidth is the room the window's close, minimise and zoom
 // buttons take at the start of the top bar, where the title bar is hidden.
 const trafficLightsWidth = 68
-
-// The sidebar slides away and back along sidebarEasing: gently off, fast
-// through the middle, gently home. sidebarDuration is the theme's
-// MotionSlow, which the sidebar itself takes.
-var sidebarEasing = ggui.EaseInOutCubic
-
-const sidebarDuration = 200 * time.Millisecond
 
 // pageDuration is how long a page takes to come in, leaveDuration how long
 // the one before it took to go, and hoverDuration how long a surface takes
@@ -370,28 +385,43 @@ func engineShort(e Engine) string {
 	return v + " · " + e.Info.DefaultBackend
 }
 
-func topBar(m *Model) ggui.Widget {
-	search := ui.ButtonWith(widget.Row(
-		glyph(lucide.Search, 14).Color(colorGray),
-		ui.Caption(tr("Search or run a command…")),
-		widget.Spacer(),
-		ui.KbdGroup(ui.Kbd(modKey()), ui.Kbd("K")),
-	).Gap(8).Align(widget.AlignCenter), func() { m.PaletteQuery.Set(""); m.PaletteOpen.Set(true) }).
-		Outline().Name(tr("Command palette")).Size(ui.ButtonSmall)
+// headerHeight is the height of the header, which stands in for the title
+// bar where that is hidden.
+const headerHeight = 52
 
-	engine := ggui.View(m.Engine, func(e Engine) ggui.Widget {
-		c, text := colorGreen, tr("Engine running")
-		switch {
-		case e.Loading && !e.Checked:
-			c, text = colorAmber, tr("Checking engine")
-		case e.Err != "":
-			c, text = colorRed, tr("Engine unavailable")
-		case len(e.Info.AvailableBackends) == 0:
-			c, text = colorRed, tr("No backend")
+// header is the bar across the top of the window: the brand as wide as the
+// sidebar under it, a draggable strip over the page, and at its end the
+// command search, the settings and the theme. Page titles and actions live
+// inside the content panel below.
+func header(m *Model) ggui.Widget {
+	lead := 16.0
+	if TitlebarHidden {
+		lead = trafficLightsWidth + 10 // room for the traffic lights
+	}
+	brand := dragRegion(widget.Box(widget.Row(
+		widget.Box().Width(lead),
+		widget.Image(brandMark()).Size(26, 26),
+		widget.Text("GVX Desktop").Size(15).Weight(ggui.WeightSemibold).NoWrap(),
+	).Gap(9).Align(widget.AlignCenter)).Width(sidebarWidth).Height(headerHeight))
+
+	// The search is a field to look at and a button to use, with the keys
+	// that open it at its end.
+	search := ui.ButtonWith(widget.Row(
+		glyph(lucide.Search, 14).Color(colorDim),
+		widget.Expanded(widget.Text(tr("Search or run a command…")).Size(13).Weight(ggui.WeightRegular).Color(colorDim).NoWrap().Ellipsis()),
+		widget.Box(widget.Text(modKey()+"K").Size(11).Weight(ggui.WeightRegular).Color(colorGray).NoWrap()).Pad(1, 6).Radius(4).Fill(uitheme.Secondary),
+	).Gap(8).Align(widget.AlignCenter), func() { m.PaletteQuery.Set(""); m.PaletteOpen.Set(true) }).
+		Outline().Name(tr("Command palette"))
+
+	// The settings open from here, and the button shows that they are open.
+	settings := ggui.View(ggui.Map(m.Page, func(p string) bool { return p == PageSettings }), func(open bool) ggui.Widget {
+		// Not named Settings alone: a page of an extension has a button of
+		// that name for its own.
+		b := iconButton(lucide.Settings, tr("Open Settings"), func() { m.Go(PageSettings) })
+		if open {
+			b = b.Secondary()
 		}
-		pill := ui.ButtonWith(widget.Row(dot(c, 8), widget.Text(text).Size(12)).Gap(8), func() { m.Go(PageSettings) }).
-			Ghost().Size(ui.ButtonSmall).Name(text)
-		return tip(pill, engineTooltip(e))
+		return tip(b, tr("Settings"))
 	})
 	theme := ggui.View(m.Settings, func(s storeSettings) ggui.Widget {
 		g, next, label := lucide.Monitor, "light", tr("Theme: system")
@@ -403,28 +433,18 @@ func topBar(m *Model) ggui.Widget {
 		}
 		return tip(iconButton(g, label, func() { m.UpdateSettings(func(s *storeSettings) { s.Theme = next }) }), label)
 	})
-	// With the sidebar away the traffic lights stand over the start of this
-	// bar: room for them opens as the sidebar leaves, at its pace.
-	var lights ggui.Widget = widget.Box()
-	if TitlebarHidden {
-		room := ggui.TweenOf(ggui.Map(m.SidebarNarrow, func(away bool) float64 {
-			if away {
-				return trafficLightsWidth
-			}
-			return 0
-		}), sidebarDuration).Easing(sidebarEasing)
-		lights = dragRegion(widget.Box().Height(52).BindWidth(room))
-	}
+	room := widget.Expanded(dragRegion(widget.Box().Height(headerHeight)))
 	return widget.Box(widget.Row(
-		lights,
-		ui.SidebarTrigger(m.SidebarNarrow),
-		dragRegion(widget.Box().Size(16, 52)),
-		widget.Box(search).Width(340),
-		widget.Expanded(dragRegion(widget.Box().Height(52))),
-		engine,
-		theme,
-	).Gap(4).Align(widget.AlignCenter)).Pad(0, 12, 0, 8).Height(52)
+		brand,
+		room,
+		widget.Box(search).Width(searchWidth),
+		widget.Box().Width(8),
+		widget.Row(settings, theme).Gap(2).Align(widget.AlignCenter),
+	).Align(widget.AlignCenter)).Pad(0, panelGap, 0, 0).Height(headerHeight)
 }
+
+// searchWidth is the width of the command search at the header's end.
+const searchWidth = 300
 
 func modKey() string {
 	if runtime.GOOS == "darwin" {
@@ -455,41 +475,72 @@ func engineTooltip(e Engine) string {
 	return fmt.Sprintf(tr("%s · backends: %s · lockdown: %s"), e.Path, strings.Join(e.Info.AvailableBackends, ", "), e.Info.HostLockdown)
 }
 
+// statusBar is the line at the foot of the page's panel: whether the
+// engine is there, which it is, and what everything running uses and
+// keeps on disk.
 func statusBar(m *Model) ggui.Widget {
+	state := ggui.View(m.Engine, func(e Engine) ggui.Widget {
+		c, text := colorGreen, tr("Engine running")
+		switch {
+		case e.Loading && !e.Checked:
+			c, text = colorAmber, tr("Checking engine")
+		case e.Err != "":
+			c, text = colorRed, tr("Engine unavailable")
+		case len(e.Info.AvailableBackends) == 0:
+			c, text = colorRed, tr("No backend")
+		}
+		pill := ui.ButtonWith(widget.Row(dot(c, 6), widget.Text(text).Size(11.5).Color(colorDim).NoWrap()).Gap(7).Align(widget.AlignCenter),
+			func() { m.Go(PageSettings) }).Ghost().Size(ui.ButtonExtraSmall).Name(text)
+		return tip(pill, engineTooltip(e))
+	})
 	engine := ui.CaptionOf(ggui.Map(m.Engine, func(e Engine) string {
-		if e.Err != "" || !e.Checked {
-			return engineShort(e)
+		if e.Err != "" || !e.Checked || len(e.Info.AvailableBackends) == 0 {
+			return ""
 		}
 		return fmt.Sprintf(tr("rungvx %s · %s · %s lockdown"), engineVersion(e), e.Info.DefaultBackend, e.Info.HostLockdown)
-	})).Size(11).NoWrap()
-	running := ui.CaptionOf(ggui.Derived(func() string {
-		s := fmt.Sprintf(tr("%d of %d sandboxes running"), m.Running.Get(), len(m.Specs.Get()))
-		if ec := m.EngineRunning.Get(); ec > 0 {
-			s += " · " + trn(ec, "%d container running", "%d containers running")
-		}
-		return s
-	})).Size(11).NoWrap()
+	})).Size(11.5).Color(colorDim).NoWrap()
+	usage := ui.CaptionOf(ggui.Derived(func() string {
+		return usageTotal(m.SandboxUsage.Get(), m.ContainerUsage.Get(), m.Settings.Get().SandboxEngine)
+	})).Size(11.5).Color(colorDim).NoWrap()
 	disk := ui.CaptionOf(ggui.Map(m.Disk, func(rows []rungv.DiskUsage) string {
 		var parts []string
 		for _, r := range rows {
 			parts = append(parts, diskTypeLabel(r.Type)+" "+formatSize(r.Size))
 		}
 		return strings.Join(parts, " · ")
-	})).Size(11).NoWrap()
-	sep := func() ggui.Widget { return widget.Box().Size(1, 12).Fill(colorBorder) }
+	})).Size(11.5).Color(colorDim).NoWrap()
 	return widget.Box(widget.Row(
-		ggui.View(m.Engine, func(e Engine) ggui.Widget {
-			c := colorGreen
-			if !e.Ready() {
-				c = colorRed
-				if !e.Checked {
-					c = colorAmber
-				}
+		state, engine, widget.Spacer(), usage, disk,
+	).Gap(12).Align(widget.AlignCenter)).Pad(0, 28, 0, 20).Height(30)
+}
+
+// usageTotal is what everything running uses together, in a line; nothing
+// while no page samples it. The containers count only where the engine
+// runs each as a sandbox of its own (apart): those of a Docker Engine
+// sandbox are in what that sandbox uses already.
+func usageTotal(sandboxes, containers map[string]Usage, apart bool) string {
+	var cpu float64
+	var mem int64
+	known, hasCPU := false, false
+	if !apart {
+		containers = nil
+	}
+	for _, all := range []map[string]Usage{sandboxes, containers} {
+		for _, u := range all {
+			known = true
+			mem += u.Memory
+			if u.HasCPU {
+				cpu, hasCPU = cpu+u.CPU, true
 			}
-			return dot(c, 6)
-		}),
-		engine, sep(), running, widget.Spacer(), disk,
-	).Gap(10).Align(widget.AlignCenter)).Pad(0, 14).Height(28)
+		}
+	}
+	if !known {
+		return ""
+	}
+	if !hasCPU {
+		return tr("Memory %s", humanBytes(mem))
+	}
+	return tr("CPU %s · Memory %s", cpuText(cpu), humanBytes(mem))
 }
 
 // ---- Dialogs ------------------------------------------------------------
@@ -783,6 +834,7 @@ type paletteState struct {
 	containers, pods  bool
 	sandboxEngine     bool
 	extensionsEnabled bool
+	hideOverview      bool
 	active            int
 	sandboxes         []paletteSandbox
 	extCommands       []paletteExtCmd
@@ -793,6 +845,7 @@ func (a paletteState) equal(b paletteState) bool {
 		a.pods == b.pods &&
 		a.sandboxEngine == b.sandboxEngine &&
 		a.extensionsEnabled == b.extensionsEnabled &&
+		a.hideOverview == b.hideOverview &&
 		a.active == b.active &&
 		slices.Equal(a.sandboxes, b.sandboxes) &&
 		slices.Equal(a.extCommands, b.extCommands)
@@ -832,19 +885,26 @@ func palette(m *Model) ggui.Widget {
 			ui.CommandItem(tr("Start Kubernetes (k3s)"), close(func() { m.CreateFromRecipe(recipes.Kubernetes); m.Go(PageKubernetes) })).Icon(ic(lucide.ShipWheel)).Group(tr("Recipes")).Keywords("k8s cluster kubectl"),
 			ui.CommandItem(tr("Create volume"), close(m.OpenVolumeDialog)).Icon(ic(lucide.HardDrive)).Group(tr("Volumes")),
 			ui.CommandItem(tr("Prune volumes"), close(m.AskPruneVolumes)).Icon(ic(lucide.Eraser)).Group(tr("Volumes")).Keywords("clean unused"),
-			ui.CommandItem(tr("Dashboard"), close(func() { m.Go(PageDashboard) })).Icon(ic(lucide.LayoutDashboard)).Group(tr("Go to")).Shortcut("cmd+1"),
-			ui.CommandItem(tr("Sandboxes"), close(func() { m.Go(PageSandboxes) })).Icon(ic(lucide.Box)).Group(tr("Go to")).Shortcut("cmd+2"),
 		}
+		if !st.hideOverview {
+			out = append(out, ui.CommandItem(tr("Overview"), close(func() { m.Go(PageDashboard) })).Icon(ic(lucide.LayoutDashboard)).Group(tr("Go to")).Shortcut("cmd+1").Keywords("dashboard home"))
+		}
+		sandboxesShortcut := "cmd+2"
+		if st.hideOverview {
+			sandboxesShortcut = "cmd+1"
+		}
+		out = append(out, ui.CommandItem(tr("Sandboxes"), close(func() { m.Go(PageSandboxes) })).Icon(ic(lucide.Box)).Group(tr("Go to")).Shortcut(sandboxesShortcut))
 		out = append(out, imagesNav...)
 		out = append(out,
+			ui.CommandItem(tr("Builds"), close(func() { m.Go(PageBuilds) })).Icon(ic(lucide.Hammer)).Group(tr("Go to")).Keywords("build buildx buildkit history logs trace"),
 			ui.CommandItem(tr("Volumes"), close(func() { m.Go(PageVolumes) })).Icon(ic(lucide.HardDrive)).Group(tr("Go to")).Shortcut("cmd+4"),
 			ui.CommandItem(tr("Snapshots"), close(func() { m.Go(PageSnapshots) })).Icon(ic(lucide.Camera)).Group(tr("Go to")).Shortcut("cmd+5"),
 			ui.CommandItem("Docker", close(func() { m.Go(PageDocker) })).Icon(ic(dockerIcon)).Group(tr("Go to")).Shortcut("cmd+6").Keywords("docker engine dind dockerd"),
 			ui.CommandItem(tr("Networks"), close(func() { m.Go(PageNetworks) })).Icon(ic(lucide.Network)).Group(tr("Go to")).Keywords("docker network ls").Disabled(!st.containers),
-			ui.CommandItem(tr("Containers"), close(func() { m.Go(PageContainers) })).Icon(ic(lucide.Container)).Group(tr("Go to")).Shortcut("cmd+7").Keywords("docker ps").Disabled(!st.containers),
+			ui.CommandItem(tr("Containers"), close(func() { m.ShowScope(ScopeDocker) })).Icon(ic(lucide.Container)).Group(tr("Go to")).Shortcut("cmd+7").Keywords("docker ps sandboxes").Disabled(!st.containers),
 			ui.CommandItem(tr("Remove unused networks"), close(m.AskPruneNetworks)).Icon(ic(lucide.Eraser)).Group(tr("Networks")).Keywords("docker network prune clean").Disabled(!st.containers),
 			ui.CommandItem("Kubernetes", close(func() { m.Go(PageKubernetes) })).Icon(ic(lucide.ShipWheel)).Group(tr("Go to")).Shortcut("cmd+8").Keywords("k3s k8s"),
-			ui.CommandItem(tr("Pods"), close(func() { m.GoKube(KubePods) })).Icon(ic(lucide.Hexagon)).Group(tr("Go to")).Shortcut("cmd+9").Keywords("kubectl get pods k8s").Disabled(!st.pods),
+			ui.CommandItem(tr("Pods"), close(func() { m.ShowScope(ScopeKubernetes) })).Icon(ic(lucide.Hexagon)).Group(tr("Go to")).Shortcut("cmd+9").Keywords("kubectl get pods k8s nodes sandboxes").Disabled(!st.pods),
 			ui.CommandItem(tr("Workloads"), close(func() { m.GoKube(KubeWorkloads) })).Icon(ic(lucide.Boxes)).Group(tr("Go to")).Keywords("k8s deployments statefulsets daemonsets jobs").Disabled(!st.pods),
 			ui.CommandItem(tr("Services"), close(func() { m.GoKube(KubeServices) })).Icon(ic(lucide.Waypoints)).Group(tr("Go to")).Keywords("k8s svc nodeport port-forward").Disabled(!st.pods),
 			ui.CommandItem(tr("Local registry"), close(m.OpenRegistry)).Icon(ic(lucide.Warehouse)).Group(tr("Go to")).Keywords("registry local push images cluster 5001"),
@@ -858,7 +918,6 @@ func palette(m *Model) ggui.Widget {
 		}
 		out = append(out,
 			ui.CommandItem(tr("Refresh"), close(m.RefreshAll)).Icon(ic(lucide.RefreshCw)).Group(tr("App")).Shortcut("cmd+r"),
-			ui.CommandItem(tr("Toggle sidebar"), close(func() { m.SidebarNarrow.Set(!ggui.Peek(m.SidebarNarrow)) })).Icon(ic(lucide.PanelLeft)).Group(tr("App")).Shortcut("cmd+b").Keywords("navigation panel"),
 			ui.CommandItem(tr("Check for updates"), close(func() { m.CheckAppUpdate(false) })).Icon(ic(lucide.CircleFadingArrowUp)).Group(tr("App")).Keywords("update version release"),
 			ui.CommandItem(tr("Toggle dark mode"), close(func() {
 				m.UpdateSettings(func(s *storeSettings) {
@@ -918,11 +977,13 @@ func palette(m *Model) ggui.Widget {
 				})
 			}
 		}
+		settings := m.Settings.Get()
 		return paletteState{
 			containers:        m.ContainersOpen.Get(),
 			pods:              m.PodsOpen.Get(),
-			sandboxEngine:     m.Settings.Get().SandboxEngine,
-			extensionsEnabled: m.Settings.Get().Extensions,
+			sandboxEngine:     settings.SandboxEngine,
+			extensionsEnabled: settings.Extensions,
+			hideOverview:      settings.HideOverview,
 			active:            m.TotalRunning.Get(),
 			sandboxes:         sbs,
 			extCommands:       extCmds,
@@ -961,4 +1022,20 @@ func (m *Model) RefreshAll() {
 		m.CheckLink(l)
 	}
 	m.refreshStates()
+}
+
+// sandboxCount is how many things run of how many: sandboxes, and the
+// Docker Engine's containers.
+type sandboxCount struct{ running, total int }
+
+// sandboxCounts counts what the Sandboxes page lists, less the pods, as
+// the page's own sources count it.
+func sandboxCounts(m *Model) sandboxCount {
+	var c sandboxCount
+	_, counts := listUnits(unitsQuery{Rows: m.Rows.Get(), Containers: m.unitsQuery().Containers, Scope: ScopeAll})
+	for _, n := range counts {
+		c.running += n.Running
+		c.total += n.Total
+	}
+	return c
 }

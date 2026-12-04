@@ -67,19 +67,19 @@ func workloadsSection(m *Model) ggui.Widget {
 		}
 		if s.filtered {
 			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(tr("No workloads match the current filter.")).Size(12)),
+				widget.Expanded(ui.Caption(tr("No workloads match the current filter.")).Size(13)),
 				ui.Button(tr("Clear filter"), func() { m.WorkloadQuery.Set("") }).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 8, 12)
+			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
 		}
 		if !s.system && s.total > 0 {
 			return widget.Padding(
-				ui.Caption(trn(s.total, "%d system workload hidden by the switch above.", "%d system workloads hidden by the switch above.")).Size(12),
-				10, 12,
+				ui.Caption(trn(s.total, "%d system workload hidden by the switch above.", "%d system workloads hidden by the switch above.")).Size(13),
+				12, flatGutter,
 			)
 		}
-		return widget.Padding(ui.Caption(tr("No workloads in the cluster yet.")).Size(12), 10, 12)
+		return widget.Padding(ui.Caption(tr("No workloads in the cluster yet.")).Size(13), 12, flatGutter)
 	})
-	return tableCard(widget.Column(workloadsTable(m), note).Stretch())
+	return widget.Column(workloadsTable(m), note).Stretch()
 }
 
 func workloadsTable(m *Model) ggui.Widget {
@@ -87,66 +87,62 @@ func workloadsTable(m *Model) ggui.Widget {
 		return userWorkloads(l.Items, system)
 	}).WithEqual(nil)
 	visible := ggui.Combine(all, m.WorkloadQuery, filterWorkloads).WithEqual(nil)
-	count := ggui.Combine(visible, m.Workloads, func(v []kubeapi.Workload, l Listing[kubeapi.Workload]) string { return showing(len(v), len(l.Items)) })
-	selected := ggui.State("")
-	toolbar := widget.Row(
-		widget.Expanded(filterBar(m.WorkloadQuery, tr("Filter by kind, name, namespace or image"), count)),
-		ui.Switch(m.SystemPods, tr("System workloads")).Small(),
-	).Gap(16).Align(widget.AlignCenter)
 	pods := ggui.Map(m.Pods, func(l Listing[kubeapi.Pod]) []kubeapi.Pod { return l.Items }).WithEqual(nil)
-	return ui.Table(visible, kubeapi.Workload.Key,
-		ui.Col(tr("Kind"), func(r ggui.Readable[kubeapi.Workload]) ggui.Widget {
+	type W = kubeapi.Workload
+	cols := []flatCol[W]{
+		{tr("Kind"), listCol{width: 132}, func(r ggui.Readable[W]) ggui.Widget {
 			type state struct {
 				kind string
 				h    kubeapi.Health
 				why  string
 			}
-			return ggui.View(ggui.Combine(r, pods, func(w kubeapi.Workload, p []kubeapi.Pod) state {
+			return ggui.View(ggui.Combine(r, pods, func(w W, p []kubeapi.Pod) state {
 				h, why := workloadHealth(w, p)
 				return state{w.Kind, h, why}
 			}), func(s state) ggui.Widget {
 				return stateLabel(healthColor(s.h), s.kind, s.h == kubeapi.Changing, s.why)
 			})
-		}).W(150),
-		ui.Col(tr("Name"), func(r ggui.Readable[kubeapi.Workload]) ggui.Widget {
-			return widget.Column(
-				widget.TextOf(ggui.Map(r, kubeapi.Workload.Name)).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis(),
-				ui.CaptionOf(ggui.Map(r, kubeapi.Workload.Namespace)).Size(11).NoWrap().Ellipsis(),
-			).Gap(1)
-		}).Grow(3),
-		ui.Col(tr("Ready"), func(r ggui.Readable[kubeapi.Workload]) ggui.Widget {
-			return widget.TextOf(ggui.Map(r, kubeapi.Workload.ReadyText)).Size(13).NoWrap()
-		}).W(76),
-		ui.Col(tr("Up to date"), func(r ggui.Readable[kubeapi.Workload]) ggui.Widget {
-			return widget.TextOf(ggui.Map(r, func(w kubeapi.Workload) string {
+		}},
+		{tr("Name"), listCol{flex: 1.4}, func(r ggui.Readable[W]) ggui.Widget {
+			return widget.TextOf(ggui.Map(r, W.Name)).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
+		}},
+		{tr("Namespace"), listCol{width: 116}, func(r ggui.Readable[W]) ggui.Widget {
+			return quietText(ggui.Map(r, W.Namespace))
+		}},
+		{tr("Ready"), listCol{width: 56}, func(r ggui.Readable[W]) ggui.Widget {
+			return widget.TextOf(ggui.Map(r, W.ReadyText)).Size(13).NoWrap()
+		}},
+		{tr("Up to date"), listCol{width: 76}, func(r ggui.Readable[W]) ggui.Widget {
+			return widget.TextOf(ggui.Map(r, func(w W) string {
 				if w.Kind == kubeapi.KindJob {
 					return "—"
 				}
 				return itoa(w.UpToDate)
 			})).Size(13).NoWrap()
-		}).W(96),
-		ui.Col(tr("Age"), func(r ggui.Readable[kubeapi.Workload]) ggui.Widget {
-			return ui.CaptionOf(ggui.Combine(r, m.Now, func(w kubeapi.Workload, now time.Time) string {
+		}},
+		{tr("Age"), listCol{width: 96}, func(r ggui.Readable[W]) ggui.Widget {
+			return quietText(ggui.Combine(r, m.Now, func(w W, now time.Time) string {
 				if w.Metadata.Created.IsZero() {
 					return "—"
 				}
 				return since(w.Metadata.Created, now)
-			})).Size(12).NoWrap()
-		}).W(110),
-		ui.Col(tr("Images"), func(r ggui.Readable[kubeapi.Workload]) ggui.Widget {
-			return ggui.View(ggui.Map(r, func(w kubeapi.Workload) string { return strings.Join(w.Images, ", ") }), func(s string) ggui.Widget {
-				return tip(ui.Mono(s).Size(12).NoWrap().Ellipsis(), s)
+			}))
+		}},
+		{tr("Images"), listCol{flex: 1}, func(r ggui.Readable[W]) ggui.Widget {
+			return ggui.View(ggui.Map(r, func(w W) string { return strings.Join(w.Images, ", ") }), func(s string) ggui.Widget {
+				return tip(widget.Text(s).Size(13).Color(colorGray).NoWrap().Ellipsis(), s)
 			})
-		}).Grow(2),
-		ui.Col("", func(r ggui.Readable[kubeapi.Workload]) ggui.Widget {
-			return ggui.View(r, func(w kubeapi.Workload) ggui.Widget {
-				return widget.Row(
-					tip(iconButton(lucide.Hexagon, tr("Pods of %s", w.Name()), func() { m.ShowWorkloadPods(w) }), tr("Show pods")),
-					workloadMenu(m, w),
-				).Gap(2).Justify(widget.JustifyEnd)
-			})
-		}).W(84).Identified("actions"),
-	).BindSelected(selected).RowName(kubeapi.Workload.Name).RowHeight(48).Toolbar(toolbar)
+		}},
+	}
+	actions := func(r ggui.Readable[W]) ggui.Widget {
+		return ggui.View(r, func(w W) ggui.Widget {
+			return widget.Row(
+				tip(iconButton(lucide.Hexagon, tr("Pods of %s", w.Name()), func() { m.ShowWorkloadPods(w) }), tr("Show pods")),
+				workloadMenu(m, w),
+			).Gap(2)
+		})
+	}
+	return flatTable(visible, W.Key, W.Name, cols, actions, func(w W) { m.ShowWorkloadPods(w) })
 }
 
 // workloadMenu is what can be done to a workload.

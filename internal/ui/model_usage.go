@@ -125,7 +125,7 @@ func guestCPUPercent(prev, cur rungv.Stats) (percent float64, ok bool) {
 // is on screen while one is active (including paused).
 func (m *Model) sandboxUsageShown() bool {
 	p := m.Page.Get()
-	return (p == PageSandboxes || p == PageDashboard) && m.Active.Get() > 0
+	return (sandboxesPages(p) || p == PageDashboard) && m.Active.Get() > 0
 }
 
 // usageInterval is how often what runs is sampled while a page shows it,
@@ -341,7 +341,8 @@ func (m *Model) followSandboxUsage() {
 // containerUsageShown reports whether the Containers page is on screen
 // while the engine runs.
 func (m *Model) containerUsageShown() bool {
-	return m.Page.Get() == PageContainers && m.ContainersOpen.Get()
+	p := m.Page.Get()
+	return (sandboxesPages(p) || p == PageDashboard) && m.ContainersOpen.Get()
 }
 
 // LoadContainerUsage reads what the engine's running containers use,
@@ -432,7 +433,7 @@ func (m *Model) followContainerUsage() {
 // wantsPodUsage reports whether what the pods use is read with them: while
 // the Pods view shows them and the cluster is open.
 func (m *Model) wantsPodUsage() bool {
-	return m.Page.Get() == PagePods && m.PodsOpen.Get()
+	return sandboxesPages(m.Page.Get()) && m.PodsOpen.Get()
 }
 
 // ---- Showing ------------------------------------------------------------

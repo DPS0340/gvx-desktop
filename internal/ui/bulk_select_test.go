@@ -182,16 +182,18 @@ func TestBulkSelectContainersAndComposeGroup(t *testing.T) {
 		}
 	})
 
-	m.Go(PageContainers)
+	m.Go(PageSandboxes)
 	waitUntil(t, p, "container checkboxes rendered", func() bool {
-		_, ok := p.Semantics().Find(ggui.RoleCheckbox, "Select shop")
+		_, ok := p.Semantics().Find(ggui.RoleCheckbox, "Select shop-web-1")
 		return ok
 	})
 
-	// Clicking the Compose group checkbox selects all members without folding it.
-	tapSem(t, p, ggui.RoleCheckbox, "Select shop")
-	if ggui.Peek(m.ComposeFolded)["shop"] {
-		t.Fatal("tapping Compose group checkbox folded the project")
+	// A Compose project's containers are rows as any other's: ticking them
+	// selects each, and leaves the Docker source's rows unfolded.
+	tapSem(t, p, ggui.RoleCheckbox, "Select shop-web-1")
+	tapSem(t, p, ggui.RoleCheckbox, "Select shop-redis-1")
+	if ggui.Peek(m.SourceFolded)[ScopeDocker] {
+		t.Fatal("ticking a container folded its source")
 	}
 	if !semShows(p, "2 selected") {
 		t.Fatalf("expected '2 selected' after selecting Compose project:\n%s", p.Semantics())
@@ -203,13 +205,13 @@ func TestBulkSelectContainersAndComposeGroup(t *testing.T) {
 		t.Fatalf("solo should stay unchecked: found:%v checked:%d", ok, n.Checked)
 	}
 
-	// Unchecking one project member leaves 1 selected and makes the group indeterminate.
+	// Unchecking one leaves 1 selected and makes Select all indeterminate.
 	tapSem(t, p, ggui.RoleCheckbox, "Select shop-redis-1")
 	if !semShows(p, "1 selected") {
 		t.Fatalf("expected '1 selected' after unchecking member:\n%s", p.Semantics())
 	}
-	if n, ok := p.Semantics().Find(ggui.RoleCheckbox, "Select shop"); !ok || n.Checked == 2 || n.Checked == 0 {
-		t.Fatalf("shop checkbox should be indeterminate/unchecked, got checked=%d", n.Checked)
+	if n, ok := p.Semantics().Find(ggui.RoleCheckbox, "Select all"); !ok || n.Checked == 2 || n.Checked == 0 {
+		t.Fatalf("Select all should be indeterminate, got checked=%d", n.Checked)
 	}
 
 	// Clear selection hides the bulk bar.

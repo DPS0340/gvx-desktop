@@ -188,23 +188,6 @@ func projectCounts(members []dockerapi.Container) (running, total int) {
 	return running, len(members)
 }
 
-// ToggleProject folds a Compose project's containers under its head, or
-// unfolds them.
-func (m *Model) ToggleProject(project string) {
-	m.ComposeFolded.Update(func(f map[string]bool) map[string]bool {
-		f = maps.Clone(f)
-		if f == nil {
-			f = map[string]bool{}
-		}
-		if f[project] {
-			delete(f, project)
-		} else {
-			f[project] = true
-		}
-		return f
-	})
-}
-
 // projectTargets are the containers of a project an action on it acts on:
 // start those that are not running (including paused, which are unpaused),
 // stop those that are running or paused, and restart or remove all of them,
@@ -307,8 +290,9 @@ func (m *Model) SelectContainer(id string) {
 // ShowContainer opens the Containers page on a container and detail tab,
 // clearing active filters so the target container is visible.
 func (m *Model) ShowContainer(id string, tab int) {
-	m.ContainerQuery.Set("")
-	m.ContainerStatus.Set("all")
+	m.Scope.Set(ScopeAll)
+	m.Query.Set("")
+	m.SandboxStatus.Set("all")
 	m.SelectContainer(id)
 	m.ContainerDetail.Set(tab)
 	m.Go(PageContainers)

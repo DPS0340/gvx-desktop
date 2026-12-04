@@ -51,6 +51,32 @@ func dot(c color.Color, size float64) *widget.BoxWidget {
 	return widget.Box().Size(size, size).Radius(size / 2).Fill(c)
 }
 
+// stateDotSize is the mark of a state beside its words.
+const stateDotSize = 7
+
+// stateDot is the mark of a state: filled for what is live or wants
+// looking at, a ring for what is done or is not running.
+func stateDot(c color.Color) ggui.Widget {
+	if c == colorGray || c == colorBlue {
+		return widget.Box().Size(stateDotSize, stateDotSize).Radius(stateDotSize/2).Border(1.5, colorGray)
+	}
+	return dot(c, stateDotSize)
+}
+
+// stateTextColor is the color of a state's words by its mark's: red and
+// amber say so in the words too, a running one is plain, the rest quiet.
+func stateTextColor(c color.Color) color.Color {
+	switch c {
+	case colorRed:
+		return rgb(0xf87171)
+	case colorAmber:
+		return rgb(0xf59e0b)
+	case colorGreen:
+		return uitheme.Fg
+	}
+	return colorGray
+}
+
 func stateColor(st sandbox.State) color.Color {
 	if st.Status.Active() && st.Status != sandbox.Stopping && st.Paused {
 		return colorAmber
@@ -87,12 +113,12 @@ func statusMark(st sandbox.State) ggui.Widget {
 	if (st.Status == sandbox.Starting && !st.Paused) || st.Status == sandbox.Stopping {
 		return ui.Spinner().Size(12).Color(statusColor(st.Status))
 	}
-	return widget.Box(dot(stateColor(st), 8)).Pad(2)
+	return stateDot(stateColor(st))
 }
 
 // statusLabel is the mark and the words together.
 func statusLabel(st sandbox.State) ggui.Widget {
-	return widget.Row(statusMark(st), widget.Text(statusText(st)).Size(13).NoWrap()).Gap(8).Align(widget.AlignCenter)
+	return widget.Row(statusMark(st), widget.Text(statusText(st)).Size(13).Color(stateTextColor(stateColor(st))).NoWrap().Ellipsis()).Gap(8).Align(widget.AlignCenter)
 }
 
 func itoa(n int) string {
@@ -128,19 +154,30 @@ func iconButton(g *icons.Glyph, name string, onTap func()) *ui.ButtonWidget {
 // moreMenu is the ellipsis action menu at the trailing edge of a table row or
 // detail header. Its popup aligns its trailing edge with the trigger so it
 // opens inward instead of colliding with the right edge of the window.
-func moreMenu(name string, entries ...ggui.Widget) *ui.MenuWidget {
+func moreMenu(name string, entries ...ggui.Widget) ggui.Widget {
 	m := ui.MenuWith(glyph(lucide.Ellipsis, 16), entries...).Name(name)
 	m.Popup().Align(widget.PopupEnd)
-	return m
+	// A menu's button is an outline one of the usual size: here it is as
+	// quiet and as small as the icon buttons beside it.
+	return uitheme.Override(func(t *uitheme.Theme) {
+		*t = *ui.ButtonDefault.Restyle(ui.ButtonOutline.Restyle(t, ui.ButtonGhost.Base), ui.ButtonIconSmall.Base)
+	}, m)
 }
 
 // tip wraps a widget in a tooltip.
 func tip(w ggui.Widget, text string) ggui.Widget { return ui.Tooltip(w, text) }
 
-// pageHeader is the title row of a page with its actions at the right.
+// pageHeader is the top of a scrolling content page: its title, a quiet
+// subtitle underneath, and any page-level actions aligned at the right.
 func pageHeader(title string, subtitle ggui.Widget, actions ...ggui.Widget) ggui.Widget {
-	head := widget.Column(ui.Title(title).Size(24), subtitle).Gap(4)
-	acts := widget.Row(actions...).Gap(8)
+	head := widget.Column(
+		widget.Text(title).Size(18).Weight(ggui.WeightSemibold).NoWrap(),
+		subtitle,
+	).Gap(4).Stretch()
+	if len(actions) == 0 {
+		return head
+	}
+	acts := widget.Row(actions...).Gap(8).Align(widget.AlignCenter)
 	return widget.Responsive(720,
 		widget.Row(widget.Expanded(head), acts).Gap(16).Align(widget.AlignCenter),
 		widget.Column(head, acts).Gap(12).Stretch(),
@@ -166,7 +203,7 @@ func headed(header ggui.Widget, under ...ggui.Widget) ggui.Widget {
 // page lays out a scrolling page with a gutter.
 func page(children ...ggui.Widget) ggui.Widget {
 	body := widget.Column(children...).Gap(16).Stretch()
-	return widget.Scroll(widget.Padding(widget.Align(widget.Box(body).MaxWidth(1180)).Top(), 22, 28))
+	return widget.Scroll(widget.Padding(widget.Align(widget.Box(body).MaxWidth(1180)).Top(), 18, pageSide, 24, pageSide))
 }
 
 // kv is a label and its value in a details list.
@@ -190,21 +227,6 @@ func copyable(m *Model, text, what string) ggui.Widget {
 		widget.Expanded(ui.Mono(text).Size(12).Selectable()),
 		iconButton(lucide.Copy, tr("Copy %s", what), func() { m.Copy(text, what) }),
 	).Gap(8).Align(widget.AlignCenter)
-}
-
-// metric is a count with its label, as the dashboard shows them.
-func metric(label string, value ggui.Widget, icon *icons.Glyph, onTap func()) ggui.Widget {
-	badge := widget.Box(glyph(icon, 15).Color(colorGray)).Pad(6).Radius(8).Fill(colorSurfaceInset)
-	body := widget.Column(
-		widget.Row(ui.Caption(label).Size(12), widget.Spacer(), badge).Align(widget.AlignCenter),
-		value,
-	).Gap(8).Stretch()
-	card := ui.Card(body)
-	if onTap != nil {
-		// A card that goes somewhere answers the pointer.
-		card.OnTap(onTap).Pad(14, 16).Name(label)
-	}
-	return card
 }
 
 // tableCard is a card around a table, clipped to its corners: a row's
@@ -270,13 +292,13 @@ func since(t, now time.Time) string {
 	case days < 1:
 		return ago(t, now)
 	case days < 14:
-		return tr("%d days ago", days)
+		return trn(days, "%d day ago", "%d days ago")
 	case days < 60:
-		return tr("%d weeks ago", days/7)
+		return trn(days/7, "%d week ago", "%d weeks ago")
 	case days < 730:
-		return tr("%d months ago", days/30)
+		return trn(days/30, "%d month ago", "%d months ago")
 	}
-	return tr("%d years ago", days/365)
+	return trn(days/365, "%d year ago", "%d years ago")
 }
 
 // sectionTitle heads a group inside a card.

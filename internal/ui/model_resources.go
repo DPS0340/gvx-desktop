@@ -846,7 +846,7 @@ func (m *Model) followDocker() {
 			return 0
 		}
 		switch m.Page.Get() {
-		case PageDocker, PageContainers, PageNetworks:
+		case PageDocker, PageSandboxes, PageContainers, PagePods, PageNetworks:
 			return 3 * time.Second
 		}
 		return 10 * time.Second
@@ -1053,6 +1053,14 @@ func (m *Model) UpdateSettings(fn func(*store.Settings)) {
 		m.DockerBindSymlinks.Set(s.DockerBindSymlinks)
 	}
 	m.Settings.Set(s)
+	if s.HideOverview && !before.HideOverview {
+		if ggui.Peek(m.OverviewEdit) {
+			m.DoneOverview()
+		}
+		if ggui.Peek(m.Page) == PageDashboard {
+			m.Go(PageSandboxes)
+		}
+	}
 	if err := m.store.SaveSettings(s); err != nil {
 		m.toastError(tr("Could not save settings"), err)
 	}

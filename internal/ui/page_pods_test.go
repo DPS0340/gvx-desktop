@@ -209,10 +209,8 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 		m.States.Set(map[string]sandbox.State{k3s.ID: {Status: s}})
 		p.Frame()
 	}
-	listed := func() bool {
-		_, ok := p.Semantics().Find(ggui.RoleTab, "Pods")
-		return ok
-	}
+	// The cluster's pods are rows of the Sandboxes page while it runs.
+	listed := func() bool { return ggui.Peek(m.PodsOpen) }
 	shows := func(text string) bool {
 		for _, n := range p.Semantics().All() {
 			if n.Name == text {
@@ -225,7 +223,7 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 	for _, s := range []sandbox.Status{sandbox.Stopped, sandbox.Starting, sandbox.Stopping, sandbox.Exited, sandbox.Failed} {
 		status(s)
 		if listed() {
-			t.Errorf("%v: the sidebar lists Pods", s)
+			t.Errorf("%v: the cluster's pods are open", s)
 		}
 		m.Go(PagePods)
 		if ggui.Peek(m.Page) == PagePods {
@@ -236,7 +234,7 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 
 	status(sandbox.Running)
 	if !listed() {
-		t.Fatalf("running: the sidebar does not list Pods:\n%s", p.Semantics())
+		t.Fatalf("running: the cluster's pods are not open:\n%s", p.Semantics())
 	}
 	// k3s has yet to answer.
 	m.PodsWaiting.Set(true)
@@ -261,29 +259,30 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 	if !shows("web-1") || shows("coredns-ccb96694c-7xk2m") {
 		t.Errorf("the page shows the system's pods, or not the user's:\n%s", p.Semantics())
 	}
-	m.SystemPods.Set(true)
+	// The system's pods are under System, which is folded until asked for.
+	m.ToggleSource(ScopeSystem)
 	p.Frame()
 	if !shows("coredns-ccb96694c-7xk2m") {
-		t.Errorf("System pods on, the page does not show coredns:\n%s", p.Semantics())
+		t.Errorf("System unfolded, the page does not show coredns:\n%s", p.Semantics())
 	}
+	m.ToggleSource(ScopeSystem)
 
-	// Only system pods, hidden: the normal Pods table and System pods switch
-	// stay visible (no separate "Show system pods" empty-state button).
-	m.SystemPods.Set(false)
+	// Only system pods, folded away: the table stays, with the head that
+	// unfolds them (no separate "Show system pods" empty-state button).
 	m.Pods.Set(Listing[kubeapi.Pod]{Loaded: true, Items: []kubeapi.Pod{testPod("kube-system", "coredns-ccb96694c-7xk2m", "Running")}})
 	p.Frame()
 	if shows("Show system pods") || shows("No pods of your own") {
-		t.Errorf("expected normal table with switch only, not Show system pods button:\n%s", p.Semantics())
+		t.Errorf("expected the table with System's head only, not a Show system pods button:\n%s", p.Semantics())
 	}
-	if !shows("System pods") || shows("coredns-ccb96694c-7xk2m") {
-		t.Errorf("expected System pods switch visible and coredns filtered out:\n%s", p.Semantics())
+	if !shows("Unfold System") || shows("coredns-ccb96694c-7xk2m") {
+		t.Errorf("expected System's head visible and coredns folded away:\n%s", p.Semantics())
 	}
-	m.SystemPods.Set(true)
+	p.Tap("Unfold System")
 	p.Frame()
 	if !shows("coredns-ccb96694c-7xk2m") {
-		t.Errorf("toggling System pods switch on should show coredns:\n%s", p.Semantics())
+		t.Errorf("unfolding System should show coredns:\n%s", p.Semantics())
 	}
-	m.SystemPods.Set(false)
+	m.ToggleSource(ScopeSystem)
 
 	// Workloads and Services also always render their normal table + System
 	// switch instead of a "Show system ..." empty-state button.
@@ -339,14 +338,17 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 	}
 	m.PaletteOpen.Set(false)
 
-	// The cluster stopped under the page: it stays, and says what to do.
+	// The cluster stopped under the page: it stays, with the node's sandbox
+	// to start it by and none of its pods.
 	m.Pods.Set(Listing[kubeapi.Pod]{})
 	status(sandbox.Stopped)
 	if ggui.Peek(m.Page) != PagePods {
 		t.Errorf("the page closed: %s", ggui.Peek(m.Page))
 	}
-	if !shows("Kubernetes is not running") || !shows("Start Kubernetes") || !shows("Open Kubernetes page") {
-		t.Errorf("the page does not tell the cluster stopped:\n%s", p.Semantics())
+	m.Scope.Set(ScopeKubernetes)
+	p.Frame()
+	if !shows(k3s.Name) || !shows("Start "+k3s.Name) || shows("web-1") {
+		t.Errorf("the page does not show the stopped node alone:\n%s", p.Semantics())
 	}
 }
 

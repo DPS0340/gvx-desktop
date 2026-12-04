@@ -1,8 +1,8 @@
 package ui
 
 import (
+	"cmp"
 	"slices"
-	"strings"
 
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
@@ -12,9 +12,9 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
-// nodesCard lists the cluster's nodes on the Kubernetes page, with Add node,
-// and Remove for each agent.
-func nodesCard(m *Model) ggui.Widget {
+// nodesSection lists the cluster's nodes on the Kubernetes page, with Add
+// node, and Remove for each agent.
+func nodesSection(m *Model) ggui.Widget {
 	nodes := ggui.Combine(m.Rows, m.KubeNodes, clusterNodes).
 		WithEqual(func(a, b []ClusterNode) bool { return slices.EqualFunc(a, b, ClusterNode.Equal) })
 	type addState struct {
@@ -29,72 +29,85 @@ func nodesCard(m *Model) ggui.Widget {
 			return ui.ButtonWith(widget.Row(ui.Spinner().Size(12), widget.Text(tr("Adding node…"))).Gap(6).Align(widget.AlignCenter), nil).
 				Outline().Size(ui.ButtonSmall).Name(tr("Add node")).Disabled(true)
 		}
-		b := ui.Button(tr("Add node"), m.AddNode).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)).Disabled(st.why != "")
+		b := ui.Button(tr("Add node"), m.AddNode).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 13)).Disabled(st.why != "")
 		if st.why != "" {
 			return tip(b, st.why)
 		}
 		return b
 	})
-	return ggui.View(nodes, func(ns []ClusterNode) ggui.Widget {
-		var list ggui.Widget = ui.Caption(tr("Set up Kubernetes to add nodes."))
-		if len(ns) > 0 {
-			rows := make([]ggui.Widget, 0, 2*len(ns))
-			for i, n := range ns {
-				if i > 0 {
-					rows = append(rows, ui.Divider())
-				}
-				rows = append(rows, nodeRow(m, n))
-			}
-			list = widget.Column(rows...).Gap(8).Stretch()
+	count := widget.TextOf(ggui.Map(nodes, func(ns []ClusterNode) string {
+		if len(ns) == 0 {
+			return ""
 		}
-		return ui.Card(
-			ui.CardHeader(trn(len(ns), "%d node", "%d nodes"),
-				tr("Each node runs in a sandbox of its own. Agents join the server on a network the app makes between them.")).Action(add),
-			ui.CardContent(list),
-		)
+		return trn(len(ns), "%d node", "%d nodes")
+	})).Size(12).Color(colorDim).NoWrap()
+	name := func(n ClusterNode) string { return n.Row.Spec.Name }
+	cols := []flatCol[ClusterNode]{
+		{tr("Name"), listCol{flex: 1.4}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			return widget.TextOf(ggui.Map(r, name)).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
+		}},
+		{tr("Role"), listCol{width: 70}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			return quietText(ggui.Map(r, func(n ClusterNode) string {
+				if n.Server {
+					return tr("server")
+				}
+				return tr("agent")
+			}))
+		}},
+		{tr("Address"), listCol{width: 104}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			return ggui.View(ggui.Map(r, func(n ClusterNode) string { return cmp.Or(n.Addr, "—") }), func(addr string) ggui.Widget {
+				return ui.Mono(addr).Size(12).Color(colorGray).NoWrap().Ellipsis()
+			})
+		}},
+		{tr("Status"), listCol{width: 108}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			return ggui.View(ggui.Map(r, func(n ClusterNode) ClusterNode { return n }).WithEqual(ClusterNode.Equal), nodeStatusLabel)
+		}},
+		{tr("Version"), listCol{flex: 1}, func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			return quietText(ggui.Map(r, func(n ClusterNode) string { return cmp.Or(n.Version, "—") }))
+		}},
+	}
+	actions := func(r ggui.Readable[ClusterNode]) ggui.Widget {
+		return ggui.View(ggui.Map(r, func(n ClusterNode) ClusterNode { return n }).WithEqual(ClusterNode.Equal), func(n ClusterNode) ggui.Widget {
+			id := n.Row.Spec.ID
+			acts := []ggui.Widget{
+				tip(iconButton(lucide.ScrollText, tr("Logs of %s", n.Row.Spec.Name), func() { m.ShowSandbox(id, 0) }), tr("Logs")),
+			}
+			if !n.Server {
+				acts = append(acts, tip(iconButton(lucide.Trash, tr("Remove %s", n.Row.Spec.Name), func() { m.AskRemoveNode(id) }), tr("Remove node")))
+			}
+			return widget.Row(acts...).Gap(2)
+		})
+	}
+	table := ggui.View(ggui.Map(nodes, func(ns []ClusterNode) bool { return len(ns) > 0 }), func(any bool) ggui.Widget {
+		if !any {
+			return widget.Column(hairline(), widget.Box(dimText(tr("Set up Kubernetes to add nodes.")).Size(13)).Pad(11, 0)).Stretch()
+		}
+		return flatTable(nodes, func(n ClusterNode) string { return n.Row.Spec.ID }, name, cols, actions,
+			func(n ClusterNode) { m.ShowSandbox(n.Row.Spec.ID, 0) })
 	})
+	return widget.Column(
+		sectionHead(tr("Nodes"), count, add),
+		table,
+		widget.Box(widget.Text(tr("Each node runs in a sandbox of its own. Agents join the server on a network the app makes between them.")).
+			Size(12.5).Color(colorDim)).Pad(10, 0, 0, 0),
+	).Stretch()
 }
 
-// nodeRow is a node: its sandbox's state, its name and role, its address,
-// and what the cluster says of it.
-func nodeRow(m *Model, n ClusterNode) ggui.Widget {
-	role := tr("agent")
-	if n.Server {
-		role = tr("server")
-	}
-	facts := []string{role}
-	if n.Addr != "" {
-		facts = append(facts, n.Addr)
-	}
+// nodeStatusLabel is what the cluster says of a node, or its sandbox's
+// state while it is in none.
+func nodeStatusLabel(n ClusterNode) ggui.Widget {
+	st := n.Row.State
 	switch {
-	case !n.Row.State.Status.Active():
-	case n.Row.State.Status == sandbox.Stopping:
-		facts = append(facts, tr("Stopping"))
-	case n.Row.State.Paused:
-		facts = append(facts, tr("Paused"))
+	case !st.Status.Active():
+		return statusLabel(st)
+	case st.Status == sandbox.Stopping:
+		return stateLabel(colorAmber, tr("Stopping"), true, "")
+	case st.Paused:
+		return stateLabel(colorAmber, tr("Paused"), false, "")
 	case n.Ready:
-		facts = append(facts, tr("Ready"))
+		return stateLabel(colorGreen, tr("Ready"), false, "")
 	case n.Registered:
-		facts = append(facts, tr("Not ready"))
-	default:
-		facts = append(facts, tr("Joining…"))
+		return stateLabel(colorAmber, tr("Not ready"), false, "")
 	}
-	if n.Version != "" {
-		facts = append(facts, n.Version)
-	}
-	id := n.Row.Spec.ID
-	actions := []ggui.Widget{
-		tip(iconButton(lucide.ScrollText, tr("Logs of %s", n.Row.Spec.Name), func() { m.ShowSandbox(id, 0) }), tr("Logs")),
-	}
-	if !n.Server {
-		actions = append(actions, tip(iconButton(lucide.Trash, tr("Remove %s", n.Row.Spec.Name), func() { m.AskRemoveNode(id) }), tr("Remove node")))
-	}
-	return widget.Row(
-		statusMark(n.Row.State),
-		widget.Expanded(widget.Column(
-			widget.Text(n.Row.Spec.Name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis(),
-			ui.Caption(strings.Join(facts, " · ")).Size(12).NoWrap().Ellipsis(),
-		).Gap(2)),
-		widget.Row(actions...).Gap(2),
-	).Gap(10).Align(widget.AlignCenter)
+	return stateLabel(colorAmber, tr("Joining…"), true, "")
 }

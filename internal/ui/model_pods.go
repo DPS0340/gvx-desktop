@@ -333,7 +333,7 @@ func (m *Model) followPods() {
 		return
 	}
 	every := ggui.Derived(func() time.Duration {
-		return m.recipePageInterval(recipes.Kubernetes, PagePods, PageWorkloads, PageServices, PageKubernetes)
+		return m.recipePageInterval(recipes.Kubernetes, PageSandboxes, PageContainers, PagePods, PageWorkloads, PageServices, PageKubernetes)
 	})
 	logs := ggui.Derived(m.followsPodLogs)
 	m.poll(every, m.LoadPods, func() {

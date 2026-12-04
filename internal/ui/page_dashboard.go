@@ -6,7 +6,6 @@ import (
 
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
-	"github.com/ironpark/ggui/icons/tabler"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/icons"
 	"github.com/ironpark/ggui/widget"
@@ -15,25 +14,6 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
-
-func dashboardPage(m *Model) ggui.Widget {
-	return page(
-		headed(pageHeader(tr("Dashboard"),
-			ui.Caption(tr("Linux containers in a single unprivileged process — no VM, no daemon, no root.")),
-			ui.Button(tr("Pull image"), func() { m.OpenPull("") }).Outline().Icon(glyph(lucide.Download, 16)),
-			ui.Button(tr("New sandbox"), func() { m.NewSandbox("") }).Icon(glyph(lucide.Plus, 16)),
-		), engineAlert(m), appUpdateAlert(m)),
-		metrics(m),
-		widget.Responsive(900,
-			widget.Row(widget.Flex(recentSandboxes(m), 3), widget.Flex(engineCard(m), 2)).Gap(16).Stretch(),
-			widget.Column(recentSandboxes(m), engineCard(m)).Gap(16).Stretch(),
-		),
-		widget.Column(
-			sectionTitle(tr("Quick start"), tr("Presets for the workloads gvx documents. Each runs as one sandbox.")),
-			recipeCards(m),
-		).Gap(12).Stretch(),
-	)
-}
 
 // engineAlert explains why the engine cannot run sandboxes, with the fix,
 // and says when there is a newer rungv to have.
@@ -160,49 +140,8 @@ func installReleaseButton(m *Model, u Update, tag, label string) *ui.ButtonWidge
 	}).Icon(glyph(lucide.Download, 14))
 }
 
-func metrics(m *Model) ggui.Widget {
-	big := func(r ggui.Readable[string]) ggui.Widget { return ui.TitleOf(r).Size(28) }
-	pair := func(count, sub ggui.Readable[string]) ggui.Widget {
-		return widget.Row(
-			big(count),
-			ui.CaptionOf(sub).Size(13).NoWrap(),
-		).Gap(8).Align(widget.AlignBaseline)
-	}
-	running := ggui.Combine(m.Running, m.EngineRunning, func(sb, ctr int) string { return itoa(sb + ctr) })
-	total := ggui.Derived(func() string {
-		sb, ctr, specs := m.Running.Get(), m.EngineRunning.Get(), len(m.Specs.Get())
-		if ctr > 0 {
-			if specs == 0 {
-				return trn(ctr, "%d container", "%d containers")
-			}
-			return tr("%d sandboxes · %d containers", sb, ctr)
-		}
-		return tr("of %s", itoa(specs))
-	})
-	imageCount := ggui.Map(m.Images, func(l Listing[rungv.Image]) string { return itoa(len(l.Items)) })
-	imageSize := ggui.Map(m.Disk, func(d []rungv.DiskUsage) string { return diskSize(d, "Images") })
-	volCount := ggui.Map(m.Volumes, func(l Listing[rungv.Volume]) string { return itoa(len(l.Items)) })
-	volSize := ggui.Map(m.Disk, func(d []rungv.DiskUsage) string { return diskSize(d, "Local Volumes") })
-	snapCount := ggui.Map(m.Snapshots, func(s []sandbox.Snapshot) string { return itoa(len(s)) })
-	snapSize := ggui.Map(m.Snapshots, func(s []sandbox.Snapshot) string {
-		var sum int64
-		for _, x := range s {
-			sum += x.Size
-		}
-		if sum == 0 {
-			return ""
-		}
-		return formatBytes(sum)
-	})
-	cards := []ggui.Widget{
-		metric(tr("Running"), pair(running, total), lucide.Activity, func() { m.Go(PageSandboxes) }),
-		metric(tr("Images"), pair(imageCount, imageSize), lucide.Layers, func() { m.Go(PageImages) }),
-		metric(tr("Volumes"), pair(volCount, volSize), lucide.HardDrive, func() { m.Go(PageVolumes) }),
-		metric(tr("Snapshots"), pair(snapCount, snapSize), lucide.Camera, func() { m.Go(PageSnapshots) }),
-	}
-	return widget.Responsive(760, widget.Grid(4, cards...).Gap(12), widget.Grid(2, cards...).Gap(12))
-}
-
+// diskSize is what rungvx's disk usage says a kind of thing takes, or
+// nothing while it says none.
 func diskSize(rows []rungv.DiskUsage, kind string) string {
 	for _, r := range rows {
 		if r.Type == kind && r.Size != "" && r.Size != "0B" && r.Size != "0 B" {
@@ -212,73 +151,23 @@ func diskSize(rows []rungv.DiskUsage, kind string) string {
 	return ""
 }
 
-func recentSandboxes(m *Model) ggui.Widget {
-	list := widget.EachKeyed(m.Rows, func(r Row) string { return r.Spec.ID }, func(row widget.EachItem[Row]) ggui.Widget {
-		id := row.Initial().Spec.ID
-		return ggui.View(row.Value, func(r Row) ggui.Widget {
-			// One line: name and image fill the left, while usage, status,
-			// and action buttons align in consistent columns on the right.
-			return hoverRow(widget.Row(
-				statusMark(r.State),
-				widget.Text(r.Spec.Name).Size(14).Weight(ggui.WeightMedium).NoWrap(),
-				widget.Expanded(ui.Caption(r.Spec.Image).Size(13).NoWrap().Ellipsis()),
-				widget.Box(sandboxUsageBrief(m, id)).Width(118),
-				widget.Box(ui.Caption(statusText(r.State)).Size(12).NoWrap().Ellipsis()).Width(96),
-				widget.Box(widget.Row(sandboxQuickActions(m, r)).Justify(widget.JustifyEnd)).Width(64),
-			).Gap(10).Align(widget.AlignCenter), func() { m.ShowSandbox(id, 0) })
-		})
-	}).Gap(2).Else(func() ggui.Widget {
-		return ui.EmptyState(tr("No sandboxes yet"), tr("Create one from an image, or start a recipe below.")).
-			Media(glyph(lucide.Box, 28).Color(colorGray)).
-			Action(ui.Button(tr("New sandbox"), func() { m.NewSandbox("") }).Outline())
-	})
-	return ui.Card(
-		ui.CardHeader(tr("Sandboxes"), tr("Every sandbox is one rungvx process supervised by this app.")).
-			Action(ui.Button(tr("View all"), func() { m.Go(PageSandboxes) }).Ghost().Size(ui.ButtonSmall)),
-		ui.CardContent(list),
-	)
-}
-
-// sandboxUsageBrief is what a running sandbox uses, CPU and memory, as
-// short as the dashboard's rows have room for; nothing while it is not
-// known.
-func sandboxUsageBrief(m *Model, id string) ggui.Widget {
-	text := ggui.Map(m.SandboxUsage, func(all map[string]Usage) string {
-		u, ok := all[id]
-		if !ok {
-			return ""
+func diskSummary(rows []rungv.DiskUsage, kind string) string {
+	for _, r := range rows {
+		if r.Type == kind && r.Size != "" && r.Size != "0B" && r.Size != "0 B" {
+			sz := formatSize(r.Size)
+			if r.Reclaimable != "" && !strings.HasPrefix(r.Reclaimable, "0B") && !strings.HasPrefix(r.Reclaimable, "0 B") {
+				return sz + tr(" · %s reclaimable", formatSize(r.Reclaimable))
+			}
+			return sz
 		}
-		v := usageOf(u, true)
-		return v.CPU + " · " + v.Mem
-	})
-	return ggui.View(text, func(s string) ggui.Widget {
-		if s == "" {
-			return ggui.Empty()
-		}
-		return ui.Mono(s).Size(11).Color(colorGray).NoWrap()
-	})
-}
-
-// sandboxQuickActions are the start, resume, restart and stop buttons of a row.
-func sandboxQuickActions(m *Model, r Row) ggui.Widget {
-	id := r.Spec.ID
-	if r.State.Status.Active() {
-		if r.State.Paused {
-			return widget.Row(
-				tip(iconButton(lucide.Play, tr("Resume %s", r.Spec.Name), func() { m.ResumeSandbox(id) }), tr("Resume")),
-				tip(iconButton(lucide.Square, tr("Stop %s", r.Spec.Name), func() { m.StopSandbox(id) }).BindDisabled(ggui.Const(r.State.Status == sandbox.Stopping)), tr("Stop")),
-			).Gap(2)
-		}
-		return widget.Row(
-			tip(iconButton(lucide.RotateCcw, tr("Restart %s", r.Spec.Name), func() { m.RestartSandbox(id) }).BindDisabled(ggui.Const(r.State.Status != sandbox.Running)), tr("Restart")),
-			tip(iconButton(lucide.Square, tr("Stop %s", r.Spec.Name), func() { m.StopSandbox(id) }).BindDisabled(ggui.Const(r.State.Status == sandbox.Stopping)), tr("Stop")),
-		).Gap(2)
 	}
-	return tip(iconButton(lucide.Play, tr("Start %s", r.Spec.Name), func() { m.StartSandbox(id) }), tr("Start"))
+	return ""
 }
 
-func engineCard(m *Model) ggui.Widget {
-	body := ggui.View(m.Engine, func(e Engine) ggui.Widget {
+// engineSummary is the rungvx binary and what this host offers it, in the
+// few lines a tile has room for.
+func engineSummary(m *Model) ggui.Widget {
+	return ggui.View(m.Engine, func(e Engine) ggui.Widget {
 		if !e.Checked {
 			return widget.Row(ui.Spinner(), ui.Caption(tr("Looking for rungvx…"))).Gap(8)
 		}
@@ -303,130 +192,129 @@ func engineCard(m *Model) ggui.Widget {
 			kv(tr("Binary"), tip(widget.Text(tailPath(e.Path, 34)).Size(13).NoWrap().Ellipsis(), tildePath(e.Path))),
 		).Gap(8).Stretch()
 	})
-	return ui.Card(
-		ui.CardHeader(tr("Engine"), tr("The rungvx binary and what this host offers it.")).
-			Action(iconButton(lucide.RefreshCw, tr("Refresh"), m.RefreshAll)),
-		ui.CardContent(body),
-	)
 }
 
 func recipeCards(m *Model) ggui.Widget {
 	return ggui.View(ggui.Map(m.Settings, func(s storeSettings) bool { return s.SandboxEngine }), func(se bool) ggui.Widget {
-		var cards []ggui.Widget
-		for _, r := range recipes.All() {
-			icon := recipeIcon(r.Key)
-			open := func() { m.OpenRecipe(r.Key) }
-			if r.Key == recipes.Docker && se {
-				highlights := []string{
-					tr("API on ~/.gvx/docker.sock (docker context \"gvx\")"),
-					tr("Host paths in -v and compose mount directly"),
-					tr("Published container ports reach this computer under the same number"),
-					tr("Images share gvx's read-only EROFS layer cache"),
+		// Each arrangement has cards of its own: what is done to a card comes
+		// under what it says, as the page scrolls and gives it no height to
+		// push it down by.
+		build := func() []ggui.Widget {
+			var cards []ggui.Widget
+			for _, r := range recipes.All() {
+				icon := recipeIcon(r.Key)
+				open := func() { m.OpenRecipe(r.Key) }
+				if r.Key == recipes.Docker && se {
+					highlights := []string{
+						tr("API on ~/.gvx/docker.sock (docker context \"gvx\")"),
+						tr("Host paths in -v and compose mount directly"),
+						tr("Published container ports reach this computer under the same number"),
+						tr("Images share gvx's read-only EROFS layer cache"),
+					}
+					var points []ggui.Widget
+					for _, h := range highlights {
+						points = append(points, widget.Row(glyph(lucide.Check, 14).Color(colorGreen), ui.Caption(h)).Gap(8).Align(widget.AlignStart))
+					}
+					type dockerCardState struct {
+						engine   Engine
+						status   SandboxEngineStatus
+						proxyErr string
+					}
+					dcs := ggui.Derived(func() dockerCardState {
+						return dockerCardState{
+							engine:   m.Engine.Get(),
+							status:   m.SandboxEngineStatus.Get(),
+							proxyErr: m.DockerProxyErr.Get(),
+						}
+					})
+					action := ggui.View(dcs, func(s dockerCardState) ggui.Widget {
+						st := stateLabel(colorGreen, tr("Running"), false, "")
+						var extra ggui.Widget
+						switch {
+						case s.engine.Checked && !s.engine.Ready():
+							st = stateLabel(colorRed, tr("Engine unavailable"), false, s.engine.Err)
+						case s.status.Opening:
+							st = stateLabel(colorAmber, tr("Starting"), true, "")
+						case s.status.Err != "":
+							st = stateLabel(colorRed, tr("Failed"), false, s.status.Err)
+							extra = ui.Button(tr("Retry"), m.RetrySandboxEngine).Outline().Size(ui.ButtonSmall)
+						case s.proxyErr != "":
+							st = stateLabel(colorAmber, tr("Listener failed"), false, s.proxyErr)
+							extra = ui.Button(tr("Retry"), m.RetrySandboxEngine).Outline().Size(ui.ButtonSmall)
+						}
+						row := []ggui.Widget{st, widget.Spacer()}
+						if extra != nil {
+							row = append(row, extra)
+						}
+						row = append(row, ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall))
+						return widget.Row(row...).Gap(6).Align(widget.AlignCenter)
+					})
+					cards = append(cards, ui.Card(widget.Column(
+						widget.Row(
+							widget.Box(glyph(icon, 20).Color(colorBlue)).Pad(8).Radius(10).Fill(rgbA(0x3b82f6, 0x22)),
+							widget.Column(ui.Heading("Docker").Size(15), ui.Mono(tr("Sandbox engine")).Size(11)).Gap(2),
+						).Gap(12),
+						ui.Caption(tr("Containers run directly as unprivileged gvx sandboxes — no VM, no dockerd daemon, no root.")),
+						widget.Column(points...).Gap(6),
+						action,
+					).Gap(12).Stretch()))
+					continue
 				}
+				summary, highlights := recipeCopy(r)
 				var points []ggui.Widget
 				for _, h := range highlights {
 					points = append(points, widget.Row(glyph(lucide.Check, 14).Color(colorGreen), ui.Caption(h)).Gap(8).Align(widget.AlignStart))
 				}
-				type dockerCardState struct {
-					engine   Engine
-					status   SandboxEngineStatus
-					proxyErr string
+				type recipeCardState struct {
+					exists bool
+					id     string
+					state  sandbox.State
 				}
-				dcs := ggui.Derived(func() dockerCardState {
-					return dockerCardState{
-						engine:   m.Engine.Get(),
-						status:   m.SandboxEngineStatus.Get(),
-						proxyErr: m.DockerProxyErr.Get(),
+				state := ggui.Map(m.Rows, func(rows []Row) recipeCardState {
+					if row, ok := m.RecipeSandbox(rows, r.Key); ok {
+						return recipeCardState{exists: true, id: row.Spec.ID, state: row.State}
 					}
+					return recipeCardState{}
+				}).WithEqual(func(a, b recipeCardState) bool {
+					return a.exists == b.exists && a.id == b.id && a.state.Status == b.state.Status && a.state.Paused == b.state.Paused
 				})
-				action := ggui.View(dcs, func(s dockerCardState) ggui.Widget {
-					st := stateLabel(colorGreen, tr("Running"), false, "")
-					var extra ggui.Widget
+				action := ggui.View(state, func(s recipeCardState) ggui.Widget {
 					switch {
-					case s.engine.Checked && !s.engine.Ready():
-						st = stateLabel(colorRed, tr("Engine unavailable"), false, s.engine.Err)
-					case s.status.Opening:
-						st = stateLabel(colorAmber, tr("Starting"), true, "")
-					case s.status.Err != "":
-						st = stateLabel(colorRed, tr("Failed"), false, s.status.Err)
-						extra = ui.Button(tr("Retry"), m.RetrySandboxEngine).Outline().Size(ui.ButtonSmall)
-					case s.proxyErr != "":
-						st = stateLabel(colorAmber, tr("Listener failed"), false, s.proxyErr)
-						extra = ui.Button(tr("Retry"), m.RetrySandboxEngine).Outline().Size(ui.ButtonSmall)
+					case s.exists && s.state.Status.Active() && s.state.Paused:
+						return widget.Row(statusLabel(s.state), widget.Spacer(),
+							ui.Button(tr("Resume"), func() { m.ResumeSandbox(s.id) }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14)),
+							ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall)).Gap(6).Align(widget.AlignCenter)
+					case s.exists && s.state.Status.Active():
+						return widget.Row(statusLabel(s.state), widget.Spacer(),
+							ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall)).Align(widget.AlignCenter)
+					case s.exists:
+						return widget.Row(ui.Button(tr("Start"), func() { m.CreateFromRecipe(r.Key); open() }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14)),
+							ui.Button(tr("Details"), open).Ghost().Size(ui.ButtonSmall)).Gap(8)
 					}
-					row := []ggui.Widget{st, widget.Spacer()}
-					if extra != nil {
-						row = append(row, extra)
-					}
-					row = append(row, ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall))
-					return widget.Row(row...).Gap(6).Align(widget.AlignCenter)
+					return ui.Button(tr("Set up %s", recipeTitle(r)), func() { m.CreateFromRecipe(r.Key); open() }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14))
 				})
+				title := recipeTitle(r)
+				if r.Key == recipes.Docker {
+					title = tr("Docker Engine (Compatibility)")
+				}
 				cards = append(cards, ui.Card(widget.Column(
 					widget.Row(
 						widget.Box(glyph(icon, 20).Color(colorBlue)).Pad(8).Radius(10).Fill(rgbA(0x3b82f6, 0x22)),
-						widget.Column(ui.Heading("Docker").Size(15), ui.Mono(tr("Sandbox engine")).Size(11)).Gap(2),
+						widget.Column(ui.Heading(title).Size(15), ui.Mono(r.Image).Size(11)).Gap(2),
 					).Gap(12),
-					ui.Caption(tr("Containers run directly as unprivileged gvx sandboxes — no VM, no dockerd daemon, no root.")),
+					ui.Caption(summary),
 					widget.Column(points...).Gap(6),
-					widget.Spacer(),
 					action,
 				).Gap(12).Stretch()))
-				continue
 			}
-			summary, highlights := recipeCopy(r)
-			var points []ggui.Widget
-			for _, h := range highlights {
-				points = append(points, widget.Row(glyph(lucide.Check, 14).Color(colorGreen), ui.Caption(h)).Gap(8).Align(widget.AlignStart))
-			}
-			type recipeCardState struct {
-				exists bool
-				id     string
-				state  sandbox.State
-			}
-			state := ggui.Map(m.Rows, func(rows []Row) recipeCardState {
-				if row, ok := m.RecipeSandbox(rows, r.Key); ok {
-					return recipeCardState{exists: true, id: row.Spec.ID, state: row.State}
-				}
-				return recipeCardState{}
-			}).WithEqual(func(a, b recipeCardState) bool {
-				return a.exists == b.exists && a.id == b.id && a.state.Status == b.state.Status && a.state.Paused == b.state.Paused
-			})
-			action := ggui.View(state, func(s recipeCardState) ggui.Widget {
-				switch {
-				case s.exists && s.state.Status.Active() && s.state.Paused:
-					return widget.Row(statusLabel(s.state), widget.Spacer(),
-						ui.Button(tr("Resume"), func() { m.ResumeSandbox(s.id) }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14)),
-						ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall)).Gap(6).Align(widget.AlignCenter)
-				case s.exists && s.state.Status.Active():
-					return widget.Row(statusLabel(s.state), widget.Spacer(),
-						ui.Button(tr("Open"), open).Outline().Size(ui.ButtonSmall)).Align(widget.AlignCenter)
-				case s.exists:
-					return widget.Row(ui.Button(tr("Start"), func() { m.CreateFromRecipe(r.Key); open() }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14)),
-						ui.Button(tr("Details"), open).Ghost().Size(ui.ButtonSmall)).Gap(8)
-				}
-				return ui.Button(tr("Set up %s", recipeTitle(r)), func() { m.CreateFromRecipe(r.Key); open() }).Size(ui.ButtonSmall).Icon(glyph(lucide.Play, 14))
-			})
-			title := recipeTitle(r)
-			if r.Key == recipes.Docker {
-				title = tr("Docker Engine (Compatibility)")
-			}
-			cards = append(cards, ui.Card(widget.Column(
-				widget.Row(
-					widget.Box(glyph(icon, 20).Color(colorBlue)).Pad(8).Radius(10).Fill(rgbA(0x3b82f6, 0x22)),
-					widget.Column(ui.Heading(title).Size(15), ui.Mono(r.Image).Size(11)).Gap(2),
-				).Gap(12),
-				ui.Caption(summary),
-				widget.Column(points...).Gap(6),
-				widget.Spacer(),
-				action,
-			).Gap(12).Stretch()))
+			return cards
 		}
-		rowCards := make([]ggui.Widget, len(cards))
-		for i, c := range cards {
-			rowCards[i] = widget.Expanded(c)
+		var rowCards []ggui.Widget
+		for _, c := range build() {
+			rowCards = append(rowCards, widget.Expanded(c))
 		}
 		return widget.Responsive(860, widget.Row(rowCards...).Gap(12).Stretch(),
-			widget.Responsive(600, widget.Grid(2, cards...).Gap(12), widget.Column(cards...).Gap(12).Stretch()))
+			widget.Responsive(600, widget.Grid(2, build()...).Gap(12), widget.Column(build()...).Gap(12).Stretch()))
 	})
 }
 
@@ -441,9 +329,12 @@ func recipeIcon(key string) *icons.Glyph {
 	return dockerIcon
 }
 
-// dockerIcon is Docker's whale, for the Docker Engine and what is its;
+// dockerIcon is Docker's mark, for the Docker Engine and what is its;
 // lucide.Container stands for containers themselves.
-var dockerIcon = tabler.BrandDocker
+var dockerIcon = &icons.Glyph{
+	Name:   "docker",
+	Source: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1440" fill="currentColor"><path d="M1171.89 342.67c-75.81 0-137.27 61.46-137.27 137.27-.01-75.81-61.47-137.27-137.28-137.27h-173.98v110.51c0 84.77 68.72 153.49 153.49 153.49h86.97v82.26h-84.37c-131.59 0-238.28-106.66-238.28-238.25v-108.01h-323.58c-123.42 0-223.46 100.03-223.46 223.43v307.8c0 123.4 100.04 223.43 223.46 223.43h561.87c123.42 0 223.46-100.03 223.46-223.43v-267.23h89.46c84.77 0 153.49-68.72 153.49-153.49v-110.51z"/></svg>`,
+}
 
 // recipeTitle is a recipe's name, in the app's words where it has some.
 func recipeTitle(r recipes.Recipe) string {

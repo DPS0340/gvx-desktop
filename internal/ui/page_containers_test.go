@@ -141,9 +141,11 @@ func TestTheContainersItemFollowsTheEngine(t *testing.T) {
 		m.States.Set(map[string]sandbox.State{docker.ID: {Status: s}})
 		p.Frame()
 	}
+	// The engine's networks open from the sidebar while it runs, and its
+	// containers are rows of the Sandboxes page then.
 	listed := func() bool {
-		_, ok := p.Semantics().Find(ggui.RoleTab, "Containers")
-		return ok
+		n, ok := p.Semantics().Find(ggui.RoleTab, "Networks")
+		return ok && !n.Disabled
 	}
 	shows := func(text string) bool {
 		for _, n := range p.Semantics().All() {
@@ -157,7 +159,7 @@ func TestTheContainersItemFollowsTheEngine(t *testing.T) {
 	for _, s := range []sandbox.Status{sandbox.Stopped, sandbox.Starting, sandbox.Stopping, sandbox.Exited, sandbox.Failed} {
 		status(s)
 		if listed() {
-			t.Errorf("%v: the sidebar lists Containers", s)
+			t.Errorf("%v: the sidebar opens the engine's networks", s)
 		}
 		m.Go(PageContainers)
 		if ggui.Peek(m.Page) == PageContainers {
@@ -168,7 +170,7 @@ func TestTheContainersItemFollowsTheEngine(t *testing.T) {
 
 	status(sandbox.Running)
 	if !listed() {
-		t.Fatalf("running: the sidebar does not list Containers:\n%s", p.Semantics())
+		t.Fatalf("running: the sidebar does not open the engine's networks:\n%s", p.Semantics())
 	}
 	m.DockerContainers.Set(Listing[dockerapi.Container]{Loaded: true, Items: []dockerapi.Container{
 		{ID: "3f2a9c1b7d4e5f60", Names: []string{"/web"}, Image: "nginx:alpine", State: "running"},
@@ -204,12 +206,15 @@ func TestTheContainersItemFollowsTheEngine(t *testing.T) {
 	}
 	m.PaletteOpen.Set(false)
 
-	// The engine stopped under the page: it stays, and says what to do.
+	// The engine stopped under the page: it stays, and Docker's rows say
+	// what to do.
 	m.DockerContainers.Set(Listing[dockerapi.Container]{})
 	status(sandbox.Stopped)
 	if ggui.Peek(m.Page) != PageContainers {
 		t.Errorf("the page closed: %s", ggui.Peek(m.Page))
 	}
+	m.Scope.Set(ScopeDocker)
+	p.Frame()
 	if !shows("The Docker Engine is not running") || !shows("Start Docker Engine") {
 		t.Errorf("the page does not tell the engine stopped:\n%s", p.Semantics())
 	}

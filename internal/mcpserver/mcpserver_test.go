@@ -457,11 +457,11 @@ func TestEndToEndAllTools(t *testing.T) {
 		t.Fatalf("ListTools failed: %v", err)
 	}
 	wantNames := ToolNames()
-	if len(wantNames) != 21 {
-		t.Fatalf("ToolNames() returned %d tools, want 21", len(wantNames))
+	if len(wantNames) != 25 {
+		t.Fatalf("ToolNames() returned %d tools, want 25", len(wantNames))
 	}
-	if len(ToolSummaries()) != 21 {
-		t.Fatalf("ToolSummaries() returned %d tools, want 21", len(ToolSummaries()))
+	if len(ToolSummaries()) != 25 {
+		t.Fatalf("ToolSummaries() returned %d tools, want 25", len(ToolSummaries()))
 	}
 	gotNames := make([]string, 0, len(listRes.Tools))
 	for _, tool := range listRes.Tools {

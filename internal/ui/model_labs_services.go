@@ -18,6 +18,7 @@ import (
 
 	"github.com/ironpark/ggui"
 
+	"github.com/ironpark/gvx-desktop/internal/artifacthub"
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
@@ -1973,4 +1974,97 @@ func (b *modelMCPBackend) ApplyKubeYAML(ctx context.Context, rawYAML string) ([]
 		})
 	}
 	return out, nil
+}
+
+func (b *modelMCPBackend) SearchHelmCharts(ctx context.Context, query string, verifiedOnly bool, limit int) ([]mcpserver.KubeChartInfo, error) {
+	pkgs, err := artifacthub.Search(ctx, query, artifacthub.SearchOptions{
+		Limit:        limit,
+		VerifiedOnly: verifiedOnly,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mcpserver.KubeChartInfo, 0, len(pkgs))
+	for _, p := range pkgs {
+		repo, chart := p.ChartSource()
+		out = append(out, mcpserver.KubeChartInfo{
+			Name:        p.Name,
+			Repository:  p.Repository.Name,
+			RepoURL:     repo,
+			Chart:       chart,
+			Version:     p.Version,
+			AppVersion:  p.AppVersion,
+			Description: p.Description,
+			Verified:    p.Verified(),
+			Stars:       p.Stars,
+			URL:         p.PageURL(),
+		})
+	}
+	return out, nil
+}
+
+func (b *modelMCPBackend) ListHelmReleases(ctx context.Context, namespace string, includeSystem bool) ([]mcpserver.KubeHelmReleaseInfo, error) {
+	c, err := b.openKube()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	rels, err := c.HelmReleases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []mcpserver.KubeHelmReleaseInfo
+	for _, r := range rels {
+		if !includeSystem && systemNamespace(r.Namespace) {
+			continue
+		}
+		if namespace != "" && r.Namespace != namespace {
+			continue
+		}
+		out = append(out, mcpserver.KubeHelmReleaseInfo{
+			Name:           r.Name,
+			Namespace:      r.Namespace,
+			Chart:          r.Chart,
+			Repo:           r.Repo,
+			Version:        r.Version,
+			Status:         r.Status,
+			Revision:       r.Revision,
+			ManagedByK3s:   r.ManagedByK3s,
+			ChartNamespace: r.ChartNamespace,
+		})
+	}
+	return out, nil
+}
+
+func (b *modelMCPBackend) InstallHelmChart(ctx context.Context, req mcpserver.KubeHelmInstallRequest) error {
+	c, err := b.openKube()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.InstallHelmChart(ctx, kubeapi.HelmInstallRequest{
+		ReleaseName:     req.ReleaseName,
+		TargetNamespace: req.Namespace,
+		Repo:            req.Repo,
+		Chart:           req.Chart,
+		Version:         req.Version,
+		ValuesContent:   req.ValuesYAML,
+	}); err != nil {
+		return err
+	}
+	b.m.post(b.m.LoadPods)
+	return nil
+}
+
+func (b *modelMCPBackend) UninstallHelmChart(ctx context.Context, chartNamespace, releaseName string) error {
+	c, err := b.openKube()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.DeleteHelmChart(ctx, chartNamespace, releaseName); err != nil {
+		return err
+	}
+	b.m.post(b.m.LoadPods)
+	return nil
 }

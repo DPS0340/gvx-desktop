@@ -509,7 +509,7 @@ func linkButton(m *Model, l *Link, v LinkView) *ui.ButtonWidget {
 // its services. Its pods are rows of the Sandboxes page, under their
 // nodes. The page says which of the three shows, as when each was a page.
 func kubernetesPage(m *Model) ggui.Widget {
-	views := []string{PageKubernetes, PageWorkloads, PageServices, PageIngresses, PageKubeResources}
+	views := []string{PageKubernetes, PageWorkloads, PageServices, PageIngresses, PageKubeResources, PageHelm}
 	view := ggui.Map(m.Page, func(p string) string {
 		if slices.Contains(views, p) {
 			return p
@@ -537,6 +537,12 @@ func kubernetesPage(m *Model) ggui.Widget {
 		}
 		return ""
 	})
+	helmCount := ggui.Derived(func() string {
+		if l := m.HelmReleases.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" {
+			return itoa(len(l.Items))
+		}
+		return ""
+	})
 	// What is in the cluster opens while it runs, as Go has it.
 	tabs := ggui.View(m.PodsOpen, func(open bool) ggui.Widget {
 		return ui.Tabs(tab,
@@ -545,6 +551,7 @@ func kubernetesPage(m *Model) ggui.Widget {
 			ui.Tab(tr("Services"), nil).Header(counted(tr("Services"), services)).Disabled(!open),
 			ui.Tab(tr("Ingresses"), nil).Header(counted(tr("Ingresses"), ingresses)).Disabled(!open),
 			headTab(tr("Config & Storage"), nil).Disabled(!open),
+			ui.Tab("Helm", nil).Header(counted("Helm", helmCount)).Disabled(!open),
 		).Line().Name("Kubernetes")
 	})
 	refresh := tip(iconButton(lucide.RefreshCw, tr("Refresh"), func() {
@@ -591,6 +598,13 @@ func kubernetesPage(m *Model) ggui.Widget {
 				quietSwitch(m.SystemPods, tr("System")),
 				quietFilter(m.KubeResQuery, tr("Filter"), tr("Filter resources")),
 			).Gap(14).Align(widget.AlignCenter)
+		case PageHelm:
+			return widget.Row(
+				kubeNamespacePicker(m),
+				quietSwitch(m.SystemPods, tr("System")),
+				quietFilter(m.HelmQuery, tr("Filter"), tr("Filter Helm releases")),
+				ui.Button(tr("Install chart…"), m.OpenHelmInstall).Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)),
+			).Gap(12).Align(widget.AlignCenter)
 		}
 		return ggui.Empty()
 	})
@@ -608,6 +622,8 @@ func kubernetesPage(m *Model) ggui.Widget {
 				return flatPage(kubeViewBody(m, KubeServices, ingressesView))
 			case PageKubeResources:
 				return flatPage(kubeViewBody(m, KubeServices, kubeResourcesView))
+			case PageHelm:
+				return flatPage(kubeViewBody(m, KubeHelm, helmView))
 			}
 			return flatPage(clusterView(m))
 		})),

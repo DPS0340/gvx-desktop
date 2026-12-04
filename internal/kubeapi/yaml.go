@@ -58,6 +58,7 @@ var builtinResources = map[string]resourceSpec{
 	"storage.k8s.io/v1/StorageClass":                  {prefix: "/apis/storage.k8s.io/v1", plural: "storageclasses", namespaced: false},
 	"autoscaling/v2/HorizontalPodAutoscaler":          {prefix: "/apis/autoscaling/v2", plural: "horizontalpodautoscalers", namespaced: true},
 	"policy/v1/PodDisruptionBudget":                   {prefix: "/apis/policy/v1", plural: "poddisruptionbudgets", namespaced: true},
+	"helm.cattle.io/v1/HelmChart":                     {prefix: "/apis/helm.cattle.io/v1", plural: "helmcharts", namespaced: true},
 }
 
 // defaultVersionByKind maps a bare Kind to its default apiVersion for ObjectYAML.
@@ -76,6 +77,7 @@ var defaultVersionByKind = map[string]string{
 	"Job":                   "batch/v1",
 	"CronJob":               "batch/v1",
 	"Ingress":               "networking.k8s.io/v1",
+	"HelmChart":             "helm.cattle.io/v1",
 }
 
 func (c *Client) resolveResource(ctx context.Context, apiVersion, kind string) (resourceSpec, error) {

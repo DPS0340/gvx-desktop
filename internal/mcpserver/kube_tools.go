@@ -51,6 +51,43 @@ type KubeApplyItem struct {
 	Name       string `json:"name"`
 }
 
+// KubeChartInfo summarizes a Helm chart found on Artifact Hub.
+type KubeChartInfo struct {
+	Name        string `json:"name"`
+	Repository  string `json:"repository"`
+	RepoURL     string `json:"repo_url,omitempty"`
+	Chart       string `json:"chart"`
+	Version     string `json:"version"`
+	AppVersion  string `json:"app_version,omitempty"`
+	Description string `json:"description,omitempty"`
+	Verified    bool   `json:"verified,omitempty"`
+	Stars       int    `json:"stars,omitempty"`
+	URL         string `json:"url,omitempty"`
+}
+
+// KubeHelmReleaseInfo summarizes an installed Helm release in the cluster.
+type KubeHelmReleaseInfo struct {
+	Name           string `json:"name"`
+	Namespace      string `json:"namespace"`
+	Chart          string `json:"chart,omitempty"`
+	Repo           string `json:"repo,omitempty"`
+	Version        string `json:"version,omitempty"`
+	Status         string `json:"status,omitempty"`
+	Revision       int    `json:"revision,omitempty"`
+	ManagedByK3s   bool   `json:"managed_by_k3s"`
+	ChartNamespace string `json:"chart_namespace,omitempty"`
+}
+
+// KubeHelmInstallRequest configures a Helm chart install or upgrade via k3s.
+type KubeHelmInstallRequest struct {
+	ReleaseName string
+	Namespace   string
+	Repo        string
+	Chart       string
+	Version     string
+	ValuesYAML  string
+}
+
 // KubeBackend is an optional extension interface that Backend implementations
 // may satisfy to expose Kubernetes cluster inspection and control via MCP.
 type KubeBackend interface {
@@ -61,6 +98,10 @@ type KubeBackend interface {
 	ScaleKubeWorkload(ctx context.Context, kind, namespace, name string, replicas int) error
 	RestartKubeWorkload(ctx context.Context, kind, namespace, name string) error
 	ApplyKubeYAML(ctx context.Context, rawYAML string) ([]KubeApplyItem, error)
+	SearchHelmCharts(ctx context.Context, query string, verifiedOnly bool, limit int) ([]KubeChartInfo, error)
+	ListHelmReleases(ctx context.Context, namespace string, includeSystem bool) ([]KubeHelmReleaseInfo, error)
+	InstallHelmChart(ctx context.Context, req KubeHelmInstallRequest) error
+	UninstallHelmChart(ctx context.Context, chartNamespace, releaseName string) error
 }
 
 var kubeToolCatalog = []ToolSummary{
@@ -95,6 +136,25 @@ var kubeToolCatalog = []ToolSummary{
 	{
 		Name:        "k8s_apply_yaml",
 		Description: "Apply one or more Kubernetes YAML manifests using Server-Side Apply.",
+		Destructive: true,
+	},
+	{
+		Name:        "k8s_search_charts",
+		Description: "Search Artifact Hub for Helm charts (returns repo URL, chart name/OCI ref, latest version, and verification status).",
+		ReadOnly:    true,
+	},
+	{
+		Name:        "k8s_list_helm_releases",
+		Description: "List installed Helm releases (k3s HelmChart CRDs and Helm v3 releases) in the active cluster.",
+		ReadOnly:    true,
+	},
+	{
+		Name:        "k8s_install_chart",
+		Description: "Install or upgrade a Helm chart in the active k3s cluster via k3s's built-in helm-controller.",
+	},
+	{
+		Name:        "k8s_uninstall_chart",
+		Description: "Uninstall a k3s-managed HelmChart release from the active cluster.",
 		Destructive: true,
 	},
 }
@@ -329,5 +389,130 @@ func (s *Server) registerKubeTools(srv *mcp.Server) {
 			items = []KubeApplyItem{}
 		}
 		return nil, applyOut{Applied: items, Count: len(items)}, nil
+	})
+
+	type searchChartsIn struct {
+		Query        string `json:"query,omitempty" jsonschema:"Search query (e.g. 'redis', 'cert-manager', 'postgres'). Leave empty for popular charts."`
+		VerifiedOnly bool   `json:"verified_only,omitempty" jsonschema:"Only return charts from verified publishers."`
+		Limit        int    `json:"limit,omitempty" jsonschema:"Maximum results to return (default 15, max 50)."`
+	}
+	type searchChartsOut struct {
+		Charts []KubeChartInfo `json:"charts"`
+		Count  int             `json:"count"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "k8s_search_charts",
+		Description: "Search Artifact Hub for Helm charts (returns repo URL, chart name/OCI ref, latest version, and verification status).",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in searchChartsIn) (*mcp.CallToolResult, searchChartsOut, error) {
+		kb, err := s.kubeBackend()
+		if err != nil {
+			s.recordCall("k8s_search_charts", err)
+			return nil, searchChartsOut{}, err
+		}
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 15
+		} else if limit > 50 {
+			limit = 50
+		}
+		charts, err := kb.SearchHelmCharts(ctx, strings.TrimSpace(in.Query), in.VerifiedOnly, limit)
+		s.recordCall("k8s_search_charts", err)
+		if err != nil {
+			return nil, searchChartsOut{}, err
+		}
+		if charts == nil {
+			charts = []KubeChartInfo{}
+		}
+		return nil, searchChartsOut{Charts: charts, Count: len(charts)}, nil
+	})
+
+	type listHelmIn struct {
+		Namespace     string `json:"namespace,omitempty" jsonschema:"Optional target namespace filter."`
+		IncludeSystem bool   `json:"include_system,omitempty" jsonschema:"Include kube-* system namespaces (default: false)."`
+	}
+	type listHelmOut struct {
+		Releases []KubeHelmReleaseInfo `json:"releases"`
+		Count    int                   `json:"count"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "k8s_list_helm_releases",
+		Description: "List installed Helm releases (k3s HelmChart CRDs and Helm v3 releases) in the active cluster.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listHelmIn) (*mcp.CallToolResult, listHelmOut, error) {
+		kb, err := s.kubeBackend()
+		if err != nil {
+			s.recordCall("k8s_list_helm_releases", err)
+			return nil, listHelmOut{}, err
+		}
+		rels, err := kb.ListHelmReleases(ctx, strings.TrimSpace(in.Namespace), in.IncludeSystem)
+		s.recordCall("k8s_list_helm_releases", err)
+		if err != nil {
+			return nil, listHelmOut{}, err
+		}
+		if rels == nil {
+			rels = []KubeHelmReleaseInfo{}
+		}
+		return nil, listHelmOut{Releases: rels, Count: len(rels)}, nil
+	})
+
+	type installChartIn struct {
+		ReleaseName string `json:"release_name" jsonschema:"Helm release name (Kubernetes DNS label, e.g. 'redis')."`
+		Namespace   string `json:"namespace,omitempty" jsonschema:"Target namespace (created automatically; defaults to 'default')."`
+		Chart       string `json:"chart" jsonschema:"Chart name (for HTTPS repos) or full oci:// reference."`
+		Repo        string `json:"repo,omitempty" jsonschema:"Helm repository HTTPS URL (leave empty for oci:// charts)."`
+		Version     string `json:"version,omitempty" jsonschema:"Optional chart version (empty = latest)."`
+		ValuesYAML  string `json:"values_yaml,omitempty" jsonschema:"Optional values.yaml overrides."`
+	}
+	openWorld := true
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "k8s_install_chart",
+		Description: "Install or upgrade a Helm chart in the active k3s cluster via k3s's built-in helm-controller.",
+		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &openWorld},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in installChartIn) (*mcp.CallToolResult, msgOut, error) {
+		kb, err := s.kubeBackend()
+		if err != nil {
+			s.recordCall("k8s_install_chart", err)
+			return nil, msgOut{}, err
+		}
+		ns := strings.TrimSpace(in.Namespace)
+		if ns == "" {
+			ns = "default"
+		}
+		err = kb.InstallHelmChart(ctx, KubeHelmInstallRequest{
+			ReleaseName: strings.TrimSpace(in.ReleaseName),
+			Namespace:   ns,
+			Repo:        strings.TrimSpace(in.Repo),
+			Chart:       strings.TrimSpace(in.Chart),
+			Version:     strings.TrimSpace(in.Version),
+			ValuesYAML:  in.ValuesYAML,
+		})
+		s.recordCall("k8s_install_chart", err)
+		if err != nil {
+			return nil, msgOut{}, err
+		}
+		return nil, msgOut{Message: fmt.Sprintf("Applied HelmChart %s for namespace %s", in.ReleaseName, ns)}, nil
+	})
+
+	type uninstallChartIn struct {
+		ReleaseName    string `json:"release_name" jsonschema:"Name of the k3s HelmChart release to uninstall."`
+		ChartNamespace string `json:"chart_namespace,omitempty" jsonschema:"Namespace containing the HelmChart CRD (defaults to 'kube-system')."`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "k8s_uninstall_chart",
+		Description: "Uninstall a k3s-managed HelmChart release from the active cluster.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in uninstallChartIn) (*mcp.CallToolResult, msgOut, error) {
+		kb, err := s.kubeBackend()
+		if err != nil {
+			s.recordCall("k8s_uninstall_chart", err)
+			return nil, msgOut{}, err
+		}
+		err = kb.UninstallHelmChart(ctx, strings.TrimSpace(in.ChartNamespace), strings.TrimSpace(in.ReleaseName))
+		s.recordCall("k8s_uninstall_chart", err)
+		if err != nil {
+			return nil, msgOut{}, err
+		}
+		return nil, msgOut{Message: fmt.Sprintf("Uninstalling HelmChart %s", in.ReleaseName)}, nil
 	})
 }

@@ -23,6 +23,7 @@ const (
 	KubePods = iota
 	KubeWorkloads
 	KubeServices
+	KubeHelm
 )
 
 // WorkloadRef names a workload: the Pods view shows only its pods while
@@ -67,9 +68,9 @@ func kubePage(view int) string {
 }
 
 // clusterPage reports whether page shows what runs in the cluster: its
-// pods, workloads, services, ingresses or config/storage resources.
+// pods, workloads, services, ingresses, config/storage resources, or Helm releases.
 func clusterPage(page string) bool {
-	return page == PagePods || page == PageWorkloads || page == PageServices || page == PageIngresses || page == PageKubeResources
+	return page == PagePods || page == PageWorkloads || page == PageServices || page == PageIngresses || page == PageKubeResources || page == PageHelm
 }
 
 // ShowWorkloadPods opens the Sandboxes page on the pods of a workload:
@@ -587,18 +588,20 @@ type clusterList struct {
 	configMaps            []kubeapi.ConfigMap
 	secrets               []kubeapi.Secret
 	pvcs                  []kubeapi.PersistentVolumeClaim
+	helmReleases          []kubeapi.HelmRelease
 	metrics               []kubeapi.PodMetrics
 	nodeMetrics           []kubeapi.NodeMetrics
 	podsErr, wlErr, svErr error
 	ingErr                error
 	cmErr, secErr, pvcErr error
+	helmErr               error
 	metricsErr            error
 	nodeMetricsErr        error
 }
 
 // listCluster reads the pods, and the workloads, services, ingresses, config
-// resources, and metrics when asked to, all at once.
-func listCluster(ctx context.Context, c *kubeapi.Client, workloads, services, ingresses, resources, metrics, nodeMetrics bool) clusterList {
+// resources, Helm releases, and metrics when asked to, all at once.
+func listCluster(ctx context.Context, c *kubeapi.Client, workloads, services, ingresses, resources, helm, metrics, nodeMetrics bool) clusterList {
 	var l clusterList
 	var wg sync.WaitGroup
 	if workloads {
@@ -615,6 +618,9 @@ func listCluster(ctx context.Context, c *kubeapi.Client, workloads, services, in
 		wg.Go(func() { l.secrets, l.secErr = c.Secrets(ctx) })
 		wg.Go(func() { l.pvcs, l.pvcErr = c.PVCs(ctx) })
 	}
+	if helm {
+		wg.Go(func() { l.helmReleases, l.helmErr = c.HelmReleases(ctx) })
+	}
 	if metrics {
 		wg.Go(func() { l.metrics, l.metricsErr = c.PodMetrics(ctx) })
 	}
@@ -627,8 +633,8 @@ func listCluster(ctx context.Context, c *kubeapi.Client, workloads, services, in
 }
 
 // setDetails keeps what a refresh read of the workloads, services, ingresses,
-// config resources, and metrics.
-func (m *Model) setDetails(l clusterList, workloads, services, ingresses, resources, metrics, nodeMetrics bool) {
+// config resources, Helm releases, and metrics.
+func (m *Model) setDetails(l clusterList, workloads, services, ingresses, resources, helm, metrics, nodeMetrics bool) {
 	if metrics {
 		m.PodUsage.Set(podUses(l.metrics))
 	}
@@ -679,6 +685,13 @@ func (m *Model) setDetails(l clusterList, workloads, services, ingresses, resour
 		}
 		m.PVCs.Set(pvc)
 	}
+	if helm {
+		hr := Listing[kubeapi.HelmRelease]{Items: l.helmReleases, Loaded: true}
+		if l.helmErr != nil {
+			hr.Err = l.helmErr.Error()
+		}
+		m.HelmReleases.Set(hr)
+	}
 }
 
 // clearCluster forgets what was read of the cluster, as it stops.
@@ -693,6 +706,7 @@ func (m *Model) clearCluster() {
 	m.ConfigMaps.Set(Listing[kubeapi.ConfigMap]{})
 	m.Secrets.Set(Listing[kubeapi.Secret]{})
 	m.PVCs.Set(Listing[kubeapi.PersistentVolumeClaim]{})
+	m.HelmReleases.Set(Listing[kubeapi.HelmRelease]{})
 	m.PodUsage.Set(nil)
 	m.NodeUsage.Set(nil)
 	m.KubeNodes.Set(nil)

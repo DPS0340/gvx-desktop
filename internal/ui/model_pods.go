@@ -231,6 +231,7 @@ func (m *Model) LoadPods() {
 	curPage := ggui.Peek(m.Page)
 	ingresses := curPage == PageIngresses || curPage == PageKubernetes
 	resources := curPage == PageKubeResources
+	helm := curPage == PageHelm || curPage == PageKubernetes
 	metrics := ggui.Untrack(m.wantsPodUsage)
 	nodes := curPage == PageKubernetes
 	var got clusterList
@@ -249,7 +250,7 @@ func (m *Model) LoadPods() {
 		defer c.Close()
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		got = listCluster(ctx, c, workloads, services, ingresses, resources, metrics, nodes)
+		got = listCluster(ctx, c, workloads, services, ingresses, resources, helm, metrics, nodes)
 		if nodes {
 			gotNodes, nodesErr = c.Nodes(ctx)
 		}
@@ -277,7 +278,7 @@ func (m *Model) LoadPods() {
 			l.Err = err.Error()
 		} else {
 			m.podsAnswered = true
-			m.setDetails(got, workloads, services, ingresses, resources, metrics, nodes)
+			m.setDetails(got, workloads, services, ingresses, resources, helm, metrics, nodes)
 			if nodes && nodesErr == nil {
 				m.KubeNodes.Set(gotNodes)
 			}
@@ -546,7 +547,7 @@ func (m *Model) followPods() {
 		return
 	}
 	every := ggui.Derived(func() time.Duration {
-		return m.recipePageInterval(recipes.Kubernetes, PageSandboxes, PageContainers, PagePods, PageWorkloads, PageServices, PageIngresses, PageKubeResources, PageKubernetes)
+		return m.recipePageInterval(recipes.Kubernetes, PageSandboxes, PageContainers, PagePods, PageWorkloads, PageServices, PageIngresses, PageKubeResources, PageHelm, PageKubernetes)
 	})
 	logs := ggui.Derived(m.followsPodLogs)
 	events := ggui.Derived(m.followsPodEvents)

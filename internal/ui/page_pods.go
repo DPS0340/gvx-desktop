@@ -99,6 +99,8 @@ func kubeViewSummary(m *Model, v int) string {
 		}
 		return trn(len(l.Items), "%d workload in all. Deployments, StatefulSets, DaemonSets and Jobs make the cluster's pods and keep them running.",
 			"%d workloads in all. Deployments, StatefulSets, DaemonSets and Jobs make the cluster's pods and keep them running.")
+	case KubeHelm:
+		return tr("Installs via k3s's built-in helm-controller (supports HTTPS repositories and oci:// charts).")
 	case KubeServices:
 		spec := m.clusterSpec()
 		ranges := recipes.NodePortRanges(spec)

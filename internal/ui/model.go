@@ -20,6 +20,7 @@ import (
 	"github.com/ironpark/ggui/ui"
 
 	"github.com/ironpark/gvx-desktop/internal/appupdate"
+	"github.com/ironpark/gvx-desktop/internal/artifacthub"
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/dockerproxy"
 	"github.com/ironpark/gvx-desktop/internal/engine"
@@ -48,6 +49,7 @@ const (
 	PageServices      = "services"
 	PageIngresses     = "ingresses"
 	PageKubeResources = "kube-resources"
+	PageHelm          = "helm"
 	PageImages        = "images"
 	PageBuilds        = "builds"
 	PageVolumes       = "volumes"
@@ -301,6 +303,26 @@ type Model struct {
 	NewClusterMounts    *ggui.StateValue[string]
 	NewClusterWarnings  *ggui.StateValue[[]string]
 	NewClusterErr       *ggui.StateValue[string]
+	// Helm releases and Artifact Hub install/upgrade dialog.
+	HelmReleases        *ggui.StateValue[Listing[kubeapi.HelmRelease]]
+	HelmQuery           *ggui.StateValue[string]
+	HelmInstallOpen     *ggui.StateValue[bool]
+	HelmSearchQuery     *ggui.StateValue[string]
+	HelmVerifiedOnly    *ggui.StateValue[bool]
+	HelmSearchResults   *ggui.StateValue[[]artifacthub.Package]
+	HelmSearching       *ggui.StateValue[bool]
+	HelmSearchErr       *ggui.StateValue[string]
+	HelmSelected        *ggui.StateValue[artifacthub.PackageDetail]
+	HelmDetailLoading   *ggui.StateValue[bool]
+	HelmReleaseName     *ggui.StateValue[string]
+	HelmTargetNS        *ggui.StateValue[string]
+	HelmChartRepo       *ggui.StateValue[string]
+	HelmChartName       *ggui.StateValue[string]
+	HelmChartVersion    *ggui.StateValue[string]
+	HelmValues          *ggui.StateValue[string]
+	HelmInstallBusy     *ggui.StateValue[bool]
+	HelmInstallErr      *ggui.StateValue[string]
+	HelmEditingExisting *ggui.StateValue[bool]
 	// Resource YAML viewer dialog (for Workloads, Services, Nodes).
 	YAMLViewOpen    *ggui.StateValue[bool]
 	YAMLViewTitle   *ggui.StateValue[string]
@@ -688,6 +710,25 @@ func NewModel(st store.Store, dataDir string) *Model {
 		NewClusterMounts:    ggui.State(""),
 		NewClusterWarnings:  ggui.State([]string(nil)).WithEqual(slicesEqualStr),
 		NewClusterErr:       ggui.State(""),
+		HelmReleases:        ggui.State(Listing[kubeapi.HelmRelease]{}).WithEqual(helmReleasesEqual),
+		HelmQuery:           ggui.State(""),
+		HelmInstallOpen:     ggui.State(false),
+		HelmSearchQuery:     ggui.State(""),
+		HelmVerifiedOnly:    ggui.State(true),
+		HelmSearchResults:   ggui.State([]artifacthub.Package(nil)).WithEqual(artifactHubPackagesEqual),
+		HelmSearching:       ggui.State(false),
+		HelmSearchErr:       ggui.State(""),
+		HelmSelected:        ggui.State(artifacthub.PackageDetail{}).WithEqual(nil),
+		HelmDetailLoading:   ggui.State(false),
+		HelmReleaseName:     ggui.State(""),
+		HelmTargetNS:        ggui.State("default"),
+		HelmChartRepo:       ggui.State(""),
+		HelmChartName:       ggui.State(""),
+		HelmChartVersion:    ggui.State(""),
+		HelmValues:          ggui.State(""),
+		HelmInstallBusy:     ggui.State(false),
+		HelmInstallErr:      ggui.State(""),
+		HelmEditingExisting: ggui.State(false),
 		YAMLViewOpen:        ggui.State(false),
 		YAMLViewTitle:       ggui.State(""),
 		YAMLViewText:        ggui.State(""),

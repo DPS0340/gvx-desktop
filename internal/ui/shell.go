@@ -122,6 +122,7 @@ func build(m *Model) ggui.Widget {
 		applyYAMLDialog(m),
 		secretViewDialog(m),
 		newClusterDialog(m),
+		helmInstallDialog(m),
 		quitDialog(m),
 		palette(m),
 		m.Toasts,
@@ -223,7 +224,7 @@ func sidebarPage(page string) string {
 	switch page {
 	case PageContainers, PagePods:
 		return PageSandboxes
-	case PageWorkloads, PageServices, PageIngresses, PageKubeResources:
+	case PageWorkloads, PageServices, PageIngresses, PageKubeResources, PageHelm:
 		return PageKubernetes
 	}
 	return page

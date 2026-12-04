@@ -679,7 +679,9 @@ func (m *Model) resetCluster(serverID string) {
 		}
 		m.clearCluster()
 		m.Toasts.Update(toast, ui.Toast(tr("Cluster reset"), tr("Starting a clean Kubernetes cluster…")).Success())
-		m.StartSandbox(serverID)
+		// The server alone: its agents join once it has its new token.
+		m.startSandbox(serverID, false)
+		m.rejoinAgents(serverID)
 		m.LoadVolumes()
 	})
 }

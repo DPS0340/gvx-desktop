@@ -182,6 +182,10 @@ type Supervisor struct {
 	// comes and without rungv's own lines, from the goroutines reading it.
 	// It must not block. The log buffers get the same output either way.
 	Output func(id string, o Output)
+	// Line, when set, receives each line a run writes, rungv's own
+	// included, after the log buffer has it, from the goroutines reading
+	// it. It must not block.
+	Line func(id string, stream Stream, line string)
 
 	mu       sync.Mutex
 	procs    map[string]*proc
@@ -780,6 +784,9 @@ func (s *Supervisor) pump(id string, p *proc, r io.Reader, stream Stream, wg *sy
 		s.mu.Unlock()
 		ev.State = s.State(id)
 		s.notify(ev)
+		if s.Line != nil {
+			s.Line(id, stream, line)
+		}
 	}
 	emitOutput := func(data []byte) {
 		if s.Output == nil || len(data) == 0 {

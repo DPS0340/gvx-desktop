@@ -251,12 +251,19 @@ func WithK3sImage(spec sandbox.Spec, image string) sandbox.Spec {
 	return out
 }
 
+// coreMount reports whether target is a mount the recipe gives a node: its
+// data, the folder of its kubeconfig and registries file, and an agent's
+// identity.
+func coreMount(target string) bool {
+	return target == "/var/lib/rancher" || target == "/output" || target == NodeIdentityDir
+}
+
 // ExtraMountsOf returns user-configured bind mounts on a k3s node (excluding
-// the internal /var/lib/rancher volume and /output kubeconfig/registry mount).
+// the recipe's own: see coreMount).
 func ExtraMountsOf(spec sandbox.Spec) []sandbox.Mount {
 	var out []sandbox.Mount
 	for _, m := range spec.Mounts {
-		if m.Target == "/var/lib/rancher" || m.Target == "/output" {
+		if coreMount(m.Target) {
 			continue
 		}
 		out = append(out, m)
@@ -265,12 +272,12 @@ func ExtraMountsOf(spec sandbox.Spec) []sandbox.Mount {
 }
 
 // WithExtraMounts replaces user-configured extra mounts on spec while keeping
-// the core /var/lib/rancher and /output mounts intact.
+// the recipe's own mounts intact.
 func WithExtraMounts(spec sandbox.Spec, extra []sandbox.Mount) sandbox.Spec {
 	out := spec.Clone()
 	var kept []sandbox.Mount
 	for _, m := range out.Mounts {
-		if m.Target == "/var/lib/rancher" || m.Target == "/output" {
+		if coreMount(m.Target) {
 			kept = append(kept, m)
 		}
 	}
@@ -278,7 +285,7 @@ func WithExtraMounts(spec sandbox.Spec, extra []sandbox.Mount) sandbox.Spec {
 		if strings.TrimSpace(m.Source) == "" || strings.TrimSpace(m.Target) == "" {
 			continue
 		}
-		if m.Target == "/var/lib/rancher" || m.Target == "/output" {
+		if coreMount(m.Target) {
 			continue
 		}
 		if m.Type == "" {

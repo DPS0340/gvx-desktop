@@ -96,7 +96,9 @@ func flagValue(args []string, name string) (string, bool) {
 
 // Upgrade brings a recipe's sandbox saved by an earlier version of the app
 // to what the recipe makes now, keeping what the user changed of it: the
-// cluster's nodes pull from the registry. The Docker Engine recipe
+// cluster's nodes pull from the registry, and an agent keeps the password
+// it joined with (NodeIdentityDir) from one run to the next and is ready
+// each time it registers, not the first alone. The Docker Engine recipe
 // (docker:dind) is no more, the app serving the Docker API itself: its
 // sandbox is kept as one of the user's own, with its volume, to run or
 // delete. It reports whether it changed anything; the change takes a
@@ -105,6 +107,28 @@ func Upgrade(spec sandbox.Spec) (sandbox.Spec, bool) {
 	if spec.Recipe == Docker {
 		spec = spec.Clone()
 		spec.Recipe = ""
+		return spec, true
+	}
+	if spec.Recipe == KubernetesAgent {
+		volume, kept := spec.Name, false
+		for _, m := range spec.Mounts {
+			switch {
+			case m.Target == NodeIdentityDir:
+				kept = true
+			case m.Type == sandbox.MountVolume && m.Target == "/var/lib/rancher" && m.Source != "":
+				volume = m.Source
+			}
+		}
+		if kept && spec.ReadyPattern != agentReadyFirst {
+			return spec, false
+		}
+		spec = spec.Clone()
+		if !kept {
+			spec.Mounts = append(spec.Mounts, nodeIdentityMount(volume))
+		}
+		if spec.ReadyPattern == agentReadyFirst {
+			spec.ReadyPattern = agentReady
+		}
 		return spec, true
 	}
 	args, err := rungv.SplitArgs(spec.Command)

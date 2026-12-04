@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ironpark/ggui"
@@ -175,22 +176,9 @@ func (m *Model) addAgent(serverID string) {
 	m.AddingNode.Set(true)
 	toast := m.Toasts.Push(ui.Toast(tr("Adding a node"), tr("Waiting for the cluster's server…")).Loading())
 	var token string
-	m.async(func(ctx context.Context) error {
-		ctx, cancel := context.WithTimeout(ctx, nodeTokenWait)
-		defer cancel()
-		for {
-			if ctl, ok := m.sandboxControl(serverID); ok && m.sup.State(serverID).Status == sandbox.Running {
-				var err error
-				if token, err = nodenet.ServerToken(ctx, ctl); err == nil {
-					return nil
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return errors.New(tr("The cluster's server did not come up."))
-			case <-time.After(2 * time.Second):
-			}
-		}
+	m.async(func(ctx context.Context) (err error) {
+		token, err = m.serverToken(ctx, serverID)
+		return err
 	}, func(err error) {
 		m.AddingNode.Set(false)
 		if err != nil {
@@ -210,6 +198,58 @@ func (m *Model) addAgent(serverID string) {
 		m.saveSpecs(append(slices.Clone(specs), agent))
 		m.StartSandbox(agent.ID)
 		m.Toasts.Update(toast, ui.Toast(tr("Added %s", agent.Name), tr("It joins the cluster in a minute or so.")).Success())
+	})
+}
+
+// serverToken waits for the server serverID to be up and reads the token
+// its agents join with.
+func (m *Model) serverToken(ctx context.Context, serverID string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, nodeTokenWait)
+	defer cancel()
+	for {
+		if ctl, ok := m.sandboxControl(serverID); ok && m.sup.State(serverID).Status == sandbox.Running {
+			if token, err := nodenet.ServerToken(ctx, ctl); err == nil {
+				return token, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.New(tr("The cluster's server did not come up."))
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// rejoinAgents starts the cluster's agents once its server serverID, whose
+// data was made anew, is up: with the token it has now, which is not the
+// one they were made with and would be turned away with.
+func (m *Model) rejoinAgents(serverID string) {
+	if len(agentsOf(ggui.Peek(m.Specs))) == 0 {
+		return
+	}
+	var token string
+	m.async(func(ctx context.Context) (err error) {
+		token, err = m.serverToken(ctx, serverID)
+		return err
+	}, func(err error) {
+		if err != nil {
+			if server, ok := m.spec(serverID); ok {
+				m.toastError(tr("Could not start %s", server.Name), err)
+			}
+			return
+		}
+		specs := slices.Clone(ggui.Peek(m.Specs))
+		var agents []string
+		for i, s := range specs {
+			if s.Recipe == recipes.KubernetesAgent {
+				specs[i] = recipes.WithAgentToken(s, token)
+				agents = append(agents, s.ID)
+			}
+		}
+		m.saveSpecs(specs)
+		for _, a := range agents {
+			m.StartSandbox(a)
+		}
 	})
 }
 
@@ -278,5 +318,54 @@ func (m *Model) removeAgents(agents []sandbox.Spec, deleteNodes bool) {
 		}
 		m.LoadVolumes()
 		m.LoadPods()
+	})
+}
+
+// readmitEvery is how often the app answers one agent's rejected password:
+// an agent says so every few seconds until it is let in.
+const readmitEvery = 30 * time.Second
+
+// onSandboxLine sees each line a sandbox writes, on the goroutine reading
+// it: an agent the cluster's server turns away for its password is let in
+// again.
+func (m *Model) onSandboxLine(id string, _ sandbox.Stream, line string) {
+	if strings.Contains(line, recipes.NodePasswordRejected) {
+		m.post(func() { m.readmitNode(id) })
+	}
+}
+
+// readmitNode makes the cluster's server forget the password it holds the
+// agent id to, so that its next try joins. The server keeps the password a
+// node's name first joined with and turns away any other; an agent keeps
+// its own in a volume, and has another only when that copy is gone: an
+// agent made before it had the volume, one whose volume was deleted, or a
+// new one under the name of a node that was removed while the cluster was
+// down. The names are the app's own to give, so the agent with one is the
+// node of that name.
+func (m *Model) readmitNode(id string) {
+	spec, ok := m.spec(id)
+	if !ok || spec.Recipe != recipes.KubernetesAgent || m.quitting {
+		return
+	}
+	if at, ok := m.readmitted[id]; ok && time.Since(at) < readmitEvery {
+		return
+	}
+	if m.readmitted == nil {
+		m.readmitted = map[string]time.Time{}
+	}
+	m.readmitted[id] = time.Now()
+	m.async(func(ctx context.Context) error {
+		if m.forgetNodePassword != nil {
+			return m.forgetNodePassword(ctx, spec.Hostname)
+		}
+		c, err := kubeapi.Open(recipes.Kubeconfig())
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		return c.ForgetNodePassword(ctx, spec.Hostname)
+	}, func(error) {
+		// A server that did not answer is asked again when the agent has
+		// said so for readmitEvery more.
 	})
 }

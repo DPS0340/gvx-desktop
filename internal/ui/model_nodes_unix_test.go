@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ironpark/ggui"
@@ -118,6 +119,39 @@ func TestAddNode(t *testing.T) {
 		}
 	}
 
+	// An agent the server turns away for its password is let in again:
+	// the server is made to forget the one it held the name to, once for
+	// all the times the agent says so. No other sandbox's word does it.
+	var mu sync.Mutex
+	var forgot []string
+	m.forgetNodePassword = func(_ context.Context, node string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		forgot = append(forgot, node)
+		return nil
+	}
+	rejected := `level=info msg="Waiting to retrieve agent configuration; server is not ready: Node password rejected, duplicate hostname"`
+	m.onSandboxLine(id, sandbox.Stderr, rejected)
+	m.onSandboxLine(agent.ID, sandbox.Stderr, "level=info msg=\"Starting k3s agent\"")
+	m.onSandboxLine(agent.ID, sandbox.Stderr, rejected)
+	m.onSandboxLine(agent.ID, sandbox.Stderr, rejected)
+	until(t, p, "the server to forget the agent's password", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(forgot) > 0
+	})
+	for range 5 {
+		p.Frame()
+	}
+	mu.Lock()
+	if !slices.Equal(forgot, []string{agent.Hostname}) {
+		t.Errorf("the server forgot %q, want the agent's once", forgot)
+	}
+	mu.Unlock()
+	if v := agent.Volumes(); !slices.Equal(v, []string{"k3s-agent-1", "k3s-agent-1-node"}) {
+		t.Errorf("the agent's volumes %q, want its data and its identity", v)
+	}
+
 	// A second node needs no restart.
 	m.ConfirmOpen.Set(false) // as the dialog closes
 	m.AddNode()
@@ -149,8 +183,26 @@ func TestAddNode(t *testing.T) {
 		return true
 	})
 
-	// A node goes alone.
-	m.AskRemoveNode(agent.ID)
+	// A cluster reset makes the server's data anew, and its token with
+	// it: the agents start again with the new one, once it can be read.
+	m.controlOf = func(string) (sandbox.Control, bool) { return tokenControl{token: "K10beef::server:other"}, true }
+	m.Offline = false // the reset is the real one, against the stand-in rungv
+	m.resetCluster(id)
+	m.Offline = true
+	until(t, p, "the agents to join the new cluster", func() bool {
+		agents := recipes.Agents(ggui.Peek(m.Specs))
+		for _, a := range agents {
+			if !slices.Contains(a.Env, "K3S_TOKEN=K10beef::server:other") || slices.Contains(a.Env, "K3S_TOKEN=K10cafe::server:secret") ||
+				m.sup.State(a.ID).Status != sandbox.Running {
+				return false
+			}
+		}
+		return len(agents) == 2 && m.sup.State(id).Status == sandbox.Running
+	})
+
+	// A node goes alone, and leaves its cluster whichever way it is
+	// deleted: as a node, or as the sandbox it is.
+	m.AskDelete(agent.ID)
 	m.RunConfirmed()
 	until(t, p, "the node to go", func() bool { return len(recipes.Agents(ggui.Peek(m.Specs))) == 1 })
 	if m.sup.State(agent.ID).Status.Active() {

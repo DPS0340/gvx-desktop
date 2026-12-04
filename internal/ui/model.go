@@ -132,11 +132,16 @@ type Listing[T any] struct {
 // Model holds the app's state and actions. Signals belong to the UI
 // thread; background work posts its results back through post.
 type Model struct {
-	store   store.Store
-	sup     *sandbox.Supervisor
-	nodes   *nodenet.Network // the cluster's nodes' network
-	host    ggui.Host
-	appMenu func() []ggui.MenuItem
+	store store.Store
+	sup   *sandbox.Supervisor
+	nodes *nodenet.Network // the cluster's nodes' network
+	// readmitted is when the server was last made to forget each agent's
+	// password; see readmitNode. forgetNodePassword stands in for the
+	// cluster's API in tests.
+	readmitted         map[string]time.Time
+	forgetNodePassword func(ctx context.Context, node string) error
+	host               ggui.Host
+	appMenu            func() []ggui.MenuItem
 
 	clientMu sync.Mutex
 	client   *rungv.Client
@@ -796,6 +801,7 @@ func NewModel(st store.Store, dataDir string) *Model {
 		Prepare:   recipes.Prepare,
 		StopGrace: recipes.StopGrace,
 		Launch:    m.nodes.Launch,
+		Line:      m.onSandboxLine,
 	}
 	m.Lang = ggui.Map(m.Settings, func(s store.Settings) string { return ResolveLanguage(s.Language) })
 	m.Rows = ggui.Combine(m.Specs, m.States, func(specs []sandbox.Spec, states map[string]sandbox.State) []Row {
@@ -1444,7 +1450,11 @@ func (m *Model) saveSpecs(specs []sandbox.Spec) {
 }
 
 // StartSandbox starts a saved sandbox.
-func (m *Model) StartSandbox(id string) {
+func (m *Model) StartSandbox(id string) { m.startSandbox(id, true) }
+
+// startSandbox is StartSandbox, the cluster's server with its agents when
+// whole says so: alone, they are started when they can join it.
+func (m *Model) startSandbox(id string, whole bool) {
 	spec, ok := m.spec(id)
 	if !ok || m.sup.State(id).Status.Active() {
 		return // a cluster's agent its server started already
@@ -1458,7 +1468,7 @@ func (m *Model) StartSandbox(id string) {
 		return
 	}
 	m.setResume(id, true)
-	if spec.Recipe == recipes.Kubernetes {
+	if spec.Recipe == recipes.Kubernetes && whole {
 		// The cluster starts whole: its agents with its server.
 		m.forAgents(func(a string, st sandbox.State) {
 			if !st.Status.Active() {
@@ -1666,6 +1676,11 @@ func liveDiffToastDesc(diff sandbox.LiveDiff) string {
 func (m *Model) AskDelete(id string) {
 	spec, ok := m.spec(id)
 	if !ok {
+		return
+	}
+	if spec.Recipe == recipes.KubernetesAgent {
+		// A node leaves its cluster as it goes, and takes its volumes.
+		m.AskRemoveNode(id)
 		return
 	}
 	text := tr("The sandbox definition and its logs are removed. Volumes and images stay.")

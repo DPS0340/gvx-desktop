@@ -7,7 +7,7 @@ import (
 )
 
 func TestNodes(t *testing.T) {
-	var deleted string
+	var deleted, forgot string
 	dns, ips := k3sNames()
 	k := newCluster(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -19,6 +19,9 @@ func TestNodes(t *testing.T) {
 				{"metadata":{"name":"k3s-agent-1"},"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}}]}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/nodes/k3s-agent-1":
 			deleted = "k3s-agent-1"
+			_, _ = w.Write([]byte(`{"kind":"Status","status":"Success"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/namespaces/kube-system/secrets/k3s-agent-1.node-password.k3s":
+			forgot = "k3s-agent-1"
 			_, _ = w.Write([]byte(`{"kind":"Status","status":"Success"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -37,5 +40,13 @@ func TestNodes(t *testing.T) {
 	}
 	if err := c.DeleteNode(context.Background(), "k3s-agent-1"); err != nil || deleted != "k3s-agent-1" {
 		t.Errorf("DeleteNode = %v, deleted %q", err, deleted)
+	}
+	// The server forgets the password a node joined with, and one it
+	// keeps none for is no error.
+	if err := c.ForgetNodePassword(context.Background(), "k3s-agent-1"); err != nil || forgot != "k3s-agent-1" {
+		t.Errorf("ForgetNodePassword = %v, forgot %q", err, forgot)
+	}
+	if err := c.ForgetNodePassword(context.Background(), "k3s-agent-9"); err != nil {
+		t.Errorf("ForgetNodePassword of a node with none = %v", err)
 	}
 }

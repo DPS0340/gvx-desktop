@@ -38,6 +38,42 @@ const K3sEntrypoint = "/bin/k3s"
 // NodeTokenFile is where a k3s server keeps the token its agents join with.
 const NodeTokenFile = "/var/lib/rancher/k3s/server/node-token"
 
+// NodeIdentityDir is where a k3s agent keeps what the server knows it by:
+// the password it made the first time it joined. The server lets a node
+// of its name in again only with that password, so it outlives the run in
+// a volume of its own.
+const NodeIdentityDir = "/etc/rancher/node"
+
+// NodePasswordRejected is in the line a k3s agent writes each time the
+// server turns it away for a password other than the one its name joined
+// with.
+const NodePasswordRejected = "Node password rejected"
+
+// nodeIdentityMount is the volume a node whose data is in volume keeps
+// NodeIdentityDir in.
+func nodeIdentityMount(volume string) sandbox.Mount {
+	return sandbox.Mount{Type: sandbox.MountVolume, Source: volume + "-node", Target: NodeIdentityDir}
+}
+
+// agentReady is in an agent's last line as its node registers. k3s ends
+// it "been set successfully on node" when it set them, as the first time,
+// and "already set on node" when there was nothing to set, as every start
+// after: agentReadyFirst, which agents were made with once, is the first
+// alone, and left one that started again waiting.
+const (
+	agentReady      = "Annotations and labels have"
+	agentReadyFirst = "Annotations and labels have been set successfully on node"
+)
+
+// WithAgentToken returns agent joining with token, the server's own: a
+// server whose data was made anew has another.
+func WithAgentToken(agent sandbox.Spec, token string) sandbox.Spec {
+	out := agent.Clone()
+	out.Env = slices.DeleteFunc(out.Env, func(kv string) bool { return strings.HasPrefix(kv, "K3S_TOKEN=") })
+	out.Env = append(out.Env, "K3S_TOKEN="+token)
+	return out
+}
+
 // MaxAgents is how many agents NodeSubnet holds.
 const MaxAgents = 250
 
@@ -150,9 +186,9 @@ func Agents(specs []sandbox.Spec) []sandbox.Spec {
 }
 
 // KubernetesAgentNode is agent n of server's cluster, joining with token:
-// the server's image and resources, its own volume for /var/lib/rancher,
-// and the folder the server writes its kubeconfig to at /output, for the
-// registries file.
+// the server's image and resources, its own volumes for /var/lib/rancher
+// and for NodeIdentityDir, and the folder the server writes its kubeconfig
+// to at /output, for the registries file.
 func KubernetesAgentNode(server sandbox.Spec, n int, token string) sandbox.Spec {
 	name := fmt.Sprintf("k3s-agent-%d", n)
 	args := append([]string{"agent"}, nodeFlags(AgentAddr(n))...)
@@ -166,18 +202,17 @@ func KubernetesAgentNode(server sandbox.Spec, n int, token string) sandbox.Spec 
 		}
 	}
 	spec := sandbox.Spec{
-		ID:       sandbox.NewID(),
-		Name:     name,
-		Hostname: name,
-		Image:    server.Image,
-		Env:      env,
-		Mounts:   []sandbox.Mount{{Type: sandbox.MountVolume, Source: name, Target: "/var/lib/rancher"}},
-		Memory:   server.Memory,
-		CPUs:     server.CPUs,
-		Backend:  server.Backend,
-		Recipe:   KubernetesAgent,
-		// The agent's last line as its node registers.
-		ReadyPattern: "Annotations and labels have been set successfully on node",
+		ID:           sandbox.NewID(),
+		Name:         name,
+		Hostname:     name,
+		Image:        server.Image,
+		Env:          env,
+		Mounts:       []sandbox.Mount{{Type: sandbox.MountVolume, Source: name, Target: "/var/lib/rancher"}, nodeIdentityMount(name)},
+		Memory:       server.Memory,
+		CPUs:         server.CPUs,
+		Backend:      server.Backend,
+		Recipe:       KubernetesAgent,
+		ReadyPattern: agentReady,
 		CreatedAt:    time.Now(),
 	}
 	for _, m := range server.Mounts {

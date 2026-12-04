@@ -3,6 +3,7 @@ package kubeapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 )
@@ -95,4 +96,17 @@ func (c *Client) DrainNode(ctx context.Context, name string) (int, error) {
 // pods are left to their controllers to make again elsewhere.
 func (c *Client) DeleteNode(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/nodes/"+url.PathEscape(name), nil)
+}
+
+// ForgetNodePassword makes a k3s server forget the password a node of name
+// joined with, which it keeps in kube-system as <name>.node-password.k3s
+// and holds every later join of that name to: the node's next join sets
+// it anew. It is for a node whose own copy is gone, which the server
+// otherwise turns away for good. A server that keeps none is no error.
+func (c *Client) ForgetNodePassword(ctx context.Context, name string) error {
+	err := c.do(ctx, http.MethodDelete, "/api/v1/namespaces/kube-system/secrets/"+url.PathEscape(name+".node-password.k3s"), nil)
+	if api := (*APIError)(nil); errors.As(err, &api) && api.Code == http.StatusNotFound {
+		return nil
+	}
+	return err
 }

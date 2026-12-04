@@ -68,8 +68,46 @@ func TestKubernetesAgentNode(t *testing.T) {
 	if agent.Memory != "4g" || agent.CPUs != "2" || len(agent.Ports) != 0 {
 		t.Errorf("resources and ports: %+v", agent)
 	}
-	if v := agent.Volumes(); !slices.Equal(v, []string{"k3s-agent-3"}) {
+	// Its data, and the password it joined with: a run's own filesystem
+	// is gone with the run, and the server turns away a node of the same
+	// name with another password.
+	if v := agent.Volumes(); !slices.Equal(v, []string{"k3s-agent-3", "k3s-agent-3-node"}) {
 		t.Errorf("volumes %q", v)
+	}
+	if m := agent.Mounts[1]; m.Target != NodeIdentityDir || m.Type != sandbox.MountVolume {
+		t.Errorf("identity mount %+v", m)
+	}
+	if extra := ExtraMountsOf(agent); len(extra) != 0 {
+		t.Errorf("the recipe's own mounts show as the user's: %+v", extra)
+	}
+	// An agent saved before it kept its password gets the volume, once.
+	old := agent.Clone()
+	old.Mounts = slices.DeleteFunc(old.Mounts, func(m sandbox.Mount) bool { return m.Target == NodeIdentityDir })
+	old.ReadyPattern = "Annotations and labels have been set successfully on node"
+	up, changed := Upgrade(old)
+	if v := up.Volumes(); !changed || !slices.Equal(v, []string{"k3s-agent-3", "k3s-agent-3-node"}) || len(up.Mounts) != len(agent.Mounts) {
+		t.Errorf("upgraded: changed %v, volumes %q, mounts %+v", changed, v, up.Mounts)
+	}
+	// It is ready at the line k3s writes each time its node registers:
+	// the first time's, and the one of every start after.
+	for _, line := range []string{
+		`level=info msg="Annotations and labels have been set successfully on node: k3s-agent-3"`,
+		`level=info msg="Annotations and labels have already set on node: k3s-agent-3"`,
+	} {
+		if !strings.Contains(line, agent.ReadyPattern) || !strings.Contains(line, up.ReadyPattern) {
+			t.Errorf("not ready at %s: patterns %q, %q", line, agent.ReadyPattern, up.ReadyPattern)
+		}
+	}
+	// A server made anew has another token.
+	if re := WithAgentToken(agent, "K10new::server:other"); !slices.Contains(re.Env, "K3S_TOKEN=K10new::server:other") ||
+		slices.Contains(re.Env, "K3S_TOKEN=K10abc::server:secret") || !slices.Contains(agent.Env, "K3S_TOKEN=K10abc::server:secret") {
+		t.Errorf("WithAgentToken: %q, of %q", re.Env, agent.Env)
+	}
+	if len(old.Mounts) != len(agent.Mounts)-1 {
+		t.Error("the sandbox given was changed")
+	}
+	if _, again := Upgrade(up); again {
+		t.Error("upgraded twice")
 	}
 	if err := agent.Validate(); err != nil {
 		t.Error(err)

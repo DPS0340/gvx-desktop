@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-05
+
+### Added
+
+- **Developer ID signing & notarization on macOS**: the macOS app and its DMG are signed with a Developer ID under the hardened runtime and notarized by Apple, so a downloaded build opens without **Open Anyway** or removing the quarantine attribute; the terminal's library ships in the bundle's `Contents/Frameworks`, where it is signed with the app.
+- **One Sandboxes page, a rebuilt shell, and an arrangeable Overview**: sandboxes, Docker containers, Compose projects and cluster nodes are listed together, with details in a sheet that rises over the list; the shell has a header joined to a collapsible sidebar and a framed content area, and the Overview is a dashboard of tiles that can be added, removed, resized and moved.
+- **Builds page**: reads the BuildKit builder's history without an external trace viewer: build info and timing, step logs, the trace as a waterfall, the Dockerfile with per-line cost, and earlier builds of the same target, with the builds of one Compose run grouped and history kept past the builder's idle stop.
+- **Network traffic, connection map, and tile options**: usage samples carry what a sandbox or container receives and sends, with a sortable Network column and ten minutes of history; a sandbox's sheet has a Network tab (traffic now and since start against its bandwidth limit, how it reaches the network, its firewall rule by rule, and the ports it could not have); Networks can draw a map from this computer's ports and local HTTPS names to what runs and the networks containers are on; the Overview gains Chart, Network and Connections tiles, and a tile has a menu for what it shows, so one page can hold several charts set differently.
+- **Helm releases**: a Helm tab on the Kubernetes page lists releases and installs, upgrades and uninstalls charts found on Artifact Hub; a chart is rendered with Helm's own engine and the chosen values before anything is installed, so a missing required value, a schema violation or an unsupported Kubernetes version shows in the dialog; a release opens a sheet with its overview, install progress and log, resources, values and notes; values are written in a YAML editor with completions under the caret.
+- **Kubernetes page**: pods are a tab of the Kubernetes page with a detail sheet, with observability views, several clusters, and `*.k8s.localhost` routing; new clusters start with ServiceLB and Traefik on the first free pair of host ports from `8080`/`8443`; the Cluster tab says what needs attention (nodes without CPU, DNS not running, pods that are unschedulable, cannot pull, or keep failing); a dialog changes a cluster's Kubernetes version, and a cluster is deleted with its nodes and volumes.
+- **Networks**: a network is made with a name and optional subnet and opens a sheet with its containers, where containers are connected to it and taken off it.
+- **MCP tools**: Kubernetes tools, including `k8s_search_charts`, `k8s_list_helm_releases`, `k8s_install_chart` and `k8s_uninstall_chart`.
+- **Extensions**: an empty-state block and chosen list rows in the UI vocabulary, a `ui_revision` in the host info so a newer kind is sent only to a host that reads it, a wider large dialog, and an extension's own sandbox listed on the Sandboxes page under System.
+
+### Changed
+
+- **UI framework**: upgraded `ggui` to `v0.17.1` and the pinned `ggui` CLI to `v0.17.0`; logs and build output build only the lines in view and select across lines, text cut to an ellipsis shows its tooltip only while cut, and Settings are in tabs under a fixed head.
+- **New clusters run `rancher/k3s:v1.33.1-k3s1`**; existing clusters keep their version and flags.
+
+### Removed
+
+- **`docker:dind` compatibility mode**: the app's own sandbox engine is the only Docker engine, with each container its own sandbox and no `dockerd` anywhere. The engine mode switch, shared folders list and `daemon.json` editor are gone, and the old keys in `settings.json` are ignored. A Docker Engine sandbox saved by an earlier version is kept as an ordinary sandbox with its volume, to run or delete; it no longer starts with the app.
+
+### Fixed
+
+- **k3s agents stay joined**: an agent keeps its node password in a volume of its own, so it joins again after a restart, a cluster reset, or the removal of a node of its name.
+- **Extensions**: an extension that was allowed but never built has its image built or pulled before it starts, extensions start once the engine is found (in place of failing with "rungvx binary not found"), and an extension that exits before it is healthy says the last line it wrote.
+- **Nodes report their CPUs**: kubelet no longer reports zero CPU, so `coredns` is scheduled.
+- **Pod terminal**: the pod's Terminal tab opens the terminal.
+
 ## [0.12.3] - 2026-12-03
 
 ### Fixed
@@ -292,7 +322,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial release of GVX Desktop for Apple silicon macOS with Homebrew cask distribution.
 - Sandbox management, image registry search (Docker Hub & Quay), `ext4lite`/`hostfs` volumes, checkpoint snapshots, `rungv` installer/updater, and English & Korean UI.
 
-[Unreleased]: https://github.com/ironpark/gvx-desktop/compare/v0.12.3...HEAD
+[Unreleased]: https://github.com/ironpark/gvx-desktop/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/ironpark/gvx-desktop/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/ironpark/gvx-desktop/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/ironpark/gvx-desktop/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/ironpark/gvx-desktop/compare/v0.12.0...v0.12.1

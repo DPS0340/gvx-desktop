@@ -268,9 +268,14 @@ type Model struct {
 	PodLogFollow    *ggui.StateValue[bool]
 	PodEvents       *ggui.StateValue[Listing[kubeapi.Event]]
 	PodYAML         *ggui.StateValue[YAMLState]
-	// PodOwner is the workload whose pods alone the Pods page shows, if
-	// one is set.
+	// PodOwner is the workload whose pods alone the Pods view shows, if
+	// one is set, PodNode the node, and PodQuery what a pod's name,
+	// namespace, node or status has to hold. PodSheet says the chosen
+	// pod's details show under them.
 	PodOwner *ggui.StateValue[WorkloadRef]
+	PodQuery *ggui.StateValue[string]
+	PodNode  *ggui.StateValue[string]
+	PodSheet *ggui.StateValue[bool]
 	// Workloads and Services are the cluster's, read with its pods while a
 	// page shows them; the queries filter their tables.
 	Workloads     *ggui.StateValue[Listing[kubeapi.Workload]]
@@ -303,6 +308,11 @@ type Model struct {
 	NewClusterMounts    *ggui.StateValue[string]
 	NewClusterWarnings  *ggui.StateValue[[]string]
 	NewClusterErr       *ggui.StateValue[string]
+	// K3sVersions holds rancher/k3s image releases fetched from Docker Hub.
+	K3sVersions        *ggui.StateValue[[]recipes.K3sVersion]
+	K3sVersionsLoading *ggui.StateValue[bool]
+	K3sVersionsErr     *ggui.StateValue[string]
+	k3sVersionsLoaded  bool
 	// Helm releases and Artifact Hub install/upgrade dialog.
 	HelmReleases        *ggui.StateValue[Listing[kubeapi.HelmRelease]]
 	HelmQuery           *ggui.StateValue[string]
@@ -446,7 +456,6 @@ type Model struct {
 	Scope        *ggui.StateValue[string]
 	GroupSources *ggui.StateValue[bool]
 	SourceFolded *ggui.StateValue[map[string]bool]
-	NodeFolded   *ggui.StateValue[map[string]bool]
 	UnitSort     *ggui.StateValue[UnitSort]
 	SheetOpen    *ggui.StateValue[bool]
 	SheetSize    *ggui.StateValue[int] // SheetHalf, SheetFull or SheetPeek
@@ -682,6 +691,9 @@ func NewModel(st store.Store, dataDir string) *Model {
 		PodEvents:           ggui.State(Listing[kubeapi.Event]{}).WithEqual(eventsEqual),
 		PodYAML:             ggui.State(YAMLState{}),
 		PodOwner:            ggui.State(WorkloadRef{}),
+		PodQuery:            ggui.State(""),
+		PodNode:             ggui.State(""),
+		PodSheet:            ggui.State(false),
 		Workloads:           ggui.State(Listing[kubeapi.Workload]{}).WithEqual(workloadsEqual),
 		Services:            ggui.State(Listing[kubeapi.Service]{}).WithEqual(servicesEqual),
 		Ingresses:           ggui.State(Listing[kubeapi.Ingress]{}).WithEqual(ingressesEqual),
@@ -710,6 +722,9 @@ func NewModel(st store.Store, dataDir string) *Model {
 		NewClusterMounts:    ggui.State(""),
 		NewClusterWarnings:  ggui.State([]string(nil)).WithEqual(slicesEqualStr),
 		NewClusterErr:       ggui.State(""),
+		K3sVersions:         ggui.State([]recipes.K3sVersion(nil)).WithEqual(slices.Equal[[]recipes.K3sVersion]),
+		K3sVersionsLoading:  ggui.State(false),
+		K3sVersionsErr:      ggui.State(""),
 		HelmReleases:        ggui.State(Listing[kubeapi.HelmRelease]{}).WithEqual(helmReleasesEqual),
 		HelmQuery:           ggui.State(""),
 		HelmInstallOpen:     ggui.State(false),
@@ -796,7 +811,6 @@ func NewModel(st store.Store, dataDir string) *Model {
 		Scope:             ggui.State(ScopeAll),
 		GroupSources:      ggui.State(true),
 		SourceFolded:      ggui.State(map[string]bool{ScopeSystem: true}),
-		NodeFolded:        ggui.State(map[string]bool(nil)),
 		UnitSort:          ggui.State(UnitSort{}),
 		SheetOpen:         ggui.State(false),
 		SheetSize:         ggui.State(SheetHalf),
@@ -841,7 +855,7 @@ func NewModel(st store.Store, dataDir string) *Model {
 		Notify:    m.onEvent,
 		Prepare:   recipes.Prepare,
 		StopGrace: recipes.StopGrace,
-		Launch:    m.nodes.Launch,
+		Launch:    m.launch,
 		Line:      m.onSandboxLine,
 	}
 	m.Lang = ggui.Map(m.Settings, func(s store.Settings) string { return ResolveLanguage(s.Language) })
@@ -1114,7 +1128,7 @@ func homePage(s store.Settings) string {
 }
 
 // Go switches the page. The Containers page opens only while the Docker
-// Engine runs, and the cluster's Pods, Workloads and Services only while
+// Engine runs, and the cluster's views, its pods among them, only while
 // the cluster does, as the sidebar and the menus that lead there say.
 func (m *Model) Go(page string) {
 	if page == PageDashboard && ggui.Peek(m.Settings).HideOverview {
@@ -1180,11 +1194,7 @@ func (m *Model) Go(page string) {
 	case PageKubernetes:
 		m.CheckKubeconfig()
 		m.LoadPods()
-	case PagePods:
-		m.SheetOpen.Set(true)
-		m.raiseSheet()
-		m.LoadPods()
-	case PageWorkloads, PageServices:
+	case PagePods, PageWorkloads, PageServices:
 		m.LoadPods()
 	}
 }
@@ -1961,10 +1971,11 @@ func (m *Model) CreateFromRecipe(key string) {
 	switch key {
 	case recipes.Kubernetes:
 		set := ggui.Peek(m.Settings)
-		spec = recipes.KubernetesNodeWith(set.K3sServiceLB)
-		if set.K3sTraefik {
+		spec = recipes.KubernetesNodeWith(!set.K3sNoServiceLB)
+		if !set.K3sNoTraefik {
 			spec = recipes.WithTraefik(spec, true)
 		}
+		spec = m.onFreeWebPorts(spec)
 		if set.K3sImage != "" {
 			spec = recipes.WithK3sImage(spec, set.K3sImage)
 		}

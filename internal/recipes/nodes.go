@@ -74,6 +74,47 @@ func WithAgentToken(agent sandbox.Spec, token string) sandbox.Spec {
 	return out
 }
 
+// nodeShell is the shell a node's image has, which runs nodePrelude.
+const nodeShell = "/bin/sh"
+
+// nodePrelude is what a node runs in front of k3s. A sandbox that lists a
+// NUMA node with no CPUs under it (/sys/devices/system/node/node0 without
+// cpu0) makes the kubelet count none: the node says it has no CPU, and no
+// pod that asks for any is put on it, coredns and metrics-server first.
+// Hidden, the kubelet counts the CPUs under /sys/devices/system/cpu, which
+// are all there. A sandbox that lists them is left as it is.
+const nodePrelude = `n=/sys/devices/system/node; [ -d $n/node0 ] && [ ! -e $n/node0/cpu0 ] && mount -t tmpfs -o ro none $n; exec "$0" "$@"`
+
+// NodeAsRun is a node of the cluster as it runs: nodePrelude, then its own
+// entrypoint and command. The spec that is kept says k3s's command alone,
+// which is what the rest of the recipe reads; any other sandbox runs as it
+// is.
+func NodeAsRun(spec sandbox.Spec) sandbox.Spec {
+	if !IsKubernetesNode(spec) {
+		return spec
+	}
+	args, err := rungv.SplitArgs(spec.Command)
+	if err != nil {
+		return spec
+	}
+	// What the node runs: its entrypoint, the image's unless the spec has
+	// one, or with the entrypoint cleared its command alone.
+	run := args
+	switch {
+	case spec.Entrypoint != "":
+		run = append([]string{spec.Entrypoint}, args...)
+	case !spec.SetEntrypoint:
+		run = append([]string{K3sEntrypoint}, args...)
+	}
+	if len(run) == 0 {
+		return spec
+	}
+	out := spec.Clone()
+	out.Entrypoint, out.SetEntrypoint = nodeShell, true
+	out.Command = rungv.FormatArgs(append([]string{"-c", nodePrelude}, run...))
+	return out
+}
+
 // MaxAgents is how many agents NodeSubnet holds.
 const MaxAgents = 250
 

@@ -130,25 +130,25 @@ func renderAll(tmp, out, lang string) error {
 			m.Go(ui.PageContainers)
 			m.ContainerDetail.Set(2)
 		}},
-		{"pods-logs", func(m *ui.Model) { m.Go(ui.PagePods); m.PodDetail.Set(0) }},
-		{"pods-info", func(m *ui.Model) { m.Go(ui.PagePods); m.PodDetail.Set(1) }},
-		{"pods-terminal", func(m *ui.Model) { m.Go(ui.PagePods); m.PodDetail.Set(2) }},
+		// The cluster's pods, a view of the Kubernetes page.
+		{"pods", func(m *ui.Model) { m.ShowPods() }},
+		{"pods-logs", func(m *ui.Model) { m.OpenPod("default/web-7d4b9c8f6d-2m9qz"); m.PodDetail.Set(0) }},
+		{"pods-info", func(m *ui.Model) { m.OpenPod("default/web-7d4b9c8f6d-2m9qz"); m.PodDetail.Set(2) }},
+		{"pods-terminal", func(m *ui.Model) { m.OpenPod("default/web-7d4b9c8f6d-2m9qz"); m.PodDetail.Set(4) }},
 		// The system's pods shown, the first of them chosen.
 		{"pods-system", func(m *ui.Model) {
-			m.Go(ui.PagePods)
-			m.SystemPods.Set(true)
-			m.SelectPod("kube-system/local-path-provisioner-5cf85fd84d-x7k2p")
-			m.PodDetail.Set(1)
+			m.OpenPod("kube-system/local-path-provisioner-5cf85fd84d-x7k2p")
+			m.PodDetail.Set(2)
 		}},
 		// k3s is up and its API server has yet to answer.
 		{"pods-starting", func(m *ui.Model) {
-			m.ShowScope(ui.ScopeKubernetes)
+			m.ShowPods()
 			m.PodsWaiting.Set(true)
 			m.Pods.Set(ui.Listing[kubeapi.Pod]{})
 		}},
 		// The cluster stopped while its pods were on screen.
 		{"pods-stopped", func(m *ui.Model) {
-			m.ShowScope(ui.ScopeKubernetes)
+			m.ShowPods()
 			stopCluster(m)
 		}},
 		// The pods of one workload, asked for from its row.
@@ -466,6 +466,8 @@ func demoSpecs() []sandbox.Spec {
 		Workspace: "~/sites/blog", CreatedAt: t, ReadyPattern: "start worker process"}
 	queue := sandbox.Spec{ID: demoIDs[1], Name: "queue", Image: "nats:2-alpine", Ports: []string{"4222:4222"},
 		CreatedAt: t.Add(time.Hour), ReadyPattern: "Server is ready"}
+	// The recipe as it is bare, as the demo's pods and services are: a new
+	// cluster has its load balancer and Traefik on.
 	k3s := recipes.KubernetesNode()
 	k3s.ID, k3s.CreatedAt = demoIDs[2], t.Add(2*time.Hour)
 	pg := sandbox.Spec{ID: demoIDs[3], Name: "postgres", Image: "postgres:17-alpine", Ports: []string{"5432:5432"},

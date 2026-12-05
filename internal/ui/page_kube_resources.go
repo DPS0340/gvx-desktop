@@ -117,43 +117,138 @@ func ingressesSection(m *Model) ggui.Widget {
 			}))
 		}},
 	}
+	// Where this computer reaches an ingress, which the cluster's sandbox
+	// says with the ports it publishes.
+	type reach struct {
+		ing I
+		url string
+	}
 	actions := func(r ggui.Readable[I]) ggui.Widget {
-		return ggui.View(r, func(ing I) ggui.Widget {
+		return ggui.View(ggui.Derived(func() reach {
+			ing := r.Get()
+			m.Rows.Get()
+			return reach{ing, ingressURL(ing, m.clusterSpec())}
+		}).WithEqual(func(a, b reach) bool { return a.url == b.url && a.ing.Equal(b.ing) }), func(v reach) ggui.Widget {
+			ing := v.ing
 			items := []ggui.Widget{
 				ui.MenuItem(tr("View YAML"), func() { m.OpenResourceYAML("Ingress", ing.Namespace(), ing.Name()) }),
 				ui.MenuItem(tr("Copy name"), func() { m.Copy(ing.Name(), ing.Name()) }),
+			}
+			open := iconButton(lucide.ExternalLink, tr("Open %s", ing.Name()), func() { m.Open(v.url) }).Disabled(v.url == "")
+			why := tr("Not reachable from this computer: the cluster publishes neither of the node's ports 80 and 443, or the host has a wildcard.")
+			if v.url != "" {
+				why = v.url
+				items = append(items, ui.MenuItem(tr("Copy URL"), func() { m.Copy(v.url, v.url) }))
+			}
+			items = append(items,
 				ui.MenuSeparator(),
 				ui.MenuItem(tr("Delete…"), func() { m.AskDeleteIngress(ing) }).Destructive(),
-			}
-			return widget.Row(moreMenu(tr("More actions for %s", ing.Name()), items...))
+			)
+			return widget.Row(tip(open, why), moreMenu(tr("More actions for %s", ing.Name()), items...)).Gap(2)
 		})
 	}
-	note := ggui.View(ggui.Map(visible, func(v []I) int { return len(v) }), func(n int) ggui.Widget {
-		if n > 0 {
+	type emptyState struct {
+		visible  int
+		total    int
+		filtered bool
+		system   bool
+		traefik  bool
+	}
+	empty := ggui.Derived(func() emptyState {
+		all := m.Ingresses.Get().Items
+		return emptyState{
+			visible:  len(visible.Get()),
+			total:    len(all),
+			filtered: strings.TrimSpace(m.IngressQuery.Get()) != "" || m.KubeNamespace.Get() != "",
+			system:   m.SystemPods.Get(),
+			traefik:  m.Traefik(),
+		}
+	})
+	note := ggui.View(empty, func(s emptyState) ggui.Widget {
+		if s.visible > 0 {
 			return ggui.Empty()
 		}
-		return widget.Padding(ui.Caption(tr("No ingresses in the cluster yet. Turn on Traefik in Settings → Kubernetes to route Ingress resources.")).Size(13), 12, flatGutter)
+		if s.filtered {
+			return widget.Padding(widget.Row(
+				widget.Expanded(ui.Caption(tr("No ingresses match the current filter.")).Size(13)),
+				ui.Button(tr("Clear filter"), func() {
+					m.IngressQuery.Set("")
+					m.KubeNamespace.Set("")
+				}).Outline().Size(ui.ButtonExtraSmall),
+			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
+		}
+		if !s.system && s.total > 0 {
+			return widget.Padding(widget.Row(
+				widget.Expanded(ui.Caption(trn(s.total, "%d system ingress hidden by the switch above.", "%d system ingresses hidden by the switch above.")).Size(13)),
+				ui.Button(tr("Show system"), func() { m.SystemPods.Set(true) }).Outline().Size(ui.ButtonExtraSmall),
+			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
+		}
+		desc := tr("Apply an Ingress manifest to route HTTP/HTTPS traffic to services in your cluster.")
+		action := ui.Button(tr("Apply YAML…"), m.OpenApplyYAML).Outline().Icon(glyph(lucide.FilePlus, 14))
+		if !s.traefik {
+			desc = tr("Turn on Traefik in Settings → Kubernetes to route Ingress resources to your cluster.")
+			action = ui.Button(tr("Open Settings"), func() { m.Go(PageSettings) }).Outline().Icon(glyph(lucide.Settings, 14))
+		}
+		return widget.Box(widget.Center(ui.EmptyState(tr("No ingresses yet"), desc).
+			Media(glyph(lucide.Globe, 28).Color(colorGray)).
+			Action(action))).Pad(24, 0)
 	})
 	return widget.Column(flatTable(visible, I.Key, I.Name, cols, actions, nil), note).Stretch()
 }
 
 // ---- Config & Storage (ConfigMaps / Secrets / PVCs) ---------------------
 
-func kubeResourcesView(m *Model) ggui.Widget {
-	switcher := ui.ToggleGroup(m.KubeResKind).
-		Options([]int{0, 1, 2}).
-		Format(func(k int) string {
-			switch k {
-			case 1:
-				return tr("Secrets")
-			case 2:
-				return tr("PVCs")
+// kubeResourceKindSwitcher renders the ConfigMaps / Secrets / PVCs segmented
+// control with live counts for the Config & Storage toolbar.
+func kubeResourceKindSwitcher(m *Model) ggui.Widget {
+	counts := ggui.Derived(func() [3]int {
+		sys := m.SystemPods.Get()
+		ns := m.KubeNamespace.Get()
+		var c [3]int
+		for _, cm := range m.ConfigMaps.Get().Items {
+			if (!sys && systemNamespace(cm.Namespace())) || (ns != "" && cm.Namespace() != ns) {
+				continue
 			}
-			return tr("ConfigMaps")
-		}).
-		Outline().Spacing(0).Size(ui.ButtonSmall).Name(tr("Resource type"))
+			c[0]++
+		}
+		for _, sec := range m.Secrets.Get().Items {
+			if (!sys && systemNamespace(sec.Namespace())) || (ns != "" && sec.Namespace() != ns) {
+				continue
+			}
+			c[1]++
+		}
+		for _, pvc := range m.PVCs.Get().Items {
+			if (!sys && systemNamespace(pvc.Namespace())) || (ns != "" && pvc.Namespace() != ns) {
+				continue
+			}
+			c[2]++
+		}
+		return c
+	})
+	return ggui.View(counts, func(c [3]int) ggui.Widget {
+		fmtLabel := func(label string, n int) string {
+			if n > 0 {
+				return label + " " + itoa(n)
+			}
+			return label
+		}
+		return ui.ToggleGroup(m.KubeResKind).
+			Options([]int{0, 1, 2}).
+			Format(func(k int) string {
+				switch k {
+				case 1:
+					return fmtLabel(tr("Secrets"), c[1])
+				case 2:
+					return fmtLabel(tr("PVCs"), c[2])
+				}
+				return fmtLabel(tr("ConfigMaps"), c[0])
+			}).
+			Outline().Spacing(0).Size(ui.ButtonSmall).Name(tr("Resource type"))
+	})
+}
 
-	body := ggui.View(m.KubeResKind, func(kind int) ggui.Widget {
+func kubeResourcesView(m *Model) ggui.Widget {
+	return ggui.View(m.KubeResKind, func(kind int) ggui.Widget {
 		switch kind {
 		case 1:
 			return secretsSection(m)
@@ -162,10 +257,6 @@ func kubeResourcesView(m *Model) ggui.Widget {
 		}
 		return configMapsSection(m)
 	})
-	return widget.Column(
-		widget.Box(widget.Row(switcher, widget.Spacer()).Align(widget.AlignCenter)).Pad(0, 0, 12, 0),
-		body,
-	).Stretch()
 }
 
 func configMapsSection(m *Model) ggui.Widget {
@@ -197,7 +288,7 @@ func configMapsSection(m *Model) ggui.Widget {
 		{title: tr("Namespace"), col: listCol{width: 120}, cell: func(r ggui.Readable[CM]) ggui.Widget {
 			return quietText(ggui.Map(r, CM.Namespace))
 		}},
-		{title: tr("Keys"), col: listCol{width: 72, right: true}, cell: func(r ggui.Readable[CM]) ggui.Widget {
+		{title: tr("Keys"), col: listCol{width: 64}, cell: func(r ggui.Readable[CM]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, func(c CM) string { return itoa(c.KeyCount()) })).Size(13).NoWrap()
 		}},
 		{title: tr("Age"), col: listCol{width: 96}, cell: func(r ggui.Readable[CM]) ggui.Widget {
@@ -222,12 +313,7 @@ func configMapsSection(m *Model) ggui.Widget {
 			).Gap(2)
 		})
 	}
-	note := ggui.View(ggui.Map(visible, func(v []CM) int { return len(v) }), func(n int) ggui.Widget {
-		if n > 0 {
-			return ggui.Empty()
-		}
-		return widget.Padding(ui.Caption(tr("No ConfigMaps found.")).Size(13), 12, flatGutter)
-	})
+	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []CM) int { return len(v) }), ggui.Map(m.ConfigMaps, func(l Listing[CM]) int { return len(l.Items) }), tr("No ConfigMaps found."))
 	return widget.Column(
 		flatTable(visible, CM.Key, CM.Name, cols, actions, func(cm CM) { m.OpenResourceYAML("ConfigMap", cm.Namespace(), cm.Name()) }),
 		note,
@@ -266,7 +352,7 @@ func secretsSection(m *Model) ggui.Widget {
 		{title: tr("Type"), col: listCol{flex: 1}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return quietText(ggui.Map(r, func(s S) string { return s.Type }))
 		}},
-		{title: tr("Keys"), col: listCol{width: 72, right: true}, cell: func(r ggui.Readable[S]) ggui.Widget {
+		{title: tr("Keys"), col: listCol{width: 64}, cell: func(r ggui.Readable[S]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, func(s S) string { return itoa(s.KeyCount()) })).Size(13).NoWrap()
 		}},
 		{title: tr("Age"), col: listCol{width: 96}, cell: func(r ggui.Readable[S]) ggui.Widget {
@@ -292,12 +378,7 @@ func secretsSection(m *Model) ggui.Widget {
 			).Gap(2)
 		})
 	}
-	note := ggui.View(ggui.Map(visible, func(v []S) int { return len(v) }), func(n int) ggui.Widget {
-		if n > 0 {
-			return ggui.Empty()
-		}
-		return widget.Padding(ui.Caption(tr("No Secrets found.")).Size(13), 12, flatGutter)
-	})
+	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []S) int { return len(v) }), ggui.Map(m.Secrets, func(l Listing[S]) int { return len(l.Items) }), tr("No Secrets found."))
 	return widget.Column(
 		flatTable(visible, S.Key, S.Name, cols, actions, func(sec S) { m.OpenSecretInspector(sec) }),
 		note,
@@ -347,7 +428,7 @@ func pvcsSection(m *Model) ggui.Widget {
 				return stateLabel(col, phase, false, "")
 			})
 		}},
-		{title: tr("Capacity"), col: listCol{width: 84, right: true}, cell: func(r ggui.Readable[P]) ggui.Widget {
+		{title: tr("Capacity"), col: listCol{width: 84}, cell: func(r ggui.Readable[P]) ggui.Widget {
 			return widget.TextOf(ggui.Map(r, func(p P) string {
 				if c := p.Capacity(); c != "" {
 					return c
@@ -388,16 +469,48 @@ func pvcsSection(m *Model) ggui.Widget {
 			).Gap(2)
 		})
 	}
-	note := ggui.View(ggui.Map(visible, func(v []P) int { return len(v) }), func(n int) ggui.Widget {
-		if n > 0 {
-			return ggui.Empty()
-		}
-		return widget.Padding(ui.Caption(tr("No PersistentVolumeClaims found.")).Size(13), 12, flatGutter)
-	})
+	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []P) int { return len(v) }), ggui.Map(m.PVCs, func(l Listing[P]) int { return len(l.Items) }), tr("No PersistentVolumeClaims found."))
 	return widget.Column(
 		flatTable(visible, P.Key, P.Name, cols, actions, func(pvc P) { m.OpenResourceYAML("PersistentVolumeClaim", pvc.Namespace(), pvc.Name()) }),
 		note,
 	).Stretch()
+}
+
+func kubeResourceEmptyNote(m *Model, visibleCount, totalCount ggui.Readable[int], emptyMsg string) ggui.Widget {
+	type st struct {
+		vis, total int
+		filtered   bool
+		system     bool
+	}
+	state := ggui.Derived(func() st {
+		return st{
+			vis:      visibleCount.Get(),
+			total:    totalCount.Get(),
+			filtered: strings.TrimSpace(m.KubeResQuery.Get()) != "" || m.KubeNamespace.Get() != "",
+			system:   m.SystemPods.Get(),
+		}
+	})
+	return ggui.View(state, func(s st) ggui.Widget {
+		if s.vis > 0 {
+			return ggui.Empty()
+		}
+		if s.filtered {
+			return widget.Padding(widget.Row(
+				widget.Expanded(ui.Caption(tr("No resources match the current filter.")).Size(13)),
+				ui.Button(tr("Clear filter"), func() {
+					m.KubeResQuery.Set("")
+					m.KubeNamespace.Set("")
+				}).Outline().Size(ui.ButtonExtraSmall),
+			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
+		}
+		if !s.system && s.total > 0 {
+			return widget.Padding(widget.Row(
+				widget.Expanded(ui.Caption(trn(s.total, "%d system resource hidden by the switch above.", "%d system resources hidden by the switch above.")).Size(13)),
+				ui.Button(tr("Show system"), func() { m.SystemPods.Set(true) }).Outline().Size(ui.ButtonExtraSmall),
+			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
+		}
+		return widget.Padding(ui.Caption(emptyMsg).Size(13), 12, flatGutter)
+	})
 }
 
 // secretViewDialog inspects a Kubernetes Secret with per-key reveal and copy.

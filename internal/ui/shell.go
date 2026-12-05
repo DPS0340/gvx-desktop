@@ -217,14 +217,14 @@ func LabsSupported() bool {
 const sidebarWidth = 216
 
 // sidebarPage is the sidebar's item a page is under: the page itself, or
-// where what it lists has gone. A sandbox is the one thing that runs, so
-// the engine's containers and the cluster's pods are under Sandboxes, and
-// the cluster's workloads and services under Kubernetes.
+// where what it lists has gone. The engine's containers are under
+// Sandboxes, and what is in the cluster, its pods, workloads and services
+// among them, under Kubernetes.
 func sidebarPage(page string) string {
 	switch page {
-	case PageContainers, PagePods:
+	case PageContainers:
 		return PageSandboxes
-	case PageWorkloads, PageServices, PageIngresses, PageKubeResources, PageHelm:
+	case PagePods, PageWorkloads, PageServices, PageIngresses, PageKubeResources, PageHelm:
 		return PageKubernetes
 	}
 	return page
@@ -876,7 +876,7 @@ func palette(m *Model) ggui.Widget {
 			ui.CommandItem(tr("Containers"), close(func() { m.ShowScope(ScopeDocker) })).Icon(ic(lucide.Container)).Group(tr("Go to")).Shortcut("cmd+7").Keywords("docker ps sandboxes").Disabled(!st.containers),
 			ui.CommandItem(tr("Remove unused networks"), close(m.AskPruneNetworks)).Icon(ic(lucide.Eraser)).Group(tr("Networks")).Keywords("docker network prune clean").Disabled(!st.containers),
 			ui.CommandItem("Kubernetes", close(func() { m.Go(PageKubernetes) })).Icon(ic(lucide.ShipWheel)).Group(tr("Go to")).Shortcut("cmd+8").Keywords("k3s k8s"),
-			ui.CommandItem(tr("Pods"), close(func() { m.ShowScope(ScopeKubernetes) })).Icon(ic(lucide.Hexagon)).Group(tr("Go to")).Shortcut("cmd+9").Keywords("kubectl get pods k8s nodes sandboxes").Disabled(!st.pods),
+			ui.CommandItem(tr("Pods"), close(m.ShowPods)).Icon(ic(lucide.Hexagon)).Group(tr("Go to")).Shortcut("cmd+9").Keywords("kubectl get pods k8s nodes sandboxes").Disabled(!st.pods),
 			ui.CommandItem(tr("Workloads"), close(func() { m.GoKube(KubeWorkloads) })).Icon(ic(lucide.Boxes)).Group(tr("Go to")).Keywords("k8s deployments statefulsets daemonsets jobs").Disabled(!st.pods),
 			ui.CommandItem(tr("Services"), close(func() { m.GoKube(KubeServices) })).Icon(ic(lucide.Waypoints)).Group(tr("Go to")).Keywords("k8s svc nodeport port-forward").Disabled(!st.pods),
 			ui.CommandItem(tr("Local registry"), close(m.OpenRegistry)).Icon(ic(lucide.Warehouse)).Group(tr("Go to")).Keywords("registry local push images cluster 5001"),

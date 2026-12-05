@@ -32,12 +32,13 @@ func isPausedSweepErr(err error) bool {
 		strings.Contains(strings.ToLower(err.Error()), "paused")
 }
 
-// The tabs of the sandboxes', containers' and pods' details that hold a terminal.
+// The tabs of the sandboxes', containers' and pods' details that hold a
+// terminal: a pod's are Logs, Events, Info, YAML and Terminal.
 const (
 	SandboxTerminalTab   = 4
 	sandboxTerminalTab   = SandboxTerminalTab
 	containerTerminalTab = 2
-	podTerminalTab       = 2
+	podTerminalTab       = 4
 )
 
 // sandboxShellTarget decides what the Sandboxes page's Terminal tab runs or
@@ -303,7 +304,7 @@ func podContainerRunning(p kubeapi.Pod, name string) bool {
 func (m *Model) podShell() ggui.Readable[shellTarget] {
 	return ggui.Derived(func() shellTarget {
 		p := m.Pod.Get()
-		if m.Page.Get() != PagePods || m.PodDetail.Get() != podTerminalTab || !m.PodsOpen.Get() || p.Name() == "" {
+		if !m.podOpen() || m.PodDetail.Get() != podTerminalTab || !m.PodsOpen.Get() {
 			return shellTarget{}
 		}
 		ctr := podShellContainer(p, m.PodContainer.Get())

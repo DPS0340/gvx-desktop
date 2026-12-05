@@ -1358,32 +1358,24 @@ func kubeSettings(m *Model) ggui.Widget {
 		m.Rows.Get()
 		return m.K3sImage()
 	}, m.SetK3sImage)
-	versionOpts := make([]string, 0, len(recipes.K3sVersions))
-	versionLabels := map[string]string{}
-	for _, v := range recipes.K3sVersions {
-		versionOpts = append(versionOpts, v.Image)
-		versionLabels[v.Image] = v.Label
-	}
-	if cur := m.K3sImage(); versionLabels[cur] == "" {
-		versionOpts = append(versionOpts, cur)
-		versionLabels[cur] = cur
-	}
+	ggui.Effect(func() ggui.Cleanup {
+		m.LoadK3sVersions(false)
+		return nil
+	})
+	// Where the node's ports 80 and 443 are on this computer: as the
+	// cluster's sandbox publishes them, or as a new one would.
+	httpPort, httpsPort := m.WebPorts()
 	return settingsGroup(lucide.ShipWheel, "Kubernetes",
 		settingRow(tr("Kubernetes version"),
 			tr("The rancher/k3s release used for the cluster nodes. A running cluster upgrades when it is restarted."),
-			ui.Select(k3sImg).Options(versionOpts).Format(func(img string) string {
-				if lbl, ok := versionLabels[img]; ok {
-					return lbl
-				}
-				return img
-			}).MinWidth(180).Name(tr("Kubernetes version"))),
+			k3sVersionPicker(m, k3sImg, 210)),
 		settingRow(tr("Service load balancer"),
-			tr("Runs k3s's ServiceLB, so a LoadBalancer service gets an address instead of staying pending. The node's ports 80 and 443 reach this computer at 127.0.0.1:%d and :%d. A running cluster changes when it is restarted.",
-				recipes.ServiceLBHTTPPort, recipes.ServiceLBHTTPSPort),
+			tr("Runs k3s's ServiceLB, so a LoadBalancer service gets an address instead of staying pending. The node's ports 80 and 443 reach this computer at 127.0.0.1:%d and :%d. A running cluster changes when it is restarted.", httpPort, httpsPort)+
+				" "+tr("Turning it off turns Traefik off too."),
 			ui.Switch(serviceLB, "").Name(tr("Service load balancer"))),
 		settingRow(tr("Traefik ingress controller"),
-			tr("Runs k3s's bundled Traefik controller to route Kubernetes Ingress resources via 127.0.0.1:%d and :%d. A running cluster changes when it is restarted.",
-				recipes.ServiceLBHTTPPort, recipes.ServiceLBHTTPSPort),
+			tr("Runs k3s's bundled Traefik controller to route Kubernetes Ingress resources via 127.0.0.1:%d and :%d. A running cluster changes when it is restarted.", httpPort, httpsPort)+
+				" "+tr("It is reached through the load balancer, which turns on with it."),
 			ui.Switch(traefik, "").Name(tr("Traefik ingress controller"))),
 	)
 }

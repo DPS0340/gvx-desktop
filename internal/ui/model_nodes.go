@@ -325,6 +325,13 @@ func (m *Model) removeAgents(agents []sandbox.Spec, deleteNodes bool) {
 // an agent says so every few seconds until it is let in.
 const readmitEvery = 30 * time.Second
 
+// launch is the supervisor's Launch: a node of the cluster runs as
+// recipes.NodeAsRun has it, on the nodes' network when it has an address
+// there.
+func (m *Model) launch(spec sandbox.Spec) (sandbox.Spec, func(), error) {
+	return m.nodes.Launch(recipes.NodeAsRun(spec))
+}
+
 // onSandboxLine sees each line a sandbox writes, on the goroutine reading
 // it: an agent the cluster's server turns away for its password is let in
 // again.

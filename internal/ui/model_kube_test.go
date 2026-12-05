@@ -426,9 +426,9 @@ func TestTheKubernetesViews(t *testing.T) {
 	}
 	m.ShowWorkloadPods(web)
 	p.Frame()
-	// A workload's pods are the cluster's rows of the Sandboxes page, cut
-	// down to its own.
-	if ggui.Peek(m.Page) != PageSandboxes || ggui.Peek(m.Scope) != ScopeKubernetes || !shows("web-7d4b9c8f6d-a") || shows("redis-0") || !shows("Show all pods") {
+	// A workload's pods are the Pods view's, cut down to its own, with
+	// nothing opened yet.
+	if ggui.Peek(m.Page) != PagePods || !shows("web-7d4b9c8f6d-a") || shows("redis-0") || !shows("Show all pods") || shows("Pod details") {
 		t.Errorf("the pods of web:\n%s", p.Semantics())
 	}
 	if got := ggui.Peek(m.Pod).Name(); got != "web-7d4b9c8f6d-a" {
@@ -438,6 +438,42 @@ func TestTheKubernetesViews(t *testing.T) {
 	p.Frame()
 	if !shows("redis-0") {
 		t.Errorf("all pods again:\n%s", p.Semantics())
+	}
+
+	// A pod's row opens its details in the sheet under the view, which
+	// Close puts away with the view left as it is.
+	p.Tap("redis-0")
+	p.Frame()
+	if ggui.Peek(m.Page) != PagePods || !ggui.Peek(m.PodSheet) || ggui.Peek(m.Pod).Name() != "redis-0" || !shows("Pod details") {
+		t.Errorf("redis-0 opened (sheet %v, pod %s):\n%s", ggui.Peek(m.PodSheet), ggui.Peek(m.Pod).Name(), p.Semantics())
+	}
+	if !m.followsPodLogs() {
+		t.Error("the opened pod's logs are not followed")
+	}
+	m.ClosePod()
+	p.Frame()
+	if ggui.Peek(m.Page) != PagePods || shows("Pod details") || !shows("redis-0") || m.followsPodLogs() {
+		t.Errorf("the details closed:\n%s", p.Semantics())
+	}
+
+	// The filter reads a pod's node, and a node's pods alone show from
+	// its row.
+	m.PodQuery.Set("no-such-pod")
+	p.Frame()
+	if shows("redis-0") || !shows("No pods match the current filter.") {
+		t.Errorf("a filter nothing matches:\n%s", p.Semantics())
+	}
+	p.Tap("Clear filter")
+	p.Frame()
+	if !shows("redis-0") || !shows("web-7d4b9c8f6d-a") {
+		t.Errorf("the filter cleared:\n%s", p.Semantics())
+	}
+
+	// The Sandboxes page lists the cluster's node and none of its pods.
+	m.Go(PageSandboxes)
+	p.Frame()
+	if shows("redis-0") || shows("web-7d4b9c8f6d-a") || !shows("k3s") {
+		t.Errorf("the Sandboxes page:\n%s", p.Semantics())
 	}
 
 	// The palette's Workloads and Services entries are greyed out with the

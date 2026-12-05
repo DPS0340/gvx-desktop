@@ -307,9 +307,9 @@ func TestSidebarSourcesHaveNoSubmenus(t *testing.T) {
 	p.Frame()
 	check("the engine opening", false)
 
-	// A container's or a pod's details are the Sandboxes page's, and the
-	// cluster's workloads and services Kubernetes's: the sidebar says so.
-	for page, item := range map[string]string{PageContainers: PageSandboxes, PagePods: PageSandboxes, PageWorkloads: PageKubernetes, PageServices: PageKubernetes, PageNetworks: PageNetworks} {
+	// A container's details are the Sandboxes page's, and the cluster's
+	// pods, workloads and services Kubernetes's: the sidebar says so.
+	for page, item := range map[string]string{PageContainers: PageSandboxes, PagePods: PageKubernetes, PageWorkloads: PageKubernetes, PageServices: PageKubernetes, PageNetworks: PageNetworks} {
 		if got := sidebarPage(page); got != item {
 			t.Errorf("sidebarPage(%q) = %q, want %q", page, got, item)
 		}

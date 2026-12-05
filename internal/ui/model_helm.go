@@ -208,12 +208,12 @@ func (m *Model) AskUninstallHelm(rel kubeapi.HelmRelease) {
 	)
 }
 
-// ShowHelmInstallPods jumps to Sandboxes filtered to the helm-controller Job's pods.
+// ShowHelmInstallPods opens the Pods view on the helm-controller Job's
+// pods, which are the system's whatever namespace the chart names.
 func (m *Model) ShowHelmInstallPods(rel kubeapi.HelmRelease) {
 	if rel.JobName == "" {
 		return
 	}
 	m.SystemPods.Set(true)
-	m.ShowScope(ScopeSystem)
-	m.PodOwner.Set(WorkloadRef{Kind: kubeapi.KindJob, Namespace: rel.ChartNamespace, Name: rel.JobName})
+	m.showPods(WorkloadRef{Kind: kubeapi.KindJob, Namespace: rel.ChartNamespace, Name: rel.JobName}, "")
 }

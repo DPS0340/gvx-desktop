@@ -222,9 +222,9 @@ func bindTheme(m *ui.Model) {
 }
 
 func installShortcuts(app *ggui.App, m *ui.Model) {
-	// ⌘1 and on go where they went before the engine's containers and the
-	// cluster's pods became rows of the Sandboxes page: ⌘7 and ⌘9 open it
-	// on those, while their engine runs.
+	// ⌘1 and on go where they went before the engine's containers became
+	// rows of the Sandboxes page and the cluster's pods a view of the
+	// Kubernetes page: ⌘7 and ⌘9 open those, while their engine runs.
 	pages := []func(){
 		func() { m.Go(ui.PageDashboard) },
 		func() { m.Go(ui.PageSandboxes) },
@@ -234,7 +234,7 @@ func installShortcuts(app *ggui.App, m *ui.Model) {
 		func() { m.Go(ui.PageDocker) },
 		func() { showScope(m, ui.ScopeDocker) },
 		func() { m.Go(ui.PageKubernetes) },
-		func() { showScope(m, ui.ScopeKubernetes) },
+		m.ShowPods,
 	}
 	for i, open := range pages {
 		app.Shortcut(fmt.Sprintf("cmd+%d", i+1), open)
@@ -245,11 +245,7 @@ func installShortcuts(app *ggui.App, m *ui.Model) {
 // showScope opens the Sandboxes page on a source's rows while its engine
 // runs, as the menus' entries for it are enabled then.
 func showScope(m *ui.Model, scope string) {
-	open := m.ContainersOpen
-	if scope == ui.ScopeKubernetes {
-		open = m.PodsOpen
-	}
-	if ggui.Peek(open) {
+	if ggui.Peek(m.ContainersOpen) {
 		m.ShowScope(scope)
 	}
 }
@@ -272,7 +268,7 @@ func installMenus(app *ggui.App, m *ui.Model) {
 		ggui.MenuAction(ui.T("Containers"), "cmd+7", func() { showScope(m, ui.ScopeDocker) }).BindEnabled(m.ContainersOpen),
 		ggui.MenuSeparator(),
 		ggui.MenuAction("Kubernetes", "cmd+8", func() { m.Go(ui.PageKubernetes) }),
-		ggui.MenuAction(ui.T("Pods"), "cmd+9", func() { showScope(m, ui.ScopeKubernetes) }).BindEnabled(m.PodsOpen),
+		ggui.MenuAction(ui.T("Pods"), "cmd+9", m.ShowPods).BindEnabled(m.PodsOpen),
 		ggui.MenuAction(ui.T("Workloads"), "", func() { m.GoKube(ui.KubeWorkloads) }).BindEnabled(m.PodsOpen),
 		ggui.MenuAction(ui.T("Services"), "", func() { m.GoKube(ui.KubeServices) }).BindEnabled(m.PodsOpen),
 		ggui.MenuSeparator(),

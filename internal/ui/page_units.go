@@ -24,10 +24,10 @@ type unitListing struct {
 	counts map[string]unitCounts
 }
 
-// sandboxesPage lists everything that runs in one table, whatever started
-// it: the sandboxes made here, the Docker Engine's containers, the
-// cluster's nodes with their pods, and the engines the app keeps for
-// those. The chosen row's details come up in a sheet under the list.
+// sandboxesPage lists everything that runs in a sandbox of its own in one
+// table, whatever started it: the sandboxes made here, the Docker Engine's
+// containers, the cluster's nodes, and the engines the app keeps for
+// those. What runs in the cluster, its pods, is the Kubernetes page's. The chosen row's details come up in a sheet under the list.
 func sandboxesPage(m *Model) ggui.Widget {
 	listing := ggui.Derived(func() unitListing {
 		rows, counts := listUnits(m.unitsQuery())
@@ -86,7 +86,6 @@ func sandboxesPage(m *Model) ggui.Widget {
 						m.Query.Set("")
 						m.SandboxStatus.Set("all")
 						m.Scope.Set(ScopeAll)
-						m.PodOwner.Set(WorkloadRef{})
 					}).Outline().Size(ui.ButtonExtraSmall),
 				).Gap(10).Align(widget.AlignCenter))
 			}
@@ -131,8 +130,7 @@ func unitsStateOf(m *Model, rows ggui.Readable[[]unit]) ggui.Readable[unitsState
 }
 
 // unitsNotices say, over the table, what keeps a source's rows from it
-// while its engine runs: dockerd or the cluster's API server has yet to
-// answer, or did not.
+// while its engine runs: the sandbox engine has yet to answer, or did not.
 func unitsNotices(m *Model) ggui.Widget {
 	type notice struct {
 		busy        bool
@@ -165,22 +163,7 @@ func unitsNotices(m *Model) ggui.Widget {
 		}
 		return notice{}
 	})
-	kube := ggui.Derived(func() notice {
-		if s := m.Scope.Get(); (s != ScopeAll && s != ScopeKubernetes) || !m.PodsOpen.Get() {
-			return notice{}
-		}
-		l := m.Pods.Get()
-		switch {
-		case m.PodsWaiting.Get():
-			return notice{busy: true, title: tr("The cluster is starting…"), text: kubeWaitingText(KubePods)}
-		case l.Err != "":
-			return notice{title: tr("Could not reach the API server"), text: l.Err}
-		case !l.Loaded:
-			return notice{busy: true, title: tr("Asking the API server…")}
-		}
-		return notice{}
-	})
-	return widget.Column(ggui.View(docker, row), ggui.View(kube, row)).Stretch()
+	return widget.Column(ggui.View(docker, row)).Stretch()
 }
 
 // unitsBar is the row over the table: the sources to list by, each with
@@ -213,14 +196,6 @@ func unitsBar(m *Model, listing ggui.Readable[unitListing]) ggui.Widget {
 			m.SandboxStatus.Set("all")
 		}
 	})
-	// The workload whose pods alone show, with a way back to all of them.
-	owner := ggui.View(m.PodOwner, func(ref WorkloadRef) ggui.Widget {
-		if ref == (WorkloadRef{}) {
-			return ggui.Empty()
-		}
-		return tip(ui.Button(ref.Kind+" "+ref.Name, func() { m.PodOwner.Set(WorkloadRef{}) }).Outline().Size(ui.ButtonExtraSmall).
-			Icon(glyph(lucide.X, 12)).Name(tr("Show all pods")), tr("Show all pods"))
-	})
 	runningToggle := compactToggle(running, false, tr("Running only"), tr("Running only"), func(active bool) ggui.Widget {
 		c := colorDim
 		lbl := widget.Text(tr("Running")).Size(12).Color(colorGray).NoWrap()
@@ -243,7 +218,6 @@ func unitsBar(m *Model, listing ggui.Readable[unitListing]) ggui.Widget {
 	).Gap(10).Align(widget.AlignCenter)
 	return tabBar(
 		ui.Tabs(scope, tabs...).Line().Name(tr("Source")),
-		owner,
 		controls,
 	)
 }
@@ -463,11 +437,7 @@ func unitsTable(m *Model, rows ggui.Readable[[]unit], checked *ggui.StateValue[m
 			Selected(ggui.Derived(func() bool { return m.openUnit() == key })).
 			Actions(unitActions(m, u.Kind, r)).
 			Nav(nav, key, step(key))
-		switch {
-		case u.Node:
-			// A node's arrow, which folds its pods away, is in the gutter.
-			row.Lead(unitNodeArrow(m, r))
-		case tickable(u):
+		if tickable(u) {
 			row.Lead(ticks.Cell(r))
 		}
 		return row
@@ -592,24 +562,6 @@ func unitHeadRow(m *Model, r ggui.Readable[unit], first ggui.Readable[bool]) ggu
 	return widget.Column(line, row).Stretch()
 }
 
-// unitNodeArrow folds a node's pods away, where it has any.
-func unitNodeArrow(m *Model, r ggui.Readable[unit]) ggui.Widget {
-	u := ggui.Peek(r)
-	id, node := u.Row.Spec.ID, u.Row.Spec.Name
-	folded := ggui.Map(r, func(u unit) bool { return u.Folded })
-	return ggui.View(ggui.Map(r, func(u unit) bool { return u.Pods > 0 }), func(has bool) ggui.Widget {
-		if !has {
-			return ggui.Empty()
-		}
-		return foldArrow(folded, func(folded bool) string {
-			if folded {
-				return tr("Show the pods on %s", node)
-			}
-			return tr("Hide the pods on %s", node)
-		}, func() { m.ToggleNodePods(id) })
-	})
-}
-
 // unitName is the first cell of a row: its name, set in under what holds
 // it, and what there is to mark about it.
 func unitName(m *Model, r ggui.Readable[unit]) ggui.Widget {
@@ -634,12 +586,20 @@ func unitName(m *Model, r ggui.Readable[unit]) ggui.Widget {
 		})
 		cells = append(cells, widget.Box().Width(6), ggui.View(runtime, containerRuntimeBadges))
 	case u.Node:
-		cells = append(cells, widget.Box().Width(8), widget.TextOf(ggui.Map(r, func(u unit) string {
-			if u.Pods == 0 {
-				return ""
+		// How many pods are on it, which leads to them: they are the
+		// Kubernetes page's.
+		type pods struct {
+			n    int
+			node string
+		}
+		cells = append(cells, widget.Box().Width(8), ggui.View(ggui.Map(r, func(u unit) pods { return pods{u.Pods, u.NodeName} }), func(p pods) ggui.Widget {
+			if p.n == 0 {
+				return ggui.Empty()
 			}
-			return trn(u.Pods, "%d pod", "%d pods")
-		})).Size(12).Color(colorDim).NoWrap())
+			// A word, not a button: the cell has room for no more.
+			return tip(widget.Tap(widget.Text(trn(p.n, "%d pod", "%d pods")).Size(12).Color(colorDim).NoWrap(), func() { m.ShowNodePods(p.node) }).
+				Cursor(ggui.CursorShapePointer), tr("Show the pods on this node"))
+		}))
 	}
 	return widget.Row(cells...).Align(widget.AlignCenter)
 }
@@ -683,8 +643,8 @@ func sandboxQuickAction(m *Model, r Row) ggui.Widget {
 
 // ---- Sheet --------------------------------------------------------------
 
-// unitSheet is the chosen row's details, over the list's end: a sandbox's,
-// a container's or a pod's, as the page says. While the sheet goes down it
+// unitSheet is the chosen row's details, over the list's end: a sandbox's
+// or a container's, as the page says. While the sheet goes down it
 // keeps the kind it showed.
 func unitSheet(m *Model) ggui.Widget {
 	last := PageSandboxes
@@ -693,17 +653,14 @@ func unitSheet(m *Model) ggui.Widget {
 			return last
 		}
 		last = PageSandboxes
-		if p := m.Page.Get(); p == PageContainers || p == PagePods {
-			last = p
+		if m.Page.Get() == PageContainers {
+			last = PageContainers
 		}
 		return last
 	})
 	return ggui.View(kind, func(p string) ggui.Widget {
-		switch p {
-		case PageContainers:
+		if p == PageContainers {
 			return containerDetail(m)
-		case PagePods:
-			return podDetail(m)
 		}
 		return sandboxDetail(m)
 	})

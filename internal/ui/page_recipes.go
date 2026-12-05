@@ -504,12 +504,12 @@ func linkButton(m *Model, l *Link, v LinkView) *ui.ButtonWidget {
 
 // ---- Kubernetes ---------------------------------------------------------
 
-// kubernetesPage is the cluster as a source of sandboxes: the cluster and
-// its nodes, and what is kept in it that is no sandbox, its workloads and
-// its services. Its pods are rows of the Sandboxes page, under their
-// nodes. The page says which of the three shows, as when each was a page.
+// kubernetesPage is the cluster: itself and its nodes, and what is in it,
+// its workloads, the pods those make, its services and the rest, a view
+// each. The page says which shows, as when each was a page, and the
+// details of a pod that is opened come up in a sheet under the views.
 func kubernetesPage(m *Model) ggui.Widget {
-	views := []string{PageKubernetes, PageWorkloads, PageServices, PageIngresses, PageKubeResources, PageHelm}
+	views := []string{PageKubernetes, PageWorkloads, PagePods, PageServices, PageIngresses, PageKubeResources, PageHelm}
 	view := ggui.Map(m.Page, func(p string) string {
 		if slices.Contains(views, p) {
 			return p
@@ -520,25 +520,31 @@ func kubernetesPage(m *Model) ggui.Widget {
 	// A tab says how many it lists, once the cluster has said.
 	counted := tabHead
 	workloads := ggui.Derived(func() string {
-		if l := m.Workloads.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" {
+		if l := m.Workloads.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
+			return itoa(len(l.Items))
+		}
+		return ""
+	})
+	pods := ggui.Derived(func() string {
+		if l := m.Pods.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
 			return itoa(len(l.Items))
 		}
 		return ""
 	})
 	services := ggui.Derived(func() string {
-		if l := m.Services.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" {
+		if l := m.Services.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
 			return itoa(len(l.Items))
 		}
 		return ""
 	})
 	ingresses := ggui.Derived(func() string {
-		if l := m.Ingresses.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" {
+		if l := m.Ingresses.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
 			return itoa(len(l.Items))
 		}
 		return ""
 	})
 	helmCount := ggui.Derived(func() string {
-		if l := m.HelmReleases.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" {
+		if l := m.HelmReleases.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
 			return itoa(len(l.Items))
 		}
 		return ""
@@ -548,6 +554,7 @@ func kubernetesPage(m *Model) ggui.Widget {
 		return ui.Tabs(tab,
 			headTab(tr("Cluster"), nil),
 			ui.Tab(tr("Workloads"), nil).Header(counted(tr("Workloads"), workloads)).Disabled(!open),
+			ui.Tab(tr("Pods"), nil).Header(counted(tr("Pods"), pods)).Disabled(!open),
 			ui.Tab(tr("Services"), nil).Header(counted(tr("Services"), services)).Disabled(!open),
 			ui.Tab(tr("Ingresses"), nil).Header(counted(tr("Ingresses"), ingresses)).Disabled(!open),
 			headTab(tr("Config & Storage"), nil).Disabled(!open),
@@ -571,63 +578,99 @@ func kubernetesPage(m *Model) ggui.Widget {
 		}
 		return tip(ui.Button(tr("Reset…"), m.AskResetCluster).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.RotateCcw, 14)), tr("Reset Kubernetes cluster"))
 	})
-	// What narrows a tab's list is beside the tabs.
-	tools := ggui.View(view, func(p string) ggui.Widget {
-		switch p {
+	// Filter and contextual action bar below the tabs so the tab strip never crowds.
+	toolbar := ggui.View(ggui.Combine(view, m.PodsOpen, func(p string, open bool) struct {
+		page string
+		open bool
+	} {
+		return struct {
+			page string
+			open bool
+		}{p, open}
+	}), func(s struct {
+		page string
+		open bool
+	}) ggui.Widget {
+		if !s.open {
+			return ggui.Empty()
+		}
+		var row ggui.Widget
+		switch s.page {
 		case PageWorkloads:
-			return widget.Row(
+			row = widget.Row(
 				kubeNamespacePicker(m),
 				quietSwitch(m.SystemPods, tr("System workloads")),
-				quietFilter(m.WorkloadQuery, tr("Filter"), tr("Filter by kind, name, namespace or image")),
+				widget.Spacer(),
+				quietFilterWidth(m.WorkloadQuery, 200, tr("Filter"), tr("Filter by kind, name, namespace or image")),
+			).Gap(14).Align(widget.AlignCenter)
+		case PagePods:
+			row = widget.Row(
+				kubeNamespacePicker(m),
+				quietSwitch(m.SystemPods, tr("System pods")),
+				podsScope(m),
+				widget.Spacer(),
+				quietFilterWidth(m.PodQuery, 200, tr("Filter"), tr("Filter by name, namespace, node or status")),
 			).Gap(14).Align(widget.AlignCenter)
 		case PageServices:
-			return widget.Row(
+			row = widget.Row(
 				kubeNamespacePicker(m),
 				quietSwitch(m.SystemPods, tr("System services")),
-				quietFilter(m.ServiceQuery, tr("Filter"), tr("Filter by name, namespace, type or selector")),
+				widget.Spacer(),
+				quietFilterWidth(m.ServiceQuery, 200, tr("Filter"), tr("Filter by name, namespace, type or selector")),
 			).Gap(14).Align(widget.AlignCenter)
 		case PageIngresses:
-			return widget.Row(
+			row = widget.Row(
 				kubeNamespacePicker(m),
 				quietSwitch(m.SystemPods, tr("System")),
-				quietFilter(m.IngressQuery, tr("Filter"), tr("Filter ingresses")),
+				widget.Spacer(),
+				quietFilterWidth(m.IngressQuery, 200, tr("Filter"), tr("Filter ingresses")),
 			).Gap(14).Align(widget.AlignCenter)
 		case PageKubeResources:
-			return widget.Row(
+			row = widget.Row(
+				kubeResourceKindSwitcher(m),
+				widget.Spacer(),
 				kubeNamespacePicker(m),
 				quietSwitch(m.SystemPods, tr("System")),
-				quietFilter(m.KubeResQuery, tr("Filter"), tr("Filter resources")),
-			).Gap(14).Align(widget.AlignCenter)
+				quietFilterWidth(m.KubeResQuery, 180, tr("Filter"), tr("Filter resources")),
+			).Gap(12).Align(widget.AlignCenter)
 		case PageHelm:
-			return widget.Row(
+			row = widget.Row(
 				kubeNamespacePicker(m),
 				quietSwitch(m.SystemPods, tr("System")),
-				quietFilter(m.HelmQuery, tr("Filter"), tr("Filter Helm releases")),
+				quietFilterWidth(m.HelmQuery, 200, tr("Filter"), tr("Filter Helm releases")),
+				widget.Spacer(),
 				ui.Button(tr("Install chart…"), m.OpenHelmInstall).Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)),
 			).Gap(12).Align(widget.AlignCenter)
+		default:
+			return ggui.Empty()
 		}
-		return ggui.Empty()
+		return widget.Box(row).Pad(12, pageSide, 0, pageSide)
 	})
 	newClusterBtn := ui.Button(tr("New cluster"), m.OpenNewCluster).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14))
-	return widget.Column(
+	page := widget.Column(
 		pageTitleBar("Kubernetes", nil, kubeClusterPicker(m), newClusterBtn, resetBtn, applyBtn, refresh),
-		tabBar(tabs, tools),
+		tabBar(tabs),
+		toolbar,
 		widget.Expanded(entering(view, func(p string) ggui.Widget {
 			switch p {
 			case PageWorkloads:
 				return flatPage(kubeViewBody(m, KubeWorkloads, workloadsView))
+			case PagePods:
+				return flatPage(kubeViewBody(m, KubePods, podsView))
 			case PageServices:
 				return flatPage(kubeViewBody(m, KubeServices, servicesView))
 			case PageIngresses:
-				return flatPage(kubeViewBody(m, KubeServices, ingressesView))
+				return flatPage(kubeViewBody(m, KubeIngresses, ingressesView))
 			case PageKubeResources:
-				return flatPage(kubeViewBody(m, KubeServices, kubeResourcesView))
+				return flatPage(kubeViewBody(m, KubeResources, kubeResourcesView))
 			case PageHelm:
 				return flatPage(kubeViewBody(m, KubeHelm, helmView))
 			}
 			return flatPage(clusterView(m))
 		})),
 	).Stretch()
+	// The details of the pod that is opened rise over the page's end.
+	return sheetOverlay(page, podDetail(m), ggui.Derived(m.podOpen), m.SheetSize, m.SheetSize.Set)
 }
 
 // clusterView is the Cluster tab: the cluster's state and actions, its
@@ -655,6 +698,12 @@ func clusterView(m *Model) ggui.Widget {
 		return func() { close(stop) }
 	})
 	cluster := func() ggui.Widget {
+		version := ggui.Map(row, func(r Row) string {
+			if r.Spec.Image == "" {
+				return recipes.K3sTagOf(m.K3sImage())
+			}
+			return recipes.K3sTagOf(r.Spec.Image)
+		})
 		apiAddr := ggui.Map(row, func(r Row) string {
 			return "127.0.0.1:" + itoa(recipes.ClusterAPIPort(r.Spec))
 		})
@@ -663,6 +712,26 @@ func clusterView(m *Model) ggui.Widget {
 				return strings.Join(rs, ", ")
 			}
 			return "—"
+		})
+		// Where the node's ports 80 and 443 are on this computer, and what
+		// answers there.
+		type webFact struct{ ports, who string }
+		web := ggui.Map(row, func(r Row) webFact {
+			h, s := recipes.WebPorts(r.Spec)
+			lb, traefik := recipes.ServiceLBOf(r.Spec), recipes.TraefikOf(r.Spec)
+			if r.Spec.ID == "" {
+				// No cluster yet: as a new one is made.
+				h, s = m.WebPorts()
+				lb, traefik = m.ServiceLB(), m.Traefik()
+			}
+			if h == 0 && s == 0 || !lb && !traefik {
+				return webFact{}
+			}
+			f := webFact{ports: "127.0.0.1:" + itoa(h) + " · :" + itoa(s), who: tr("the load balancer")}
+			if traefik {
+				f.who = tr("Traefik and the load balancer")
+			}
+			return f
 		})
 		volName := ggui.Map(row, func(r Row) string {
 			for _, mt := range r.Spec.Mounts {
@@ -675,14 +744,22 @@ func clusterView(m *Model) ggui.Widget {
 		return widget.Column(
 			recipeHead(m, recipes.Kubernetes, row, tr("k3s cluster")),
 			partText(tr("Unmodified k3s nodes with their kubelet, containerd and flannel, each in an unprivileged sandbox of its own. Starting takes up to two minutes.")),
+			factRow(tr("Version"), ui.MonoOf(version).Size(12).NoWrap().Ellipsis(), ""),
 			factRow(tr("API server"), ui.MonoOf(apiAddr).Size(12).NoWrap().Ellipsis(), ""),
 			factRow("NodePorts", ui.MonoOf(nodePorts).Size(12).NoWrap().Ellipsis(), tr("on this computer")),
+			ggui.View(web, func(w webFact) ggui.Widget {
+				if w.ports == "" {
+					return factRow("HTTP · HTTPS", dimText("—").Size(13), tr("the load balancer and Traefik are off"))
+				}
+				return factRow("HTTP · HTTPS", ui.Mono(w.ports).Size(12).NoWrap().Ellipsis(), w.who)
+			}),
 			factRow(tr("State"), ui.MonoOf(volName).Size(12).NoWrap().Ellipsis(), tr("volume")),
 			podsFact(m),
 			hairline(),
 		).Stretch()
 	}
 	return widget.Column(
+		clusterProblemsCard(m),
 		forwardsCard(m),
 		twoColumns(
 			func() []ggui.Widget { return []ggui.Widget{cluster(), nodesSection(m)} },

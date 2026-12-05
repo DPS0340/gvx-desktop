@@ -135,3 +135,54 @@ func TestNextAgentAndAgents(t *testing.T) {
 		t.Errorf("the last agent's address %v", a)
 	}
 }
+
+func TestNodeAsRun(t *testing.T) {
+	server := KubernetesNode()
+	run := NodeAsRun(server)
+	if run.Entrypoint != nodeShell || !run.SetEntrypoint {
+		t.Fatalf("entrypoint = %q (set %v), want the shell", run.Entrypoint, run.SetEntrypoint)
+	}
+	args, err := rungv.SplitArgs(run.Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := rungv.SplitArgs(server.Command)
+	want = append([]string{"-c", nodePrelude, K3sEntrypoint}, want...)
+	if !slices.Equal(args, want) {
+		t.Errorf("command = %q\nwant      %q", args, want)
+	}
+	// The spec that is kept is untouched, and what reads a node's command
+	// reads the same of the one that runs.
+	if server.Entrypoint != "" || server.SetEntrypoint {
+		t.Errorf("NodeAsRun changed the spec it was given: %+v", server)
+	}
+	onNet := WithNodeNetwork(server)
+	if a, ok := NodeAddr(NodeAsRun(onNet)); !ok || a != NodeServerAddr {
+		t.Errorf("NodeAddr of a node as it runs = %v, %v", a, ok)
+	}
+	if !ServiceLBOf(NodeAsRun(WithServiceLB(server, true))) {
+		t.Error("ServiceLBOf does not read a node as it runs")
+	}
+
+	// An agent, and a node with an entrypoint of its own or none.
+	agent := NodeAsRun(KubernetesAgentNode(onNet, 1, "token"))
+	if args, _ := rungv.SplitArgs(agent.Command); len(args) < 4 || args[2] != K3sEntrypoint || args[3] != "agent" {
+		t.Errorf("agent command = %q", args)
+	}
+	own := server
+	own.Entrypoint, own.SetEntrypoint = "/usr/local/bin/k3s", true
+	if args, _ := rungv.SplitArgs(NodeAsRun(own).Command); args[2] != "/usr/local/bin/k3s" {
+		t.Errorf("own entrypoint: command = %q", args)
+	}
+	bare := server
+	bare.Entrypoint, bare.SetEntrypoint, bare.Command = "", true, "/bin/k3s server"
+	if args, _ := rungv.SplitArgs(NodeAsRun(bare).Command); !slices.Equal(args, []string{"-c", nodePrelude, "/bin/k3s", "server"}) {
+		t.Errorf("cleared entrypoint: command = %q", args)
+	}
+
+	// Any other sandbox runs as it is.
+	other := sandbox.Spec{Image: "nginx", Command: "nginx -g 'daemon off;'"}
+	if got := NodeAsRun(other); got.Command != other.Command || got.Entrypoint != "" {
+		t.Errorf("NodeAsRun changed a sandbox that is no node: %+v", got)
+	}
+}

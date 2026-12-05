@@ -74,21 +74,34 @@ func nodesSection(m *Model) ggui.Widget {
 		{title: tr("Status"), sortKey: NodeSortStatus, col: listCol{width: 96}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
 			return ggui.View(ggui.Map(r, func(n ClusterNode) ClusterNode { return n }).WithEqual(ClusterNode.Equal), nodeStatusLabel)
 		}},
-		{title: tr("Pods"), col: listCol{width: 42, right: true}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
-			return widget.TextOf(ggui.Combine(r, m.Pods, func(n ClusterNode, l Listing[kubeapi.Pod]) string {
+		{title: tr("Pods"), col: listCol{width: 56}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
+			type count struct {
+				node string
+				n    int
+			}
+			return ggui.View(ggui.Combine(r, m.Pods, func(n ClusterNode, l Listing[kubeapi.Pod]) count {
 				if !n.Registered || n.NodeName == "" {
-					return "—"
+					return count{}
 				}
-				c := 0
+				c := count{node: n.NodeName}
 				for _, p := range l.Items {
 					if p.Spec.Node == n.NodeName {
-						c++
+						c.n++
 					}
 				}
-				return itoa(c)
-			})).Size(13).NoWrap()
+				return c
+			}), func(c count) ggui.Widget {
+				switch {
+				case c.node == "":
+					return widget.Text("—").Size(13).NoWrap()
+				case c.n == 0:
+					return widget.Text("0").Size(13).NoWrap()
+				}
+				// Its pods are a tap away.
+				return tip(quietLink(itoa(c.n), func() { m.ShowNodePods(c.node) }), tr("Show the pods on this node"))
+			})
 		}},
-		{title: tr("CPU / Mem"), col: listCol{width: 108, right: true}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
+		{title: tr("CPU / Mem"), col: listCol{width: 120}, cell: func(r ggui.Readable[ClusterNode]) ggui.Widget {
 			return quietText(ggui.Combine(r, m.NodeUsage, func(n ClusterNode, usage map[string]kubeapi.Usage) string {
 				if !n.Registered || n.NodeName == "" {
 					return "—"

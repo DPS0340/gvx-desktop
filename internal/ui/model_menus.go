@@ -313,7 +313,7 @@ func podItems(m *Model, s MenuState, show func()) []ggui.MenuItem {
 		))
 	}
 	if s.PodsMore > 0 {
-		items = append(items, ggui.MenuAction(tr("All %d Pods…", len(s.Pods)+s.PodsMore), "", func() { show(); m.ShowScope(ScopeKubernetes) }))
+		items = append(items, ggui.MenuAction(tr("All %d Pods…", len(s.Pods)+s.PodsMore), "", func() { show(); m.ShowPods() }))
 	}
 	return items
 }

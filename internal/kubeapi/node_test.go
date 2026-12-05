@@ -50,3 +50,29 @@ func TestNodes(t *testing.T) {
 		t.Errorf("ForgetNodePassword of a node with none = %v", err)
 	}
 }
+
+func TestNodeNoCPU(t *testing.T) {
+	node := func(cpu string, has bool) Node {
+		var n Node
+		if has {
+			n.Status.Allocatable = map[string]string{"cpu": cpu, "memory": "96Gi"}
+		}
+		return n
+	}
+	for _, c := range []struct {
+		cpu  string
+		has  bool
+		want bool
+	}{
+		{"0", true, true},
+		{"0m", true, true},
+		{"30", true, false},
+		{"7500m", true, false},
+		{"100m", true, false},
+		{"", false, false}, // it has not said
+	} {
+		if got := node(c.cpu, c.has).NoCPU(); got != c.want {
+			t.Errorf("NoCPU with cpu %q (reported %v) = %v, want %v", c.cpu, c.has, got, c.want)
+		}
+	}
+}

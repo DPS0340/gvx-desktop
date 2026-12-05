@@ -1020,9 +1020,18 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 		t.Error("wantsPodUsage should be false while Kubernetes is paused")
 	}
 
+	// Asking for the pods of a paused cluster opens its page, where it
+	// is resumed.
+	m.ShowPods()
+	p.Frame()
+	if got := ggui.Peek(m.Page); got != PageKubernetes {
+		t.Errorf("ShowPods while paused opened %q, want the Kubernetes page", got)
+	}
+	if !shows("Paused") || !shows("Resume") {
+		t.Errorf("the Kubernetes page of a paused cluster:\n%s", p.Semantics())
+	}
 	// Kubernetes's rows are the paused node's sandbox, to resume it by.
-	m.Page.Set(PagePods)
-	m.Scope.Set(ScopeKubernetes)
+	m.ShowScope(ScopeKubernetes)
 	p.Frame()
 	if !shows(k3sSpec.Name) || !shows("Paused") || !shows("Resume "+k3sSpec.Name) {
 		t.Errorf("the paused node's row missing expected text:\n%s", p.Semantics())

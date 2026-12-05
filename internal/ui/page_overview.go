@@ -492,7 +492,7 @@ func everyUnit(m *Model) []unit {
 		q.Containers = m.DockerContainers.Get().Items
 	}
 	if m.PodsOpen.Get() {
-		q.Pods = sortPods(m.Pods.Get().Items)
+		q.Pods, q.PodRows = sortPods(m.Pods.Get().Items), true
 	}
 	units, _ := listUnits(q)
 	return units

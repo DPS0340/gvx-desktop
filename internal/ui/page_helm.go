@@ -115,7 +115,7 @@ func helmSection(m *Model) ggui.Widget {
 				return stateLabel(col, st, changing, "")
 			})
 		}},
-		{title: tr("Rev"), col: listCol{width: 44, right: true}, cell: func(r ggui.Readable[R]) ggui.Widget {
+		{title: tr("Rev"), col: listCol{width: 56}, cell: func(r ggui.Readable[R]) ggui.Widget {
 			return quietText(ggui.Map(r, func(x R) string {
 				if x.Revision <= 0 {
 					return "—"
@@ -136,8 +136,12 @@ func helmSection(m *Model) ggui.Widget {
 		return ggui.View(r, func(rel R) ggui.Widget {
 			var acts []ggui.Widget
 			var items []ggui.Widget
-			if rel.ManagedByK3s {
+			if rel.JobName != "" && (rel.Status == "installing" || rel.Status == "failed") {
+				acts = append(acts, tip(iconButton(lucide.ScrollText, tr("View install job pods"), func() { m.ShowHelmInstallPods(rel) }), tr("View install job pods")))
+			} else if rel.ManagedByK3s {
 				acts = append(acts, tip(iconButton(lucide.SlidersHorizontal, tr("Configure %s", rel.Name), func() { m.OpenHelmUpgrade(rel) }), tr("Configure / Upgrade")))
+			}
+			if rel.ManagedByK3s {
 				items = append(items,
 					ui.MenuItem(tr("Configure / Upgrade…"), func() { m.OpenHelmUpgrade(rel) }),
 					ui.MenuItem(tr("View YAML"), func() { m.OpenResourceYAML("HelmChart", rel.ChartNamespace, rel.Name) }),

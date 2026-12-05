@@ -531,7 +531,7 @@ func sortableFlatTable[T any](
 // the page's space at its sides.
 func flatPage(parts ...ggui.Widget) ggui.Widget {
 	body := widget.Column(parts...).Stretch()
-	return widget.Scroll(widget.Padding(widget.Align(widget.Box(body).MaxWidth(1180)).Top(), 0, pageSide, 24, pageSide))
+	return widget.Scroll(widget.Padding(body, 0, pageSide, 24, pageSide))
 }
 
 // twoColumns sets a page's parts in two columns, what it is about at the

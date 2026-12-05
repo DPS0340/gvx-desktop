@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/ironpark/ggui"
 
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
+	"github.com/ironpark/gvx-desktop/internal/localproxy"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
@@ -23,6 +26,8 @@ const (
 	KubePods = iota
 	KubeWorkloads
 	KubeServices
+	KubeIngresses
+	KubeResources
 	KubeHelm
 )
 
@@ -73,16 +78,71 @@ func clusterPage(page string) bool {
 	return page == PagePods || page == PageWorkloads || page == PageServices || page == PageIngresses || page == PageKubeResources || page == PageHelm
 }
 
-// ShowWorkloadPods opens the Sandboxes page on the pods of a workload:
-// the cluster's rows, or the system's for a workload of its own.
-func (m *Model) ShowWorkloadPods(w kubeapi.Workload) {
-	scope := ScopeKubernetes
-	if systemNamespace(w.Namespace()) {
-		m.SystemPods.Set(true)
-		scope = ScopeSystem
+// ShowPods opens the Pods view on all the pods the System switch leaves.
+func (m *Model) ShowPods() { m.showPods(WorkloadRef{}, "") }
+
+// ShowWorkloadPods opens the Pods view on the pods of a workload, the
+// system's with them for a workload of its own.
+func (m *Model) ShowWorkloadPods(w kubeapi.Workload) { m.showPods(refOf(w), "") }
+
+// ShowNodePods opens the Pods view on the pods of a node, the system's
+// among them: a node runs both.
+func (m *Model) ShowNodePods(node string) {
+	m.SystemPods.Set(true)
+	m.showPods(WorkloadRef{}, node)
+}
+
+// showPods opens the Pods view on the pods of owner and on node, or all
+// for neither, in every namespace and with no filter. A cluster that is
+// not up has no pods to show: its page opens instead, where it is started.
+func (m *Model) showPods(owner WorkloadRef, node string) {
+	if ggui.Peek(m.PodsAccess) != PodsOpen {
+		m.Go(PageKubernetes)
+		return
 	}
-	m.ShowScope(scope)
-	m.PodOwner.Set(refOf(w))
+	if systemNamespace(owner.Namespace) {
+		m.SystemPods.Set(true)
+	}
+	m.PodOwner.Set(owner)
+	m.PodNode.Set(node)
+	m.PodQuery.Set("")
+	m.KubeNamespace.Set("")
+	m.PodSheet.Set(false)
+	m.Go(PagePods)
+}
+
+// OpenPod shows a pod's details in the sheet under the Pods view.
+func (m *Model) OpenPod(key string) {
+	if ns, _, _ := strings.Cut(key, "/"); systemNamespace(ns) {
+		m.SystemPods.Set(true)
+	}
+	m.SelectPod(key)
+	m.PodSheet.Set(true)
+	m.raiseSheet()
+	m.Go(PagePods)
+}
+
+// ClosePod puts the pod's details away and leaves the Pods view.
+func (m *Model) ClosePod() { m.PodSheet.Set(false) }
+
+// podOpen reports whether the chosen pod's details show: what reads its
+// logs, events and YAML reads them then.
+func (m *Model) podOpen() bool {
+	return m.Page.Get() == PagePods && m.PodSheet.Get() && m.Pod.Get().Name() != ""
+}
+
+// visiblePods are the pods the Pods view lists: those the System switch,
+// the workload and the node leave, in the chosen namespace, with the query
+// in them.
+func (m *Model) visiblePods() []kubeapi.Pod {
+	list := ownedPods(userPods(m.Pods.Get().Items, m.SystemPods.Get()), m.PodOwner.Get())
+	ns, node := m.KubeNamespace.Get(), m.PodNode.Get()
+	if ns != "" || node != "" {
+		list = slices.DeleteFunc(slices.Clone(list), func(p kubeapi.Pod) bool {
+			return ns != "" && p.Namespace() != ns || node != "" && p.Spec.Node != node
+		})
+	}
+	return sortPods(filterPods(list, m.PodQuery.Get()))
 }
 
 // ---- Workloads ----------------------------------------------------------
@@ -569,6 +629,39 @@ func forwardable(s kubeapi.Service) string {
 }
 
 // ---- Loading --------------------------------------------------------------
+
+// ingressURL is where this computer reaches an ingress: the host of its
+// first rule, or localhost for one that takes any, on the port of this
+// computer that leads to the node's 443 where the ingress has TLS for the
+// host, and to its 80 otherwise. It is "" for a host with a wildcard, and
+// while the cluster's sandbox publishes neither port.
+func ingressURL(ing kubeapi.Ingress, spec sandbox.Spec) string {
+	host, path := "localhost", ""
+	if len(ing.Spec.Rules) > 0 {
+		r := ing.Spec.Rules[0]
+		if r.Host != "" {
+			host = r.Host
+		}
+		if r.HTTP != nil && len(r.HTTP.Paths) > 0 && strings.HasPrefix(r.HTTP.Paths[0].Path, "/") {
+			path = strings.TrimSuffix(r.HTTP.Paths[0].Path, "/")
+		}
+	}
+	if strings.Contains(host, "*") {
+		return ""
+	}
+	tls := false
+	for _, t := range ing.Spec.TLS {
+		tls = tls || len(t.Hosts) == 0 || slices.Contains(t.Hosts, host)
+	}
+	httpPort, httpsPort := recipes.WebPorts(spec)
+	switch {
+	case tls && httpsPort > 0:
+		return localproxy.FormatURL("https", host, httpsPort) + path
+	case httpPort > 0:
+		return localproxy.FormatURL("http", host, httpPort) + path
+	}
+	return ""
+}
 
 // wantsDetails reports whether the cluster's workloads and services are
 // read with its pods, as they are while a page shows them; services are
@@ -1084,13 +1177,14 @@ func (m *Model) OpenNewCluster() {
 	}
 	m.NewClusterName.Set("")
 	m.NewClusterImage.Set(img)
-	m.NewClusterServiceLB.Set(set.K3sServiceLB)
-	m.NewClusterTraefik.Set(set.K3sTraefik)
+	m.NewClusterServiceLB.Set(!set.K3sNoServiceLB)
+	m.NewClusterTraefik.Set(!set.K3sNoTraefik)
 	m.NewClusterPorts.Set("")
 	m.NewClusterMounts.Set("")
 	m.NewClusterWarnings.Set(nil)
 	m.NewClusterErr.Set("")
 	m.NewClusterOpen.Set(true)
+	m.LoadK3sVersions(false)
 }
 
 // ImportKindYAMLFile reads a Kind Cluster YAML file and populates the new-cluster dialog.
@@ -1166,13 +1260,15 @@ func (m *Model) SubmitNewCluster() {
 		extraMounts = append(extraMounts, mt)
 	}
 	spec := recipes.NewClusterServer(recipes.ClusterConfig{
-		Name:        name,
-		Image:       ggui.Peek(m.NewClusterImage),
-		ServiceLB:   ggui.Peek(m.NewClusterServiceLB),
+		Name:  name,
+		Image: ggui.Peek(m.NewClusterImage),
+		// Traefik is reached through the load balancer.
+		ServiceLB:   ggui.Peek(m.NewClusterServiceLB) || ggui.Peek(m.NewClusterTraefik),
 		Traefik:     ggui.Peek(m.NewClusterTraefik),
 		ExtraPorts:  extraPorts,
 		ExtraMounts: extraMounts,
 	}, specs)
+	spec = m.onFreeWebPorts(spec)
 	spec.Name = uniqueName(specs, spec.Name)
 	m.saveSpecs(append(slices.Clone(specs), spec))
 	m.NewClusterOpen.Set(false)
@@ -1181,4 +1277,34 @@ func (m *Model) SubmitNewCluster() {
 	m.podsAnswered = false
 	m.StartSandbox(spec.ID)
 	m.toastOK(tr("Created cluster %s", name), tr("API server on 127.0.0.1:%d", recipes.ClusterAPIPort(spec)))
+}
+
+// onFreeWebPorts puts a new cluster's ports 80 and 443, which ServiceLB and
+// Traefik answer on, on ports of this computer that are free: 8080 and
+// 8443, or the next pair when another cluster has those or something else
+// listens there, so the cluster starts beside it.
+func (m *Model) onFreeWebPorts(spec sandbox.Spec) sandbox.Spec {
+	var free func(int) bool
+	if !m.Offline {
+		free = loopbackPortFree
+	}
+	h, s := recipes.FreeWebPorts(ggui.Peek(m.Specs), free)
+	return recipes.WithWebPorts(spec, h, s)
+}
+
+// loopbackPortFree reports whether nothing answers on a port of the
+// loopback, and it can be listened on. Both are asked: where a server
+// listens on every address, the loopback's port alone can still be bound.
+func loopbackPortFree(port int) bool {
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	if c, err := net.DialTimeout("tcp", addr, 150*time.Millisecond); err == nil {
+		c.Close()
+		return false
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return false
+	}
+	l.Close()
+	return true
 }

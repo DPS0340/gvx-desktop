@@ -84,7 +84,9 @@ const K3sImage = "rancher/k3s:v1.31.4-k3s1"
 
 // KubernetesNode runs a single-node k3s server with its API on 6443, the
 // NodePorts 30000-30019 published and its state in the volume k3s
-// (docs/recipes/kubernetes.md). Its load balancer, ServiceLB, is off.
+// (docs/recipes/kubernetes.md). Its load balancer, ServiceLB, is off, and
+// Traefik with it: the app turns both on in the cluster it makes, unless
+// its settings say otherwise.
 func KubernetesNode() sandbox.Spec { return KubernetesNodeWith(false) }
 
 // KubernetesNodeWith is KubernetesNode with ServiceLB on when serviceLB is

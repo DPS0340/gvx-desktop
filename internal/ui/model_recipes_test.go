@@ -38,17 +38,18 @@ func recipeModel(t *testing.T) (*Model, *ggui.Probe, store.Store) {
 // the user changed of it, and is saved.
 func TestSetServiceLBMovesTheSettingAndTheSandbox(t *testing.T) {
 	m, p, st := recipeModel(t)
-	if m.ServiceLB() {
-		t.Fatal("on with no cluster and no setting")
-	}
-	m.SetServiceLB(true)
-	p.Frame()
-	if !m.ServiceLB() {
-		t.Fatal("the setting alone did not turn it on")
+	// A cluster made anew has the load balancer and Traefik, unless the
+	// settings say otherwise.
+	if !m.ServiceLB() || !m.Traefik() {
+		t.Fatal("off with no cluster and no setting")
 	}
 	m.SetServiceLB(false)
+	p.Frame()
+	if m.ServiceLB() || m.Traefik() {
+		t.Fatal("the setting alone did not turn the load balancer off, and Traefik with it")
+	}
 
-	spec := recipes.KubernetesNodeWith(ggui.Peek(m.Settings).K3sServiceLB)
+	spec := recipes.KubernetesNodeWith(m.ServiceLB())
 	spec.Memory = "4g"
 	m.saveSpecs([]sandbox.Spec{spec})
 	p.Frame()
@@ -58,16 +59,32 @@ func TestSetServiceLBMovesTheSettingAndTheSandbox(t *testing.T) {
 	if err != nil || len(saved) != 1 {
 		t.Fatalf("saved sandboxes: %v, %v", saved, err)
 	}
-	if !recipes.ServiceLBOf(saved[0]) || saved[0].Memory != "4g" || len(saved[0].Ports) != 4 {
+	if !recipes.ServiceLBOf(saved[0]) || recipes.TraefikOf(saved[0]) || saved[0].Memory != "4g" || len(saved[0].Ports) != 4 {
 		t.Errorf("saved %q %v %q", saved[0].Command, saved[0].Ports, saved[0].Memory)
 	}
-	if set, _ := st.Settings(); !set.K3sServiceLB {
-		t.Error("the setting was not saved")
+	if set, _ := st.Settings(); set.K3sNoServiceLB || !set.K3sNoTraefik {
+		t.Errorf("the settings were not saved: %+v", set)
 	}
 	// The sandbox's command counts over the setting.
-	m.UpdateSettings(func(s *store.Settings) { s.K3sServiceLB = false })
+	m.UpdateSettings(func(s *store.Settings) { s.K3sNoServiceLB = true })
 	if !m.ServiceLB() {
 		t.Error("the setting won over the sandbox")
+	}
+
+	// Traefik is reached through the load balancer: on brings it, and the
+	// load balancer going takes Traefik.
+	m.SetServiceLB(false)
+	m.SetTraefik(true)
+	p.Frame()
+	saved, _ = st.Sandboxes()
+	if !recipes.TraefikOf(saved[0]) || !recipes.ServiceLBOf(saved[0]) || len(saved[0].Ports) != 4 {
+		t.Errorf("Traefik on: %q %v", saved[0].Command, saved[0].Ports)
+	}
+	m.SetServiceLB(false)
+	p.Frame()
+	saved, _ = st.Sandboxes()
+	if recipes.TraefikOf(saved[0]) || recipes.ServiceLBOf(saved[0]) || len(saved[0].Ports) != 2 {
+		t.Errorf("load balancer off: %q %v", saved[0].Command, saved[0].Ports)
 	}
 }
 

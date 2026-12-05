@@ -52,15 +52,18 @@ type Settings struct {
 	DockerPath     string `json:"dockerPath,omitempty"`     // the docker command; empty: find it
 	DockerEndpoint string `json:"dockerEndpoint,omitempty"` // how the app serves the Docker API: socket, tcp; empty: the system's default
 	DockerPort     int    `json:"dockerPort,omitempty"`     // the host port of a tcp endpoint; 0: 2375
-	K3sServiceLB   bool   `json:"k3sServiceLB,omitempty"`   // the Kubernetes recipe runs k3s's load balancer, ServiceLB
-	K3sTraefik     bool   `json:"k3sTraefik,omitempty"`     // the Kubernetes recipe runs k3s's bundled Traefik ingress controller
-	K3sImage       string `json:"k3sImage,omitempty"`       // rancher/k3s image tag for the Kubernetes cluster; empty: recipes.K3sImage
-	UpdateChannel  string `json:"updateChannel,omitempty"`  // where rungv is updated from: release (default), source
-	RungvGPU       bool   `json:"rungvGpu,omitempty"`       // prefer darwin/arm64 -ext build and install gvx-gpu-renderer
-	SourceRepo     string `json:"sourceRepo,omitempty"`     // git repository for building rungv from source; empty: gfire-sigs/gvx
-	SourceBranch   string `json:"sourceBranch,omitempty"`   // branch or tag for building rungv from source; empty: main
-	NoUpdateCheck  bool   `json:"noUpdateCheck,omitempty"`  // do not ask GitHub for a newer rungv at launch
-	LoginCommand   string `json:"loginCommand,omitempty"`   // what the start at login was registered to run, to register it again when the app moves
+	// K3sNoServiceLB and K3sNoTraefik leave k3s's load balancer, ServiceLB,
+	// and its Traefik ingress controller out of a cluster made anew, which
+	// has both unless they say so.
+	K3sNoServiceLB bool   `json:"k3sNoServiceLB,omitempty"`
+	K3sNoTraefik   bool   `json:"k3sNoTraefik,omitempty"`
+	K3sImage       string `json:"k3sImage,omitempty"`      // rancher/k3s image tag for the Kubernetes cluster; empty: recipes.K3sImage
+	UpdateChannel  string `json:"updateChannel,omitempty"` // where rungv is updated from: release (default), source
+	RungvGPU       bool   `json:"rungvGpu,omitempty"`      // prefer darwin/arm64 -ext build and install gvx-gpu-renderer
+	SourceRepo     string `json:"sourceRepo,omitempty"`    // git repository for building rungv from source; empty: gfire-sigs/gvx
+	SourceBranch   string `json:"sourceBranch,omitempty"`  // branch or tag for building rungv from source; empty: main
+	NoUpdateCheck  bool   `json:"noUpdateCheck,omitempty"` // do not ask GitHub for a newer rungv at launch
+	LoginCommand   string `json:"loginCommand,omitempty"`  // what the start at login was registered to run, to register it again when the app moves
 	// NoAppUpdateCheck keeps the app from asking GitHub for a newer GVX
 	// Desktop by itself, at launch and once a day; SkipAppVersion is a
 	// release of it the user chose to skip, which is not offered again.

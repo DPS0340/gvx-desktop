@@ -136,15 +136,64 @@ func kubeClusterPicker(m *Model) ggui.Widget {
 	})
 }
 
+// k3sVersionPicker renders a reactive dropdown of rancher/k3s image tags fetched
+// from Docker Hub (merged with locally cached rancher/k3s images), plus a
+// refresh button/spinner.
+func k3sVersionPicker(m *Model, sel ggui.Binding[string], minWidth float64) ggui.Widget {
+	type pickerState struct {
+		versions []recipes.K3sVersion
+		loading  bool
+		err      string
+	}
+	state := ggui.Derived(func() pickerState {
+		cur := sel.Get()
+		var local []string
+		for _, img := range m.Images.Get().Items {
+			repo := strings.TrimPrefix(img.Repository, "docker.io/")
+			if repo == recipes.K3sImageRepo && img.Tag != "" && img.Tag != "<none>" {
+				local = append(local, recipes.K3sImageRepo+":"+img.Tag)
+			}
+		}
+		return pickerState{
+			versions: recipes.MergeK3sVersions(m.K3sVersions.Get(), local, cur),
+			loading:  m.K3sVersionsLoading.Get(),
+			err:      m.K3sVersionsErr.Get(),
+		}
+	}).WithEqual(nil)
+
+	return ggui.View(state, func(st pickerState) ggui.Widget {
+		opts := make([]string, 0, len(st.versions))
+		labels := make(map[string]string, len(st.versions))
+		for _, v := range st.versions {
+			opts = append(opts, v.Image)
+			labels[v.Image] = v.Label
+		}
+		dropdown := ui.Select(sel).Options(opts).Format(func(img string) string {
+			if lbl, ok := labels[img]; ok {
+				return lbl
+			}
+			return recipes.K3sTagOf(img)
+		}).Name(tr("Kubernetes version"))
+		if minWidth > 0 {
+			dropdown = dropdown.MinWidth(minWidth)
+		}
+		var trailing ggui.Widget
+		if st.loading {
+			trailing = widget.Box(ui.Spinner().Size(14)).Pad(0, 6)
+		} else {
+			tipText := tr("Refresh Kubernetes versions")
+			if st.err != "" {
+				tipText = tipText + " — " + st.err
+			}
+			trailing = tip(iconButton(lucide.RefreshCw, tr("Refresh Kubernetes versions"), func() { m.LoadK3sVersions(true) }), tipText)
+		}
+		return widget.Row(dropdown, trailing).Gap(6).Align(widget.AlignCenter)
+	})
+}
+
 // newClusterDialog creates a new k3s cluster (optionally populated from a Kind YAML file).
 func newClusterDialog(m *Model) ggui.Widget {
 	kindPath := ggui.Bind(func() string { return "" }, func(p string) { m.ImportKindYAMLFile(p) })
-	versionOpts := make([]string, 0, len(recipes.K3sVersions))
-	versionLabels := map[string]string{}
-	for _, v := range recipes.K3sVersions {
-		versionOpts = append(versionOpts, v.Image)
-		versionLabels[v.Image] = v.Label
-	}
 	warnings := ggui.View(m.NewClusterWarnings, func(ws []string) ggui.Widget {
 		if len(ws) == 0 {
 			return ggui.Empty()
@@ -167,12 +216,7 @@ func newClusterDialog(m *Model) ggui.Widget {
 			ui.Button(tr("Import kind.yaml…"), func() { browseFile(m, kindPath, nil) }).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.FolderOpen, 14)),
 		).Gap(12).Align(widget.AlignCenter),
 		ui.Field(tr("Cluster name"), ui.TextField(m.NewClusterName).Placeholder("staging").Name(tr("Cluster name"))),
-		ui.Field(tr("Kubernetes version"), ui.Select(m.NewClusterImage).Options(versionOpts).Format(func(img string) string {
-			if lbl, ok := versionLabels[img]; ok {
-				return lbl
-			}
-			return img
-		}).Name(tr("Kubernetes version"))),
+		ui.Field(tr("Kubernetes version"), k3sVersionPicker(m, m.NewClusterImage, 260)),
 		widget.Row(
 			ui.Switch(m.NewClusterServiceLB, tr("Service load balancer")).Small(),
 			ui.Switch(m.NewClusterTraefik, tr("Traefik ingress")).Small(),

@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
+	"github.com/ironpark/gvx-desktop/internal/registry"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
@@ -521,58 +523,90 @@ func (m *Model) SetDockerAPI(api recipes.DockerAPI) {
 
 // ServiceLB reports whether the cluster runs k3s's load balancer: as its
 // sandbox's command has it when there is one, which is what counts, and
-// else as the settings would make one.
+// else as the settings would make one, with it unless they say otherwise.
 func (m *Model) ServiceLB() bool {
 	if row, ok := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes); ok {
 		return recipes.ServiceLBOf(row.Spec)
 	}
-	return ggui.Peek(m.Settings).K3sServiceLB
+	return !ggui.Peek(m.Settings).K3sNoServiceLB
 }
 
 // SetServiceLB turns the cluster's load balancer on or off, in the settings
 // and in the cluster's sandbox when there is one, with the node's ports 80
-// and 443 published for it. A running cluster keeps what it started with
-// until it is restarted, and is told so.
+// and 443 published for it. Traefik is reached through it, so off turns
+// Traefik off with it. A running cluster keeps what it started with until
+// it is restarted, and is told so.
 func (m *Model) SetServiceLB(on bool) {
-	m.UpdateSettings(func(s *store.Settings) { s.K3sServiceLB = on })
-	specs := slices.Clone(ggui.Peek(m.Specs))
-	for i, spec := range specs {
-		if spec.Recipe != recipes.Kubernetes {
-			continue
+	m.UpdateSettings(func(s *store.Settings) {
+		s.K3sNoServiceLB = !on
+		if !on {
+			s.K3sNoTraefik = true
 		}
-		if recipes.ServiceLBOf(spec) == on {
-			return
+	})
+	m.changeCluster(func(spec sandbox.Spec) sandbox.Spec {
+		if !on {
+			spec = recipes.WithTraefik(spec, false)
 		}
-		specs[i] = recipes.WithServiceLB(spec, on)
-		m.saveSpecs(specs)
-		if m.sup.State(spec.ID).Status.Active() {
-			m.Toasts.Push(ui.Toast(tr("Restart the cluster to apply the change"),
-				tr("It keeps running as it started until then.")).Duration(8 * time.Second))
-		}
-		return
-	}
+		return recipes.WithServiceLB(spec, on)
+	})
 }
 
-// Traefik reports whether the cluster runs k3s's bundled Traefik ingress controller.
+// Traefik reports whether the cluster runs k3s's bundled Traefik ingress
+// controller, as ServiceLB does the load balancer.
 func (m *Model) Traefik() bool {
 	if row, ok := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes); ok {
 		return recipes.TraefikOf(row.Spec)
 	}
-	return ggui.Peek(m.Settings).K3sTraefik
+	return !ggui.Peek(m.Settings).K3sNoTraefik
 }
 
-// SetTraefik turns k3s's bundled Traefik ingress controller on or off.
+// SetTraefik turns k3s's bundled Traefik ingress controller on or off. On
+// turns the load balancer on with it: Traefik's service is a LoadBalancer,
+// which reaches this computer only through ServiceLB.
 func (m *Model) SetTraefik(on bool) {
-	m.UpdateSettings(func(s *store.Settings) { s.K3sTraefik = on })
+	m.UpdateSettings(func(s *store.Settings) {
+		s.K3sNoTraefik = !on
+		if on {
+			s.K3sNoServiceLB = false
+		}
+	})
+	m.changeCluster(func(spec sandbox.Spec) sandbox.Spec {
+		if on {
+			spec = recipes.WithServiceLB(spec, true)
+		}
+		return recipes.WithTraefik(spec, on)
+	})
+}
+
+// WebPorts are the ports of this computer that lead to the cluster's ports
+// 80 and 443: as its sandbox publishes them, and the recipe's own for a
+// cluster that is not made yet or publishes neither.
+func (m *Model) WebPorts() (http, https int) {
+	if row, ok := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes); ok {
+		http, https = recipes.WebPorts(row.Spec)
+	}
+	if http == 0 {
+		http = recipes.ServiceLBHTTPPort
+	}
+	if https == 0 {
+		https = recipes.ServiceLBHTTPSPort
+	}
+	return http, https
+}
+
+// changeCluster saves the cluster's sandbox as change makes it, where that
+// is another than it is, and says a running one takes it at its restart.
+func (m *Model) changeCluster(change func(sandbox.Spec) sandbox.Spec) {
 	specs := slices.Clone(ggui.Peek(m.Specs))
 	for i, spec := range specs {
 		if spec.Recipe != recipes.Kubernetes {
 			continue
 		}
-		if recipes.TraefikOf(spec) == on {
+		next := change(spec)
+		if next.Command == spec.Command && slices.Equal(next.Ports, spec.Ports) {
 			return
 		}
-		specs[i] = recipes.WithTraefik(spec, on)
+		specs[i] = next
 		m.saveSpecs(specs)
 		if m.sup.State(spec.ID).Status.Active() {
 			m.Toasts.Push(ui.Toast(tr("Restart the cluster to apply the change"),
@@ -595,7 +629,7 @@ func (m *Model) K3sImage() string {
 
 // SetK3sImage changes the rancher/k3s image for future and existing cluster nodes.
 func (m *Model) SetK3sImage(img string) {
-	img = strings.TrimSpace(img)
+	img = recipes.NormalizeK3sImage(img)
 	if img == "" {
 		img = recipes.K3sImage
 	}
@@ -623,6 +657,38 @@ func (m *Model) SetK3sImage(img string) {
 				tr("It keeps running as it started until then.")).Duration(8 * time.Second))
 		}
 	}
+}
+
+// LoadK3sVersions fetches the available rancher/k3s release tags for this
+// host's CPU architecture from Docker Hub.
+func (m *Model) LoadK3sVersions(force bool) {
+	if m.Offline {
+		return
+	}
+	if !force && (m.k3sVersionsLoaded || ggui.Peek(m.K3sVersionsLoading)) {
+		return
+	}
+	m.K3sVersionsLoading.Set(true)
+	m.K3sVersionsErr.Set("")
+	var tags []string
+	m.async(func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var err error
+		tags, err = registry.Tags(ctx, registry.Result{Source: registry.DockerHub, Name: recipes.K3sImageRepo}, runtime.GOARCH, 100)
+		return err
+	}, func(err error) {
+		m.K3sVersionsLoading.Set(false)
+		if err != nil {
+			m.K3sVersionsErr.Set(err.Error())
+			return
+		}
+		versions := recipes.K3sVersionsFromTags(tags, 30)
+		if len(versions) > 0 {
+			m.K3sVersions.Set(versions)
+			m.k3sVersionsLoaded = true
+		}
+	})
 }
 
 // AskResetCluster confirms and resets the Kubernetes cluster to a clean state

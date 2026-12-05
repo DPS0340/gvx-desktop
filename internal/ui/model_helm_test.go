@@ -3,12 +3,14 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 
 	"github.com/ironpark/ggui"
 
 	"github.com/ironpark/gvx-desktop/internal/artifacthub"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
+	"github.com/ironpark/gvx-desktop/internal/registry"
 )
 
 func TestHelmTabAndArtifactHubDialog(t *testing.T) {
@@ -118,5 +120,31 @@ func TestHelmTabAndArtifactHubDialog(t *testing.T) {
 	p.Frame()
 	if !ggui.Peek(m.HelmEditingExisting) || ggui.Peek(m.HelmReleaseName) != "cert-manager" {
 		t.Fatalf("OpenHelmUpgrade did not prefill existing release")
+	}
+}
+
+func TestLoadK3sVersionsFromRegistry(t *testing.T) {
+	arch := runtime.GOARCH
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/repositories/rancher/k3s/tags" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[
+			{"name":"v1.37.3-k3s1","images":[{"os":"linux","architecture":"` + arch + `"}]},
+			{"name":"v1.37.3-rc1-k3s1","images":[{"os":"linux","architecture":"` + arch + `"}]},
+			{"name":"v1.36.7-k3s1","images":[{"os":"linux","architecture":"` + arch + `"}]},
+			{"name":"v1.35.9-k3s1","images":[{"os":"linux","architecture":"s390x"}]}
+		]}`))
+	}))
+	defer srv.Close()
+	t.Cleanup(registry.Endpoints(srv.URL, srv.URL))
+
+	m, p, _ := kubeModel(t, false)
+	m.OpenNewCluster()
+	settle(t, p, func() bool { return len(ggui.Peek(m.K3sVersions)) == 2 }, "k3s versions from registry")
+	got := ggui.Peek(m.K3sVersions)
+	if got[0].Image != "rancher/k3s:v1.37.3-k3s1" || got[1].Image != "rancher/k3s:v1.36.7-k3s1" {
+		t.Fatalf("K3sVersions = %+v", got)
 	}
 }

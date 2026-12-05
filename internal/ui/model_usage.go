@@ -433,7 +433,7 @@ func (m *Model) followContainerUsage() {
 // wantsPodUsage reports whether what the pods use is read with them: while
 // the Pods view shows them and the cluster is open.
 func (m *Model) wantsPodUsage() bool {
-	return sandboxesPages(m.Page.Get()) && m.PodsOpen.Get()
+	return m.Page.Get() == PagePods && m.PodsOpen.Get()
 }
 
 // ---- Showing ------------------------------------------------------------

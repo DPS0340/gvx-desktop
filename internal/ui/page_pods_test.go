@@ -209,7 +209,7 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 		m.States.Set(map[string]sandbox.State{k3s.ID: {Status: s}})
 		p.Frame()
 	}
-	// The cluster's pods are rows of the Sandboxes page while it runs.
+	// The cluster's pods are the Kubernetes page's Pods view while it runs.
 	listed := func() bool { return ggui.Peek(m.PodsOpen) }
 	shows := func(text string) bool {
 		for _, n := range p.Semantics().All() {
@@ -259,30 +259,27 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 	if !shows("web-1") || shows("coredns-ccb96694c-7xk2m") {
 		t.Errorf("the page shows the system's pods, or not the user's:\n%s", p.Semantics())
 	}
-	// The system's pods are under System, which is folded until asked for.
-	m.ToggleSource(ScopeSystem)
+	// The system's pods show with the System switch on.
+	m.SystemPods.Set(true)
 	p.Frame()
 	if !shows("coredns-ccb96694c-7xk2m") {
-		t.Errorf("System unfolded, the page does not show coredns:\n%s", p.Semantics())
+		t.Errorf("System on, the view does not show coredns:\n%s", p.Semantics())
 	}
-	m.ToggleSource(ScopeSystem)
+	m.SystemPods.Set(false)
 
-	// Only system pods, folded away: the table stays, with the head that
-	// unfolds them (no separate "Show system pods" empty-state button).
+	// Only system pods, hidden: the view says how many, with the way to
+	// show them.
 	m.Pods.Set(Listing[kubeapi.Pod]{Loaded: true, Items: []kubeapi.Pod{testPod("kube-system", "coredns-ccb96694c-7xk2m", "Running")}})
 	p.Frame()
-	if shows("Show system pods") || shows("No pods of your own") {
-		t.Errorf("expected the table with System's head only, not a Show system pods button:\n%s", p.Semantics())
+	if shows("coredns-ccb96694c-7xk2m") || !shows("1 system pod hidden by the switch above.") {
+		t.Errorf("expected the system's pod hidden and counted:\n%s", p.Semantics())
 	}
-	if !shows("Unfold System") || shows("coredns-ccb96694c-7xk2m") {
-		t.Errorf("expected System's head visible and coredns folded away:\n%s", p.Semantics())
-	}
-	p.Tap("Unfold System")
+	p.Tap("Show system")
 	p.Frame()
-	if !shows("coredns-ccb96694c-7xk2m") {
-		t.Errorf("unfolding System should show coredns:\n%s", p.Semantics())
+	if !shows("coredns-ccb96694c-7xk2m") || !ggui.Peek(m.SystemPods) {
+		t.Errorf("Show system should show coredns:\n%s", p.Semantics())
 	}
-	m.ToggleSource(ScopeSystem)
+	m.SystemPods.Set(false)
 
 	// Workloads and Services also always render their normal table + System
 	// switch instead of a "Show system ..." empty-state button.
@@ -338,17 +335,21 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 	}
 	m.PaletteOpen.Set(false)
 
-	// The cluster stopped under the page: it stays, with the node's sandbox
-	// to start it by and none of its pods.
+	// The cluster stopped under the view: it stays, with the way to start
+	// the cluster and none of its pods.
 	m.Pods.Set(Listing[kubeapi.Pod]{})
 	status(sandbox.Stopped)
 	if ggui.Peek(m.Page) != PagePods {
 		t.Errorf("the page closed: %s", ggui.Peek(m.Page))
 	}
-	m.Scope.Set(ScopeKubernetes)
+	if !shows("Kubernetes is not running") || !shows("Start Kubernetes") || shows("web-1") {
+		t.Errorf("the view does not say the cluster stopped:\n%s", p.Semantics())
+	}
+	// Its node is a sandbox, which the Sandboxes page lists to start it by.
+	m.ShowScope(ScopeKubernetes)
 	p.Frame()
 	if !shows(k3s.Name) || !shows("Start "+k3s.Name) || shows("web-1") {
-		t.Errorf("the page does not show the stopped node alone:\n%s", p.Semantics())
+		t.Errorf("the Sandboxes page does not show the stopped node alone:\n%s", p.Semantics())
 	}
 }
 

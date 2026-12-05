@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // Node is a node of the cluster, as far as the app reads one.
@@ -23,6 +24,9 @@ type Node struct {
 		NodeInfo struct {
 			KubeletVersion string `json:"kubeletVersion"`
 		} `json:"nodeInfo"`
+		// Allocatable is what the node has for pods, by resource: "cpu" in
+		// cores or millicores ("8", "7500m").
+		Allocatable map[string]string `json:"allocatable,omitempty"`
 	} `json:"status"`
 }
 
@@ -31,6 +35,17 @@ func (n Node) Name() string { return n.Metadata.Name }
 
 // Ready reports whether the node's kubelet says it is ready.
 func (n Node) Ready() bool { return condition(n.Status.Conditions, "Ready") }
+
+// NoCPU reports whether the node says it has no CPU for pods at all, as
+// one whose kubelet could not count its CPUs does: the scheduler then puts
+// no pod that asks for any on it. A node that has not said is not one.
+func (n Node) NoCPU() bool {
+	cpu, ok := n.Status.Allocatable["cpu"]
+	if !ok {
+		return false
+	}
+	return strings.Trim(cpu, "0m.") == ""
+}
 
 // Unschedulable reports whether the node is cordoned.
 func (n Node) Unschedulable() bool { return n.Spec.Unschedulable }

@@ -99,6 +99,18 @@ func kubeViewSummary(m *Model, v int) string {
 		}
 		return trn(len(l.Items), "%d workload in all. Deployments, StatefulSets, DaemonSets and Jobs make the cluster's pods and keep them running.",
 			"%d workloads in all. Deployments, StatefulSets, DaemonSets and Jobs make the cluster's pods and keep them running.")
+	case KubeIngresses:
+		spec := m.clusterSpec()
+		if !recipes.TraefikOf(spec) {
+			return tr("Ingresses route HTTP and HTTPS traffic to services in the cluster. Enable Traefik in Settings → Kubernetes to handle Ingress resources.")
+		}
+		httpPort, httpsPort := recipes.WebPorts(spec)
+		if httpPort == 0 && httpsPort == 0 {
+			return tr("Ingresses route HTTP and HTTPS traffic to services in the cluster. Traefik answers them on the node's ports 80 and 443, which the Kubernetes sandbox does not publish: add them to its ports, or forward a port.")
+		}
+		return tr("Ingresses route HTTP and HTTPS traffic to services in the cluster. Traefik answers them at 127.0.0.1:%d and, with TLS, :%d. A host ending in .localhost opens in a browser as it is; any other needs a line in /etc/hosts that names 127.0.0.1.", httpPort, httpsPort)
+	case KubeResources:
+		return tr("ConfigMaps, Secrets and PersistentVolumeClaims hold configuration, credentials and persistent storage for pods.")
 	case KubeHelm:
 		return tr("Installs via k3s's built-in helm-controller (supports HTTPS repositories and oci:// charts).")
 	case KubeServices:
@@ -234,7 +246,7 @@ func podDetail(m *Model) ggui.Widget {
 			headTab("YAML", podYAMLView(m)),
 			headTab(tr("Terminal"), podTerminal(m)),
 		).Line().Name(tr("Pod details"))
-		return sheetFrame(m, header, tabs)
+		return sheetFrameWith(m, m.ClosePod, header, tabs)
 	})
 }
 
@@ -574,7 +586,7 @@ func podContainerRow(m *Model, p kubeapi.Pod, c kubeapi.Container) ggui.Widget {
 
 // podsFact counts the cluster's pods, workloads, services and the port
 // forwards that run, in a line of the cluster's facts, and leads to the
-// Sandboxes page, which lists the pods.
+// Pods view, which lists the pods.
 func podsFact(m *Model) ggui.Widget {
 	line := ggui.Derived(func() [3]string {
 		a, l := m.PodsAccess.Get(), m.Pods.Get()
@@ -600,7 +612,7 @@ func podsFact(m *Model) ggui.Widget {
 			widget.Box(dimText(tr("Pods")).Size(13)).Width(132),
 			widget.Text(t[0]).Size(13).NoWrap(),
 			widget.Expanded(tip(widget.Text(t[1]).Size(13).Color(colorGray).NoWrap().Ellipsis(), strings.TrimSpace(t[1]+"\n"+t[2]))),
-			quietLink(tr("Open in Sandboxes"), func() { m.ShowScope(ScopeKubernetes) }).BindDisabled(ggui.Not(m.PodsOpen)),
+			quietLink(tr("Show pods"), m.ShowPods).BindDisabled(ggui.Not(m.PodsOpen)),
 		}
 		return widget.Column(hairline(), widget.Box(widget.Row(cells...).Gap(12).Align(widget.AlignCenter)).Height(35)).Stretch()
 	})

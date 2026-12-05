@@ -76,6 +76,7 @@ func TestListUnitsSortingAllColumns(t *testing.T) {
 		Rows:       []Row{sbGamma, sbAlpha, sbBeta, nodeK3s},
 		Containers: []dockerapi.Container{ctrWeb, ctrWorker},
 		Pods:       []kubeapi.Pod{podZ, podA},
+		PodRows:    true, // as the Overview lists them, under their node
 		Scope:      ScopeAll,
 		Grouped:    false,
 		Now:        now,

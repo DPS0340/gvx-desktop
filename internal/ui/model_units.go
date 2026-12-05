@@ -67,10 +67,12 @@ type unit struct {
 	// Depth is 1 for a pod under its node's sandbox.
 	Depth int
 	// Node says a sandbox is a node of the cluster, Pods how many of the
-	// cluster's pods are on it, and Folded that they are hidden.
-	Node bool
-	Pods int
-	// Folded hides a head's rows, or a node's pods.
+	// cluster's pods are on it, and NodeName what the cluster calls it,
+	// which its pods say: "" for a node with none.
+	Node     bool
+	Pods     int
+	NodeName string
+	// Folded hides a head's rows.
 	Folded bool
 	// A head's: how many of its source's rows run, of how many.
 	Running, Total int
@@ -239,15 +241,18 @@ func (m *Model) ToggleUnitSort(key string) {
 
 // unitsQuery is what the Sandboxes page lists and how.
 type unitsQuery struct {
-	Rows           []Row
-	Containers     []dockerapi.Container
-	Pods           []kubeapi.Pod
-	Scope          string          // the one source listed, or ScopeAll
-	Query          string          // what a row's name, image or source has to hold
-	Status         string          // "running" or "stopped" to list those alone
-	Grouped        bool            // head each source's rows
-	Folded         map[string]bool // the sources whose rows are hidden
-	NodeFolded     map[string]bool // the nodes, by sandbox ID, whose pods are hidden
+	Rows       []Row
+	Containers []dockerapi.Container
+	Pods       []kubeapi.Pod
+	Scope      string          // the one source listed, or ScopeAll
+	Query      string          // what a row's name, image or source has to hold
+	Status     string          // "running" or "stopped" to list those alone
+	Grouped    bool            // head each source's rows
+	Folded     map[string]bool // the sources whose rows are hidden
+	// PodRows lists the pods, each under its node. Without it they are
+	// counted for their nodes alone, as on the Sandboxes page, whose pods
+	// are the Kubernetes page's.
+	PodRows        bool
 	Sort           UnitSort
 	SandboxUsage   map[string]Usage
 	ContainerUsage map[string]Usage
@@ -341,13 +346,15 @@ func listUnits(q unitsQuery) ([]unit, map[string]unitCounts) {
 		u := unit{Kind: unitPod, Scope: ScopeKubernetes, P: p, Depth: 1, Grouped: q.Grouped}
 		if systemNamespace(p.Namespace()) {
 			u.Scope, u.Depth = ScopeSystem, 0
-			if q.matches(u) {
+			if q.PodRows && q.matches(u) {
 				systemPods = append(systemPods, unitEntry{root: u})
 			}
 			continue
 		}
 		node := podNode(p, server, agents)
-		if node == "" || !q.matches(u) {
+		// A node counts all the pods on it; listed, they are the ones the
+		// filter leaves.
+		if node == "" || q.PodRows && !q.matches(u) {
 			continue
 		}
 		nodePods[node] = append(nodePods[node], u)
@@ -364,13 +371,16 @@ func listUnits(q unitsQuery) ([]unit, map[string]unitCounts) {
 		}
 		pods := nodePods[r.Spec.ID]
 		u.Node, u.Pods = true, len(pods)
-		u.Folded = q.NodeFolded[r.Spec.ID] && !searching
-		// A node shows for itself, or for the pods on it the filter leaves.
-		if !q.matches(u) && (len(pods) == 0 || !searching) {
+		if len(pods) > 0 {
+			u.NodeName = pods[0].P.Spec.Node
+		}
+		// A node shows for itself, or where its pods are listed for those
+		// the filter leaves.
+		if !q.matches(u) && (!q.PodRows || len(pods) == 0 || !searching) {
 			continue
 		}
 		entry := unitEntry{root: u}
-		if !u.Folded {
+		if q.PodRows {
 			if q.Sort.Key != UnitSortNone && len(pods) > 1 {
 				pods = slices.Clone(pods)
 				sortUnits(pods, q)
@@ -744,20 +754,20 @@ func dockerUptimeDuration(c dockerapi.Container) (time.Duration, bool) {
 func (m *Model) unitsQuery() unitsQuery {
 	sort := m.UnitSort.Get()
 	q := unitsQuery{
-		Rows:       m.Rows.Get(),
-		Scope:      m.Scope.Get(),
-		Query:      m.Query.Get(),
-		Status:     m.SandboxStatus.Get(),
-		Grouped:    m.GroupSources.Get(),
-		Folded:     m.SourceFolded.Get(),
-		NodeFolded: m.NodeFolded.Get(),
-		Sort:       sort,
+		Rows:    m.Rows.Get(),
+		Scope:   m.Scope.Get(),
+		Query:   m.Query.Get(),
+		Status:  m.SandboxStatus.Get(),
+		Grouped: m.GroupSources.Get(),
+		Folded:  m.SourceFolded.Get(),
+		Sort:    sort,
 	}
 	if m.ContainersOpen.Get() {
 		q.Containers = m.DockerContainers.Get().Items
 	}
 	if m.PodsOpen.Get() {
-		q.Pods = ownedPods(sortPods(m.Pods.Get().Items), m.PodOwner.Get())
+		// For what each node counts: the pods are the Kubernetes page's.
+		q.Pods = m.Pods.Get().Items
 	}
 	switch sort.Key {
 	case UnitSortCPU, UnitSortMemory:
@@ -775,24 +785,20 @@ func (m *Model) ToggleSource(scope string) {
 	ggui.ToggleKey(m.SourceFolded, scope)
 }
 
-// ToggleNodePods folds the pods of a node away under its sandbox, or back.
-func (m *Model) ToggleNodePods(id string) {
-	ggui.ToggleKey(m.NodeFolded, id)
-}
-
 // sandboxesPages are the pages the Sandboxes page stands for: itself, and
-// while its sheet shows a container or a pod, the page those were on.
-// What reads a page's containers or pods reads them for all three, as the
-// one list shows them together.
+// while its sheet shows a container, the page that was on. What reads a
+// page's containers reads them for both, as the one list shows them
+// together.
 func sandboxesPages(page string) bool {
-	return page == PageSandboxes || page == PageContainers || page == PagePods
+	return page == PageSandboxes || page == PageContainers
 }
 
 // OpenUnit shows a row of the Sandboxes page in the sheet under the list.
 // The page says what kind the sheet shows: a sandbox on the Sandboxes
-// page, a container on Containers, a pod on Pods, which keeps what reads
-// the chosen one's logs and usage as it was. Go opens the sheet for the
-// last two, which are no pages of their own.
+// page, a container on Containers, which keeps what reads the chosen
+// one's logs and usage as it was; Go opens the sheet for a container,
+// which is no page of its own. A pod, which the Overview lists with
+// them, opens among the Kubernetes page's.
 func (m *Model) OpenUnit(key string) {
 	switch {
 	case strings.HasPrefix(key, unitHeadPrefix):
@@ -801,12 +807,7 @@ func (m *Model) OpenUnit(key string) {
 		m.SelectContainer(strings.TrimPrefix(key, unitContainerPrefix))
 		m.Go(PageContainers)
 	case strings.HasPrefix(key, unitPodPrefix):
-		pod := strings.TrimPrefix(key, unitPodPrefix)
-		if ns, _, _ := strings.Cut(pod, "/"); systemNamespace(ns) {
-			m.SystemPods.Set(true)
-		}
-		m.SelectPod(pod)
-		m.Go(PagePods)
+		m.OpenPod(strings.TrimPrefix(key, unitPodPrefix))
 	case strings.HasPrefix(key, unitSandboxPrefix):
 		m.Select(strings.TrimPrefix(key, unitSandboxPrefix))
 		m.SheetOpen.Set(true)
@@ -826,7 +827,7 @@ func (m *Model) raiseSheet() {
 // CloseSheet puts the sheet away and leaves the list.
 func (m *Model) CloseSheet() {
 	m.SheetOpen.Set(false)
-	if p := ggui.Peek(m.Page); p == PageContainers || p == PagePods {
+	if ggui.Peek(m.Page) == PageContainers {
 		m.Page.Set(PageSandboxes)
 	}
 }
@@ -841,10 +842,6 @@ func (m *Model) openUnit() string {
 	case PageContainers:
 		if c := m.Container.Get(); c.ID != "" {
 			return unitContainerPrefix + c.ID
-		}
-	case PagePods:
-		if p := m.Pod.Get(); p.Name() != "" {
-			return unitPodPrefix + p.Key()
 		}
 	case PageSandboxes:
 		id := m.Selected.Get()
@@ -862,7 +859,6 @@ func (m *Model) ShowScope(scope string) {
 	m.Scope.Set(scope)
 	m.Query.Set("")
 	m.SandboxStatus.Set("all")
-	m.PodOwner.Set(WorkloadRef{})
 	m.CloseSheet()
 	m.Go(PageSandboxes)
 }

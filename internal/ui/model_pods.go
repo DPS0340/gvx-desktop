@@ -88,8 +88,8 @@ func userPods(list []kubeapi.Pod, system bool) []kubeapi.Pod {
 	return out
 }
 
-// filterPods keeps the pods whose name, namespace or status has q in it,
-// in either case.
+// filterPods keeps the pods whose name, namespace, node or status has q in
+// it, in either case.
 func filterPods(list []kubeapi.Pod, q string) []kubeapi.Pod {
 	q = strings.ToLower(strings.TrimSpace(q))
 	if q == "" {
@@ -97,7 +97,7 @@ func filterPods(list []kubeapi.Pod, q string) []kubeapi.Pod {
 	}
 	var out []kubeapi.Pod
 	for _, p := range list {
-		if strings.Contains(strings.ToLower(p.Name()+" "+p.Namespace()+" "+p.Summarize().Status), q) {
+		if strings.Contains(strings.ToLower(p.Name()+" "+p.Namespace()+" "+p.Spec.Node+" "+p.Summarize().Status), q) {
 			out = append(out, p)
 		}
 	}
@@ -161,14 +161,10 @@ func (m *Model) SelectPod(key string) {
 	m.PodYAML.Set(YAMLState{})
 }
 
-// ShowPodLogs opens the Pods page on a pod's logs.
+// ShowPodLogs opens the Pods view on a pod's logs.
 func (m *Model) ShowPodLogs(p kubeapi.Pod) {
-	if systemNamespace(p.Namespace()) {
-		m.SystemPods.Set(true)
-	}
-	m.SelectPod(p.Key())
 	m.PodDetail.Set(0)
-	m.Go(PagePods)
+	m.OpenPod(p.Key())
 }
 
 // podLogContainer is the container of p whose logs show: the one chosen,
@@ -527,17 +523,11 @@ func (m *Model) LoadPodYAML() {
 
 // followsPodLogs reports whether the chosen pod's logs are on screen, and
 // are to be read as often as the pods are.
-func (m *Model) followsPodLogs() bool {
-	return m.Page.Get() == PagePods && m.PodDetail.Get() == 0 && m.Pod.Get().Name() != ""
-}
+func (m *Model) followsPodLogs() bool { return m.PodDetail.Get() == 0 && m.podOpen() }
 
-func (m *Model) followsPodEvents() bool {
-	return m.Page.Get() == PagePods && m.PodDetail.Get() == 1 && m.Pod.Get().Name() != ""
-}
+func (m *Model) followsPodEvents() bool { return m.PodDetail.Get() == 1 && m.podOpen() }
 
-func (m *Model) followsPodYAML() bool {
-	return m.Page.Get() == PagePods && m.PodDetail.Get() == 3 && m.Pod.Get().Name() != ""
-}
+func (m *Model) followsPodYAML() bool { return m.PodDetail.Get() == 3 && m.podOpen() }
 
 // followPods keeps the cluster's pods current while it runs, for the Pods
 // and Kubernetes pages and the menus, as followDocker does the engine's

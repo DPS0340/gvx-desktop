@@ -4,13 +4,39 @@
 
 <h1 align="center">GVX Desktop</h1>
 
+<p align="center">
+  <a href="https://github.com/ironpark/gvx-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/ironpark/gvx-desktop?label=release" alt="Latest release"></a>
+  <a href="https://github.com/ironpark/gvx-desktop/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ironpark/gvx-desktop/ci.yml?branch=main&label=CI" alt="CI status"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-555" alt="Platforms: macOS, Windows, Linux"></a>
+  <a href="#verify-downloads"><img src="https://img.shields.io/badge/SLSA-v1.0-2da44e" alt="SLSA v1.0 build provenance"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0 License"></a>
+</p>
+
 <p align="center"><b>English</b> · <a href="README.ko.md">한국어</a></p>
 
-GVX Desktop runs Linux containers as unprivileged [gvx](https://github.com/gfire-sigs/gvx) sandboxes without a separate Linux VM, a background daemon, or root privileges. Use it to manage sandboxes, images, volumes, snapshots, Docker containers, and Kubernetes clusters from a native desktop interface built with [ggui](https://github.com/ironpark/ggui).
+GVX Desktop runs Linux containers as unprivileged [gvx](https://github.com/gfire-sigs/gvx) (gVisor) sandboxes without a shared Linux VM, a background daemon, or root privileges. Manage sandboxes, Docker containers, Compose stacks, images, snapshots, and Kubernetes clusters from a lightweight native desktop app built with [ggui](https://github.com/ironpark/ggui).
 
 <p align="center">
   <img src="assets/tour.webp" width="960" alt="Demo of the overview and its charts, a sandbox's logs and network traffic, the sandbox editor, a build's trace, the network map, Kubernetes pods and Helm releases, and the command palette">
 </p>
+
+## GVX Desktop
+
+Docker Desktop and OrbStack boot a long-lived Linux VM and run every container on the same guest kernel through `dockerd`. GVX Desktop implements the Docker Engine API directly and runs each container as its own isolated user-space sandbox:
+
+- **No always-on VM or privileged daemon** — Nothing stays running in the background when your containers stop, no idle VM reserves gigabytes of RAM, and installation requires no `root` or administrator rights.
+- **Stronger boundary per container** — Each sandbox runs with its own user-space kernel (`Sentry`), NAT firewall rules, bandwidth limits, and millisecond checkpoint/restore snapshots—a safer fit for untrusted third-party images and AI agent sandboxes.
+- **Real Linux kernel escape hatch when needed** — On Apple silicon macOS, workloads that hit [gVisor limits](#known-limitations) or need `linux/amd64` can opt into a per-container Linux micro-VM (`--runtime=microvm` or per-image rules) sharing the same zero-copy EROFS image cache and Compose network.
+- **Apache 2.0 & native UI** — Open source for personal and commercial use with no account or seat license, rendered natively on the GPU with [ggui](https://github.com/ironpark/ggui) (no Electron) on macOS, Windows, and Linux.
+
+## Highlights
+
+- **Docker & Compose, without `dockerd`** — Drop-in Docker Engine API with bundled `docker`, `buildx`, and `compose` CLIs, BuildKit builds with waterfall traces, overlay networking, healthchecks, bind mounts, and SSH agent forwarding.
+- **Sandboxes & millisecond snapshots** — Create standalone `rungvx` sandboxes with live CPU, memory, and network charts, firewall and QoS policies, live port/mount updates, and on-demand gVisor checkpoint/restore.
+- **Kubernetes & Helm** — Launch single- or multi-node `k3s` clusters with ServiceLB and Traefik, load cached images directly into the cluster, forward ports without `kubectl`, and manage Artifact Hub Helm releases.
+- **Shared zero-copy cache & local registry** — One EROFS layer cache shared across sandboxes, Docker, and micro-VMs, an image layer/file browser, and a built-in OCI registry on `127.0.0.1:5001`.
+- **Local HTTPS & AI agent MCP (Labs)** — Automatic `*.localhost` TLS routing via a local dev CA (no `/etc/hosts` edits) and an authenticated MCP server exposing sandbox, snapshot, container, and Kubernetes tools to Claude Code and other agents.
+- **Native desktop & extensions** — Arrangeable Overview tiles, network connection map, sandboxed UI extensions, Command Palette (`⌘K`), automatic updates, and 7 UI languages.
 
 ## Install
 
@@ -18,7 +44,7 @@ GVX Desktop runs Linux containers as unprivileged [gvx](https://github.com/gfire
 
 On an Apple silicon Mac running macOS 13 or later, download `gvx-desktop-<version>-macos-arm64.dmg` from the [latest release](https://github.com/ironpark/gvx-desktop/releases/latest), open it, and drag **GVX Desktop** to **Applications**.
 
-The app is signed with a Developer ID and notarized by Apple, so it opens like any other downloaded app. New versions are offered in the app, under **Settings → GVX Desktop updates**.
+New versions are offered in the app, under **Settings → GVX Desktop updates**.
 
 <details>
 <summary>Install with Homebrew</summary>
@@ -54,7 +80,7 @@ shasum -a 256 -c gvx-desktop-*-macos-arm64.dmg.sha256
 <details>
 <summary>Releases before 0.13.0</summary>
 
-Releases before 0.13.0 were ad hoc signed, and macOS blocks one downloaded directly. Try opening the app, then look for **Open Anyway** under **System Settings → Privacy & Security**. On macOS 14 and earlier, you can also Control-click the app and choose **Open**. After verifying the download, you can remove the quarantine attribute from the copy in **Applications** if needed:
+macOS blocks a release before 0.13.0 that was downloaded directly. Try opening the app, then look for **Open Anyway** under **System Settings → Privacy & Security**. On macOS 14 and earlier, you can also Control-click the app and choose **Open**. After verifying the download, you can remove the quarantine attribute from the copy in **Applications** if needed:
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/GVX Desktop.app"
@@ -64,17 +90,16 @@ The Homebrew cask handles the quarantine attribute for those builds automaticall
 
 </details>
 
-The macOS app bundle includes the official Docker CLI (`docker`, `buildx`, and `compose`) inside `Contents/Helpers`. You can expose the bundled Docker CLI and `rungvx` to your terminals via `~/.gvx/bin` under **Settings → Docker** and **Settings → rungvx**.
+The macOS app bundle includes the official Docker CLI (`docker`, `buildx`, and `compose`) inside `Contents/Helpers`. Expose the bundled Docker CLI and `rungvx` to your terminals via `~/.gvx/bin` under **Settings → Docker** and **Settings → rungvx**.
 
 ### Windows
 
 Supports `amd64` (Intel/AMD) and `arm64` (Arm). **Windows Hypervisor Platform** must be enabled to run sandboxes.
 
-#### Setup Installer (recommended)
+Download `gvx-desktop-<version>-windows-amd64-setup.exe` (or `arm64`) from the [latest release](https://github.com/ironpark/gvx-desktop/releases/latest) and run the wizard. It installs per user without administrator privileges, creates Start Menu and Desktop shortcuts, optionally registers the bundled Docker CLI (`%USERPROFILE%\.gvx\bin`) on your user `PATH`, and supports clean in-place upgrades and uninstallation from Windows **Installed apps**.
 
-Download `gvx-desktop-<version>-windows-amd64-setup.exe` (or `arm64`) from the [release page](https://github.com/ironpark/gvx-desktop/releases) and run the wizard. It installs per user without administrator privileges, creates Start Menu and Desktop shortcuts, optionally registers the bundled Docker CLI (`%USERPROFILE%\.gvx\bin`) on your user `PATH`, and supports clean in-place upgrades and uninstallation from Windows **Installed apps**.
-
-#### PowerShell script
+<details>
+<summary>Install with the PowerShell script</summary>
 
 Install or update from PowerShell with the interactive [installer](install.ps1):
 
@@ -91,22 +116,36 @@ The script presents an interactive TUI in English, Korean, or Japanese (detected
 - **Control Desktop shortcut**: `$env:GVX_DESKTOP_DESKTOP_SHORTCUT = '0'` (or `'1'`)
 - **Auto-launch or skip launch prompt**: `$env:GVX_DESKTOP_LAUNCH = '1'` (or `'0'`)
 
-#### Portable ZIP
+</details>
+
+<details>
+<summary>Portable ZIP</summary>
 
 Download `gvx-desktop-<version>-windows-amd64.zip` (or `arm64`) from the [release page](https://github.com/ironpark/gvx-desktop/releases), extract it, and run `GVX Desktop.exe`. Each archive includes `GVX Desktop.exe`, `ggfx_driver.dll`, and the bundled Docker CLI (`bin/docker.exe`, `cli-plugins/docker-buildx.exe`, `cli-plugins/docker-compose.exe`).
 
+</details>
+
 ### Linux
 
-Download the package for your distribution and CPU (`amd64`/`x86_64` or `arm64`/`aarch64`) from the [release page](https://github.com/ironpark/gvx-desktop/releases):
+Download the package for your distribution and CPU (`amd64`/`x86_64` or `arm64`/`aarch64`) from the [latest release](https://github.com/ironpark/gvx-desktop/releases/latest) and install it:
 
 ```sh
 sudo apt install ./gvx-desktop_*_amd64.deb      # Debian, Ubuntu
 sudo dnf install ./gvx-desktop-*.x86_64.rpm     # Fedora, RHEL
 ```
 
-The packages add **GVX Desktop** to the application menu, install the `gvx-desktop` command, and bundle the Docker CLI (`docker`, `buildx`, `compose`) under `/usr/lib/gvx-desktop/`. On other distributions, extract `gvx-desktop-<version>-linux-<arch>.tar.gz` over `/` or into `~/.local` (it contains the same `usr/` tree). Linux has no tray icon, so closing the window quits the app.
+The packages add **GVX Desktop** to the application menu, install the `gvx-desktop` command, and bundle the Docker CLI (`docker`, `buildx`, `compose`) under `/usr/lib/gvx-desktop/`. Linux has no tray icon, so closing the window quits the app.
 
-### Verify downloads
+<details>
+<summary>Other Linux distributions</summary>
+
+Extract `gvx-desktop-<version>-linux-<arch>.tar.gz` over `/` or into `~/.local`. It contains the same `usr/` tree as the packages.
+
+</details>
+
+<a id="verify-downloads"></a>
+<details>
+<summary>Verify downloads (SLSA build provenance)</summary>
 
 Every release ships `SHA256SUMS`, per-file `.sha256` files, `BUILD_INFO.txt`, and a signed SLSA v1.0 build provenance bundle (`gvx-desktop-v<version>.sigstore.json`). Verify any downloaded artifact with the GitHub CLI:
 
@@ -119,29 +158,32 @@ gh attestation verify "gvx-desktop-$V-macos-arm64.dmg" \
   --deny-self-hosted-runners
 ```
 
-## Run your first sandbox
+</details>
 
-1. Open GVX Desktop. If the dashboard prompts you to set up the engine, select **Install rungvx**. You can also point the app to an existing binary under **Settings → rungvx → rungvx path**.
-2. On the dashboard, select **New sandbox**. Set **Image** to `nginx:alpine` and **Name** to `web`.
-3. To reach nginx from the host, enter `127.0.0.1:8080:80` under **Published ports**.
-4. Select **Save and start**. Open the sandbox details to view live **Logs**. If you published the port, open `http://127.0.0.1:8080` in your browser.
+## Quickstart
 
-## Features
+1. Open GVX Desktop. If **Overview** prompts you to set up the engine, select **Install rungvx**.
+2. Go to **Sandboxes → New sandbox**, set **Image** to `nginx:alpine` and **Name** to `web`, and add `127.0.0.1:8080:80` under **Published ports**.
+3. Select **Save and start**, then open `http://127.0.0.1:8080` in your browser or inspect live **Logs** and **Network** traffic in the detail sheet.
+4. Prefer the Docker CLI? Start the **Docker** engine from **Overview** or **Docker**, add `~/.gvx/bin` to your `PATH` in **Settings → Docker**, and run `docker run` or `docker compose up` as usual.
 
-| Area | What you can do |
-| --- | --- |
-| **Dashboard** | Check engine status, view resource counts and per-sandbox usage, and start **Docker** and **Kubernetes** recipes. |
-| **Sandboxes** | Create and edit sandboxes with a live `rungvx run` preview. Monitor CPU, memory, and BLKIO; filter live logs; add or remove published ports and host bind mounts on running sandboxes; configure NAT QoS and firewall policies; pause/resume, duplicate, and auto-start with the app. |
-| **Images & Local Registry** | Unified **Cached Images** tab sharing `rungvx`'s EROFS layer cache between GVX sandboxes and Docker. Search Docker Hub and Quay, browse image files and layers, pull/inspect/prune images, and use the **built-in local OCI registry** on `127.0.0.1:5001` (starts automatically with Docker or Kubernetes — no `registry:2` container required). |
-| **Volumes & Snapshots** | Create, inspect, and prune `ext4lite` or `hostfs` volumes. Enable checkpointing on a sandbox to take millisecond gVisor snapshots (while keeping it running or stopping it) and restore or delete snapshots at any time. |
-| **Docker** | GVX Desktop serves the Docker Engine API itself (the **Sandbox Engine**): each container runs directly as its own unprivileged gvx sandbox with the bundled `docker`, `buildx`, and `compose` CLIs, Compose `service_healthy` & `Healthcheck`, overlay networking, host bind mounts, BuildKit builder, opt-in LAN port publishing (`0.0.0.0`), and host SSH agent forwarding. No dockerd runs anywhere. |
-| **Kubernetes (k3s)** | Launch single- or multi-node k3s clusters (with agent sandboxes), configure the `gvx-k3s` kubeconfig context, **Load into cluster** to import images directly, pull from the built-in local registry, manage Pods, Workloads, and Services, forward ports without `kubectl`, and enable ServiceLB. |
-| **Labs (Experimental)** | **Local HTTPS routing (`*.localhost`)**: built-in loopback HTTP/HTTPS reverse proxy (`:18080` / `:18443`) with a local dev CA and dynamic TLS certificates for running containers, Compose services, sandboxes, and Kubernetes port forwards — no `/etc/hosts` edits. **AI agent MCP server**: built-in Streamable HTTP MCP server (`http://127.0.0.1:18787/mcp`) exposing 14 tools (sandboxes, exec, logs, checkpoint snapshots & restore, containers, images, local routes) with one-click Claude Code and JSON config copy. **Cross-architecture & per-container micro-VMs** (Apple silicon macOS): `linux/amd64` builds and container runs via Rosetta, opt-in native `linux/arm64` micro-VMs (`--runtime=microvm` / Compose `runtime: microvm`) for workloads needing a full Linux kernel, shared zero-copy EROFS image cache, and mixed `gvx ↔ microvm` Compose overlay networking. |
-| **Desktop & Updates** | Native Zig-backed GPU renderer (`ggui v0.9.3`), tray mode on macOS and Windows, 7 languages (`en`, `ko`, `ja`, `zh-Hans`, `zh-Hant`, `de`, `hi`), Command Palette (`⌘K`) and page shortcuts (`⌘1`–`⌘9`), automatic `rungvx` and app updates (Sparkle 2 appcast with GitHub Releases fallback), and one-click `~/.gvx/bin` terminal PATH setup for `rungvx` and the bundled Docker CLI. |
+## Known limitations
 
-The app follows your system language by default. Change it anytime under **Settings → General → Language**.
+Because the default engine runs containers inside gVisor's user-space kernel (`rungvx`) rather than a full Linux VM, not every Docker workload works out of the box:
+
+- **Kernel-level features in `gvx`** — Workloads that require kernel modules, `eBPF`, `io_uring`, `FUSE`, `iptables`/`nftables`, nested mounts (`overlayfs`, Docker-in-Docker), `systemd`, or unimplemented Linux syscalls cannot run in the default `gvx` runtime (`--privileged` grants capabilities only inside the sandboxed user-space kernel, never on the host).
+  - *Workaround (macOS)*: Enable **Labs → Cross-architecture & micro-VMs** and run affected containers with `--runtime=microvm` (`runtime: microvm` in Compose, or a per-image routing rule) to boot a dedicated Linux kernel micro-VM per container. Windows and Linux do not yet have a micro-VM fallback.
+- **Bind-mount and syscall-heavy I/O** — User-space syscall interception and mediated host bind mounts carry higher overhead than native Linux or a shared-kernel VM. Keep databases, package caches, and write-heavy paths on named `ext4lite` volumes rather than host bind mounts.
+- **Cross-architecture images** — `rungvx` executes native-architecture Linux binaries only. Building and running `linux/amd64` images on `arm64` is supported on **Apple silicon macOS** via Rosetta (**Labs**); Windows and Linux run native-architecture images only.
+- **Docker Engine API differences** — Docker Swarm, engine plugins, WebSocket attach, and `--network=container:<id>` are not implemented. `--network=host` falls back to the default NAT network with a warning (publish ports explicitly instead). In the `microvm` runtime, only TCP ports are published (no UDP port forwarding or checkpoint snapshots yet).
+- **Platform & GPU constraints** — macOS requires Apple silicon (`arm64`, macOS 13+; Intel Macs are unsupported). Windows requires **Windows Hypervisor Platform** and runs Linux containers only. Experimental VirtIO-GPU (`venus`/`virgl`) requires a GPU-enabled `rungvx` build, cannot be combined with checkpoint/restore, and does not support NVIDIA CUDA passthrough.
 
 ## Manage the rungvx engine
+
+GVX Desktop installs, updates, and (on macOS) signs `rungvx` with `com.apple.security.hypervisor` automatically. To use `rungvx` directly from your terminal, select **Add to PATH** under **Settings → rungvx → Terminal PATH** to link `~/.gvx/bin` into your shell profile (or user `PATH` on Windows).
+
+<details>
+<summary>Binary lookup order & update channels</summary>
 
 GVX Desktop uses the first `rungvx` (or legacy `rungv`) executable it finds in this order:
 
@@ -152,28 +194,22 @@ GVX Desktop uses the first `rungvx` (or legacy `rungv`) executable it finds in t
 5. Locations relative to the app (including bundle resources), then `./bin` in the working directory
 6. `/opt/homebrew/bin` and `/usr/local/bin` on non-Windows systems
 
-In each place it looks for `rungv` and `rungvx` (the name gvx gives it since v0.23). For compatibility with existing setups, installs and updates place the binary at `~/.gvx/bin/rungv` and also create a `rungvx` link beside it when the binary is `rungvx`.
+For compatibility with older setups, installs and updates place the binary at `~/.gvx/bin/rungv` and create a `rungvx` link beside it when installing gvx v0.23 or later.
 
-To use `rungvx` from your terminal as well, select **Add to PATH** under **Settings → rungvx → Terminal PATH** to link it into `~/.gvx/bin` and add that directory to your shell profile (or user `PATH` on Windows). When the installed binary is `rungvx` (gvx v0.23 and later), `~/.gvx/bin` also gets a `rungvx` link to it; the app adds it after an install or update as well.
-
-On macOS, `rungvx` requires the `com.apple.security.hypervisor` entitlement. GVX Desktop signs binaries it installs and offers **Sign rungvx** whenever an existing binary is missing the entitlement.
-
-### Updates
-
-Choose a channel under **Settings → rungvx updates → Channel**:
+Choose an update channel under **Settings → rungvx updates → Channel**:
 
 | Channel | How it installs `rungvx` |
 | --- | --- |
 | **Releases** | Downloads the latest [gvx release](https://github.com/gfire-sigs/gvx/releases) for your platform and verifies it against `SHA256SUMS`. |
 | **From source** | Clones and builds `rungvx` locally from a Git repository and branch (defaults to gvx `main`). Requires Git and Go; the first build takes several minutes to compile gVisor. |
 
-Startup update checks can be toggled under **Settings → rungvx updates** and **Settings → GVX Desktop updates**. Running sandboxes continue using the `rungvx` binary they started with.
+Running sandboxes continue using the `rungvx` binary they started with.
+
+</details>
 
 ## Development & Release
 
-For building from source, running tests, preview screenshots, localization, package architecture, and reproducible releases, see **[DEVELOPMENT.md](DEVELOPMENT.md)**.
-
-For version history and release notes, see **[CHANGELOG.md](CHANGELOG.md)**.
+For building from source, running tests, preview screenshots, localization, package architecture, and reproducible releases, see **[DEVELOPMENT.md](DEVELOPMENT.md)**. Version history and release notes are in **[CHANGELOG.md](CHANGELOG.md)**.
 
 ## License
 

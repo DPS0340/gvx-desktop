@@ -168,7 +168,7 @@ func awaitSSE(t *testing.T, ch <-chan testSSE, timeout time.Duration, pred func(
 	}
 }
 
-func TestUIBuildersAll35KindsAndWireFormat(t *testing.T) {
+func TestUIBuildersAllKindsAndWireFormat(t *testing.T) {
 	var ui *UI // nil receiver must be safe
 
 	root := ui.Column(
@@ -215,6 +215,7 @@ func TestUIBuildersAll35KindsAndWireFormat(t *testing.T) {
 		ui.ContextMenu("ctx", ui.MenuItem("Inspect", OnTap("inspect"))),
 		ui.Dialog("Confirm?", ui.Button("OK", OnTap("confirm"))),
 		ui.Dag([]DagRow{{ID: "r1", Text: "Build", Badges: []Badge{{Text: "ok", Tone: "success"}}}}, ContextMenu("ctx"), OnChange("select_row")),
+		ui.Empty("No runs yet", "A run shows here once it starts.", Icon("clock"), ui.Button("Run", OnTap("run"))),
 	).Fill(true)
 
 	b, err := json.Marshal(root)
@@ -235,12 +236,13 @@ func TestUIBuildersAll35KindsAndWireFormat(t *testing.T) {
 		}
 	}
 
-	// Verify all 35 node kinds are present.
+	// Verify every node kind is present.
 	expectedKinds := []string{
 		"column", "row", "stack", "card", "scroll", "wrap", "grid", "split",
 		"collapsible", "breadcrumb", "tree", "tree_item", "text", "icon", "pill", "chip", "button",
 		"list", "input", "textarea", "toggle", "select", "tabs", "table", "markdown", "code",
 		"progress", "divider", "chart", "graph", "menu", "menu_item", "checkbox", "dialog", "dag",
+		"empty",
 	}
 	seen := map[string]bool{}
 	var walk func(n Node)

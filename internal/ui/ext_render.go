@@ -294,6 +294,8 @@ func (v *extTreeView) nodeWith(n *uiblock.Node, inLine, bare bool) (out ggui.Wid
 		out = v.checkboxNode(n, bare)
 	case uiblock.KindDialog:
 		return v.dialogNode(n)
+	case uiblock.KindEmpty:
+		out = v.emptyNode(n)
 	case uiblock.KindText:
 		t := widget.Text(n.Text).Size(textSize(n.Size)).Weight(textWeight(n.Weight)).Color(toneColor(n.Tone))
 		if inLine {
@@ -526,8 +528,37 @@ func extChip(text string) ggui.Widget {
 		Pad(1, 5).Radius(4).Fill(uitheme.Muted).MaxWidth(140)
 }
 
-func extListRow(content ggui.Widget, name string, onTap func()) ggui.Widget {
-	return widget.Box(ui.ButtonWith(content, onTap).Ghost().Pad(6, 8).Radius(8).Name(name)).Pad(1, 6)
+// extListRow is a child of a list that can be tapped: the whole row is the
+// button, and the one chosen keeps the fill a row under the pointer has.
+func extListRow(content ggui.Widget, name string, chosen bool, onTap func()) ggui.Widget {
+	b := ui.ButtonWith(content, onTap).Ghost().Pad(6, 8).Radius(8).Name(name)
+	if !chosen {
+		return widget.Box(b).Pad(1, 0)
+	}
+	return widget.Box(widget.Box(b).Fill(uitheme.Accent).Radius(8)).Pad(1, 0)
+}
+
+// emptyNode says that there is nothing to show yet: an icon over a title
+// and a line about it, in the middle of the space the node is given, with
+// its children under them as what to do about it.
+func (v *extTreeView) emptyNode(n *uiblock.Node) ggui.Widget {
+	e := ui.EmptyState(n.Text, n.Value)
+	if n.Icon != "" {
+		e = e.Media(extIcon(n.Icon).Size(28).Color(toneColor(cmpTone(n.Tone, "muted"))))
+	}
+	acts := make([]ggui.Widget, 0, len(n.Children))
+	for _, c := range n.Children {
+		if c != nil && c.Kind != uiblock.KindDialog && !(c.Kind == uiblock.KindMenu && c.Variant == "context") {
+			acts = append(acts, v.node(c, true))
+		}
+	}
+	if len(acts) > 0 {
+		e = e.Action(widget.Wrap(acts...).Gap(8).RunGap(8).Align(widget.AlignCenter))
+	}
+	if n.Variant == "outline" {
+		e = e.Outline()
+	}
+	return widget.Center(e)
 }
 
 func extBorderlessMenu(m *ui.MenuWidget) ggui.Widget {
@@ -1444,7 +1475,7 @@ func (v *extTreeView) container(n *uiblock.Node, bare bool) ggui.Widget {
 		if kind == uiblock.KindList && c.Tap {
 			id := c.ID
 			inner := appendBadges(v.nodeWith(c, false, true), c.Badges)
-			w = extListRow(inner, strings.Join(extNodeTexts(c), " "), func() { v.send(id, uiblock.EventTap, "") })
+			w = extListRow(inner, strings.Join(extNodeTexts(c), " "), c.Checked, func() { v.send(id, uiblock.EventTap, "") })
 			w = v.dragDrop(w, c)
 			w = v.withContextMenu(w, c, "", "")
 		} else {
@@ -1770,7 +1801,7 @@ func (v *extTreeView) tappableBoxWhen(w ggui.Widget, n *uiblock.Node, active boo
 		return w
 	}
 	id := n.ID
-	return extListRow(w, strings.Join(extNodeTexts(n), " "), func() { v.send(id, uiblock.EventTap, "") })
+	return extListRow(w, strings.Join(extNodeTexts(n), " "), n.Checked, func() { v.send(id, uiblock.EventTap, "") })
 }
 
 func extNodeTexts(n *uiblock.Node) []string {

@@ -161,6 +161,11 @@ func Value(v string) Option { return func(n *Node) { n.raw.Value = v } }
 // Checked sets a toggle or collapsible's checked/expanded boolean state.
 func Checked(b bool) Option { return func(n *Node) { n.raw.Checked = b } }
 
+// Selected marks a row or column that takes taps, a child of a List say,
+// as the one chosen: the host draws it filled. It is the checked field under another name, which
+// a host before UI revision 2 reads and draws nothing for.
+func Selected(b bool) Option { return Checked(b) }
+
 // Options sets the options list on select, tabs, or breadcrumb nodes.
 func Options(opts ...string) Option {
 	return func(n *Node) { n.raw.Options = append([]string(nil), opts...) }
@@ -298,6 +303,7 @@ func (n Node) Weight(w string) Node                   { return n.Apply(Weight(w)
 func (n Node) Size(s string) Node                     { return n.Apply(Size(s)) }
 func (n Node) Value(v string) Node                    { return n.Apply(Value(v)) }
 func (n Node) Checked(b bool) Node                    { return n.Apply(Checked(b)) }
+func (n Node) Selected(b bool) Node                   { return n.Apply(Selected(b)) }
 func (n Node) Options(opts ...string) Node            { return n.Apply(Options(opts...)) }
 func (n Node) Progress(p float64) Node                { return n.Apply(Progress(p)) }
 func (n Node) Language(lang string) Node              { return n.Apply(Language(lang)) }
@@ -331,7 +337,7 @@ func (n Node) Children(children ...Node) Node {
 	return n
 }
 
-// UI provides declarative builder methods for all 35 uiblock node kinds.
+// UI provides declarative builder methods for all 36 uiblock node kinds.
 // A nil *UI receiver is safe to use.
 type UI struct{}
 
@@ -392,6 +398,14 @@ func (u *UI) Card(items ...any) Node   { return buildContainer("card", items) }
 func (u *UI) Scroll(items ...any) Node { return buildContainer("scroll", items) }
 func (u *UI) Wrap(items ...any) Node   { return buildContainer("wrap", items) }
 func (u *UI) List(items ...any) Node   { return buildContainer("list", items) }
+
+// Empty constructs an empty state: a title and a line about it under an
+// icon, in the middle of the space it is given. Its children are what to
+// do about it, a button or two. Only a host of UI revision 2 or later
+// knows the kind: see HostInfo.UIRevision.
+func (u *UI) Empty(title, description string, items ...any) Node {
+	return buildContainer("empty", items, Text(title), Value(description))
+}
 
 func (u *UI) Grid(columns int, items ...any) Node {
 	return buildContainer("grid", items, Columns(columns))

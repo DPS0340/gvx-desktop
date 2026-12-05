@@ -85,6 +85,12 @@ type HostInfo struct {
 	DockerMode   string `json:"docker_mode"`
 	DockerReady  bool   `json:"docker_ready"`
 	RungvVersion string `json:"rungv_version,omitempty"`
+	// UIRevision says how much of the UI vocabulary the host knows: 0 from
+	// a host that does not say, which knows the first 35 kinds; 2 adds the
+	// empty kind and the chosen row of a list. A host refuses a tree with
+	// a kind it does not know, so a newer kind is sent only after this
+	// says it can be.
+	UIRevision int `json:"ui_revision,omitempty"`
 }
 
 // Settings holds extension settings returned by GET /v1/settings.

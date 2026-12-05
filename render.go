@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"image/png"
 	"maps"
@@ -30,6 +31,8 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/ui"
+	"github.com/ironpark/gvx-desktop/internal/uiblock"
+	"github.com/ironpark/gvx-desktop/pkg/extsdk"
 )
 
 // renderScreens draws every page with demo data into PNG files, so the
@@ -489,6 +492,32 @@ func renderAll(tmp, out, lang string) error {
 			m.HelmSettingsStep()
 		}},
 	}
+	// A view of an extension, with a tree the app itself builds, and one
+	// more for each tree in the folder GVX_RENDER_EXT_TREES names: what an
+	// extension's own tests wrote out of its screens, to look at them as
+	// the app draws them.
+	extView := func(name string, tree *uiblock.Node) shot {
+		return shot{name, func(m *ui.Model) {
+			demoExtensions(m)
+			m.ShowExtensionTree("ci-runner", "main", tree)
+			m.Go(ui.ExtensionPage("ci-runner", "main"))
+		}}
+	}
+	shots = append(shots, extView("ext-view", demoExtTree()))
+	if dir := os.Getenv("GVX_RENDER_EXT_TREES"); dir != "" {
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		for _, f := range files {
+			data, err := os.ReadFile(f)
+			if err != nil {
+				return err
+			}
+			tree, err := uiblock.Read(data)
+			if err != nil {
+				return fmt.Errorf("%s: %w", f, err)
+			}
+			shots = append(shots, extView("ext-"+strings.TrimSuffix(filepath.Base(f), ".json"), tree.Root))
+		}
+	}
 	if only := os.Getenv("GVX_RENDER_ONLY"); only != "" {
 		// A comma-separated list of shots to render alone, for looking at
 		// a screen while it is worked on.
@@ -809,6 +838,47 @@ func demoHelm(now time.Time) []kubeapi.HelmRelease {
 
 // demoExtensions are three made-up extensions: one that runs, one that
 // asks for what it may do, and one that failed to start.
+// demoExtTree is a screen an extension could send: a toolbar the page lifts
+// into its head, a list with one row chosen, and an empty state beside it.
+func demoExtTree() *uiblock.Node {
+	var u extsdk.UI
+	repo := func(key, name, path string, chosen bool) extsdk.Node {
+		return u.Row(extsdk.Key(key), extsdk.OnTap("pick", key), extsdk.Selected(chosen),
+			u.Icon("git-branch"),
+			u.Column(u.Text(name, extsdk.Weight("medium")), u.Text(path, extsdk.Tone("faint"), extsdk.Size("small"))).Grow(1).Gap(2),
+			u.Chip("2 workflows"),
+		)
+	}
+	root := u.Column(
+		u.Toolbar(
+			u.Tabs("Workflows", []string{"Workflows", "Runners", "History"}, extsdk.Key("tabs"), extsdk.Size("small"), extsdk.OnChange("tab")),
+			u.Pill("Docker ready", extsdk.Tone("success"), extsdk.Variant("soft")),
+		),
+		u.Split("horizontal", extsdk.Ratio(0.34), extsdk.Grow(1),
+			u.Column(
+				u.Text("Repositories", extsdk.Weight("semibold"), extsdk.Size("small"), extsdk.Tone("muted")),
+				u.List(
+					repo("webapp", "webapp", "~/src/webapp", true),
+					repo("api", "api", "~/src/api", false),
+				),
+			),
+			u.Empty("No runs yet", "A workflow you run shows here, with its jobs and what they print.",
+				extsdk.Icon("workflow"), extsdk.Variant("outline"),
+				u.Button("Run workflow", extsdk.Key("run"), extsdk.Icon("play"), extsdk.Variant("primary"), extsdk.OnTap("run")),
+			),
+		),
+	).Fill(true)
+	data, err := json.Marshal(root)
+	if err != nil {
+		panic(err)
+	}
+	tree, err := uiblock.Read(data)
+	if err != nil {
+		panic(err)
+	}
+	return tree.Root
+}
+
 func demoExtensions(m *ui.Model) {
 	m.Extensions.Set([]ext.ExtensionInfo{
 		{
@@ -818,7 +888,7 @@ func demoExtensions(m *ui.Model) {
 			Permissions:    []string{ext.PermDocker, ext.PermSandboxes, ext.PermSnapshots, ext.PermSecrets, ext.PermStorage, ext.PermUIPickFolder, ext.PermNetwork},
 			Granted:        []string{ext.PermDocker, ext.PermSandboxes, ext.PermSnapshots, ext.PermSecrets, ext.PermStorage, ext.PermUIPickFolder, ext.PermNetwork},
 			AllowedFolders: []string{"/Users/me/src/webapp"},
-			Views:          []ext.ViewInfo{{ID: "main", Title: "CI Runner"}},
+			Views:          []ext.ViewInfo{{ID: "main", Title: "CI Runner", Chrome: ext.ViewChromeToolbar}},
 			Settings: []ext.SettingSummary{
 				{Key: "parallel", Type: ext.SettingNumber, Label: "Parallel jobs", Description: "How many jobs run at once.", Value: "2", Set: true},
 				{Key: "token", Type: ext.SettingSecret, Label: "Access token", Description: "Used to fetch private actions.", Set: true},

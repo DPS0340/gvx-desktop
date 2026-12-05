@@ -56,6 +56,17 @@ func (m *Model) extensionViewSession(extID, viewID string) *extViewSession {
 	return sess
 }
 
+// ShowExtensionTree puts tree in a view of an extension as if the extension
+// had sent it: what the render tool shows a view with, where no extension
+// runs.
+func (m *Model) ShowExtensionTree(extID, viewID string, tree *uiblock.Node) {
+	sess := m.extensionViewSession(extID, viewID)
+	sess.mu.Lock()
+	sess.tree, sess.state, sess.gone = tree, string(ext.StateRunning), false
+	sess.mu.Unlock()
+	sess.rev.Set(ggui.Peek(sess.rev) + 1)
+}
+
 func (m *Model) clearExtensionViewSession(extID, viewID string) {
 	key := extID + "/" + viewID
 	m.extMu.Lock()
@@ -452,6 +463,7 @@ func (m *Model) updateHostInfoSnapshot(set store.Settings, eng Engine, dockerRea
 		DockerMode:   "sandbox",
 		DockerReady:  dockerReady,
 		RungvVersion: shortVersion(eng.Version.Version),
+		UIRevision:   uiblock.Revision,
 	}
 	m.hostInfoSnap.Store(&hi)
 	return hi
@@ -462,6 +474,7 @@ func (m *Model) snapshotHostInfo() ext.HostInfo {
 		return *p
 	}
 	return ext.HostInfo{
+		UIRevision: uiblock.Revision,
 		AppVersion: AppVersion,
 		OS:         runtime.GOOS,
 		Arch:       runtime.GOARCH,

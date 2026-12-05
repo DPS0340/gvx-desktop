@@ -365,7 +365,7 @@ func TestExtRouteHelpers(t *testing.T) {
 	}
 }
 
-func TestExtRenderAll35KindsAndFeatures(t *testing.T) {
+func TestExtRenderAllKindsAndFeatures(t *testing.T) {
 	var u extsdk.UI
 	treeNode := u.Column(
 		u.Toolbar(
@@ -413,7 +413,7 @@ func TestExtRenderAll35KindsAndFeatures(t *testing.T) {
 
 	raw, err := json.Marshal(treeNode)
 	if err != nil {
-		t.Fatalf("marshal 35-kind tree: %v", err)
+		t.Fatalf("marshal the tree of every kind: %v", err)
 	}
 	parsed, err := uiblock.Read(raw)
 	if err != nil {
@@ -454,6 +454,80 @@ func TestExtRenderAll35KindsAndFeatures(t *testing.T) {
 		return strings.HasSuffix(ev.Node, "/dlg") && ev.Kind == uiblock.EventChange && ev.Value == "dismiss"
 	}) {
 		t.Fatalf("expected dialog dismiss event, got %+v", gotEvents)
+	}
+}
+
+// An empty state shows its title, its line and what to do about it, and a
+// child of a list that takes taps still sends its tap when it is the one
+// chosen.
+func TestExtRenderEmptyStateAndChosenListRow(t *testing.T) {
+	var u extsdk.UI
+	treeNode := u.Split("horizontal",
+		u.List(
+			u.Row(extsdk.Key("a"), extsdk.OnTap("pick", "a"), extsdk.Selected(true), u.Text("FirstRepo")),
+			u.Row(extsdk.Key("b"), extsdk.OnTap("pick", "b"), u.Text("SecondRepo", extsdk.Grow(1)),
+				u.Button("RemoveSecond", extsdk.Key("rm"), extsdk.OnTap("remove", "b"))),
+		),
+		u.Empty("NothingHereYet", "AddOneToStart", extsdk.Icon("server"), extsdk.Variant("outline"),
+			u.Button("AddRunner", extsdk.Key("add"), extsdk.OnTap("add")),
+		),
+	).Fill(true)
+	raw, err := json.Marshal(treeNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := uiblock.Read(raw)
+	if err != nil {
+		t.Fatalf("uiblock.Read: %v", err)
+	}
+	if !parsed.Root.Children[0].Children[0].Checked || parsed.Root.Children[0].Children[1].Checked {
+		t.Fatalf("the first row is the one chosen, and only it")
+	}
+	var got []uiblock.Event
+	p := extUINewBlockProbe(t, func() ggui.Widget {
+		return RenderUIBlock("acme-ext", "main", parsed.Root, func(ev uiblock.Event) { got = append(got, ev) })
+	}, ggui.Sz(900, 500))
+	defer p.Close()
+	p.Frame()
+	sem := p.Semantics()
+	for _, want := range []string{"NothingHereYet", "AddOneToStart", "AddRunner", "FirstRepo", "SecondRepo"} {
+		if !extUISemHasText(sem, want) {
+			t.Fatalf("missing %q in semantics:\n%s", want, sem)
+		}
+	}
+	for _, name := range []string{"FirstRepo", "AddRunner"} {
+		extUITapSem(t, p, ggui.RoleButton, name)
+	}
+	p.Frame()
+	tapped := func(suffix string) bool {
+		return slices.ContainsFunc(got, func(ev uiblock.Event) bool {
+			return strings.HasSuffix(ev.Node, suffix) && ev.Kind == uiblock.EventTap
+		})
+	}
+	if !tapped("/a") || !tapped("/add") {
+		t.Fatalf("the chosen row and the empty state's button send their taps, got %+v", got)
+	}
+
+	// A button in a row that takes taps is its own: it does not choose the row.
+	got = nil
+	for _, n := range p.Semantics().All() {
+		if n.Role == ggui.RoleButton && n.Name == "RemoveSecond" {
+			p.Click(ggui.Pt(n.Rect.Origin.X+n.Rect.Size.W/2, n.Rect.Origin.Y+n.Rect.Size.H/2))
+		}
+	}
+	p.Frame()
+	if !tapped("/b/rm") || tapped("/b") {
+		t.Fatalf("a button in a row sends its tap and not the row's, got %+v", got)
+	}
+
+	for _, bad := range []string{
+		`{"kind":"empty"}`,
+		`{"kind":"empty","text":"None","onTap":"x"}`,
+		`{"kind":"empty","text":"None","variant":"soft"}`,
+	} {
+		if _, err := uiblock.Read([]byte(bad)); err == nil {
+			t.Errorf("%s was read", bad)
+		}
 	}
 }
 

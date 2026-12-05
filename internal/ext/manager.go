@@ -42,6 +42,7 @@ type HostInfo struct {
 	DockerMode   string `json:"docker_mode"` // "sandbox" | "off"
 	DockerReady  bool   `json:"docker_ready"`
 	RungvVersion string `json:"rungv_version,omitempty"`
+	UIRevision   int    `json:"ui_revision"` // uiblock.Revision: how much of the UI vocabulary this host knows
 }
 
 // UIHost provides host desktop UI callbacks invoked by extension Host API requests.

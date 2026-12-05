@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-// The UI vocabulary's kinds (35 kinds).
+// The UI vocabulary's kinds (36 kinds).
 const (
 	KindColumn      = "column"
 	KindRow         = "row"
@@ -57,13 +57,23 @@ const (
 	KindCheckbox    = "checkbox"
 	KindDialog      = "dialog"
 	KindDag         = "dag"
+	KindEmpty       = "empty"
 )
+
+// Revision counts the additions to the vocabulary an extension can ask a
+// host about before it sends them, as HostInfo's ui_revision: an older
+// host refuses a tree with a kind it does not know.
+//
+//	1: the first 35 kinds
+//	2: the empty kind, and a row, column, wrap or grid that takes taps
+//	   and is checked drawn as the one chosen
+const Revision = 2
 
 // Kinds are the vocabulary, in canonical order.
 var Kinds = []string{KindColumn, KindRow, KindStack, KindCard, KindScroll, KindWrap, KindGrid, KindSplit,
 	KindCollapsible, KindBreadcrumb, KindTree, KindTreeItem, KindText, KindIcon, KindPill, KindChip, KindButton,
 	KindList, KindInput, KindTextarea, KindToggle, KindSelect, KindTabs, KindTable, KindMarkdown, KindCode,
-	KindProgress, KindDivider, KindChart, KindGraph, KindMenu, KindMenuItem, KindCheckbox, KindDialog, KindDag}
+	KindProgress, KindDivider, KindChart, KindGraph, KindMenu, KindMenuItem, KindCheckbox, KindDialog, KindDag, KindEmpty}
 
 // Charts are the kinds of chart a chart node draws.
 var Charts = []string{"line", "bar", "sparkline", "donut", "pie"}
@@ -90,6 +100,7 @@ var variantsOf = map[string][]string{
 	KindTreeItem: {"badge"},
 	KindMenu:     {"ghost", "outline", "context"},
 	KindDialog:   {"danger"},
+	KindEmpty:    {"outline"},
 }
 
 // Variants are every style variant token, for docs; VariantsOf says which a kind takes.
@@ -549,6 +560,9 @@ func (r *treeReader) node(j *rawNode, id string, depth, menuDepth int, ctxMenuKe
 	if j.Kind == KindIcon && j.Icon == "" {
 		return nil, fmt.Errorf("%s: an icon names its icon", where(id))
 	}
+	if j.Kind == KindEmpty && strings.TrimSpace(j.Text) == "" {
+		return nil, fmt.Errorf("%s: an empty state says what is empty", where(id))
+	}
 	if j.Kind == KindButton && j.Text == "" && j.Icon == "" {
 		return nil, fmt.Errorf("%s: a button requires text or icon", where(id))
 	}
@@ -865,7 +879,7 @@ func (r *treeReader) node(j *rawNode, id string, depth, menuDepth int, ctxMenuKe
 			return nil, fmt.Errorf("%s: a markdown does not take drag", where(id))
 		}
 		a.change = linkMsg
-	case KindDivider, KindProgress, KindCode, KindChart, KindMenu:
+	case KindDivider, KindProgress, KindCode, KindChart, KindMenu, KindEmpty:
 		if a.tap != nil || a.change != nil || a.submit != nil || a.drop != nil {
 			return nil, fmt.Errorf("%s: a %s sends no messages", where(id), j.Kind)
 		}
@@ -901,7 +915,7 @@ func (r *treeReader) node(j *rawNode, id string, depth, menuDepth int, ctxMenuKe
 	container := j.Kind == KindColumn || j.Kind == KindRow || j.Kind == KindStack || j.Kind == KindCard ||
 		j.Kind == KindScroll || j.Kind == KindWrap || j.Kind == KindGrid || j.Kind == KindSplit ||
 		j.Kind == KindCollapsible || j.Kind == KindTree || j.Kind == KindTreeItem || j.Kind == KindList ||
-		j.Kind == KindTable || j.Kind == KindMenu || j.Kind == KindDialog
+		j.Kind == KindTable || j.Kind == KindMenu || j.Kind == KindDialog || j.Kind == KindEmpty
 	if !container && len(j.Children) > 0 {
 		return nil, fmt.Errorf("%s: a %s holds no children", where(id), j.Kind)
 	}

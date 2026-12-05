@@ -27,7 +27,7 @@ GVX Desktop은 가벼운 순수 Go 데스크톱 앱(`CGO_ENABLED=0`, 재현 빌�
 
 | 영역 | `../mako` 구현 | GVX Desktop 적용 방침 | 비고 |
 | :--- | :--- | :--- | :--- |
-| **선언적 UI 어휘 & 검증** | `internal/uiblock/tree.go` (35종 노드, 512 KiB / 2000노드 / 깊이 24 제한, 토큰 `tone`, raw hex 금지, Spoofing 문자 차단) | **핵심 구조 그대로 차용** | `toolbar` 크롬 리프팅, `scroll(variant="follow")` 로그 자동 추적, `split(direction="auto")`, `dialog`, `contextMenu`, `dag`(워크플로우 Job 그래프!)까지 CI UI에 최적 |
+| **선언적 UI 어휘 & 검증** | `internal/uiblock/tree.go` (36종 노드, 512 KiB / 2000노드 / 깊이 24 제한, 토큰 `tone`, raw hex 금지, Spoofing 문자 차단) | **핵심 구조 그대로 차용** | `toolbar` 크롬 리프팅, `scroll(variant="follow")` 로그 자동 추적, `split(direction="auto")`, `dialog`, `contextMenu`, `dag`(워크플로우 Job 그래프!)까지 CI UI에 최적 |
 | **폼 상태 & 이벤트 검증** | `uiblock/event.go` + `gui/pluginblock.go` (`blockForm`, `Tree.Message`, `Tree.Values`) | **그대로 차용** | 재렌더 시 입력 중 텍스트 유실 방지, 버튼 클릭 시 현재 폼 값 동반 전송, 마지막 렌더 트리 기준 노드 ID·타입 검증 |
 | **증분 업데이트 스트림** | `uiblock/follow.go` (`Follow` — 최초 전체 트리, 이후 100ms 코얼레싱 Diff 패치) | **그대로 차용** | CI 로그/상태가 빠르게 바뀔 때 UI 프레임 드랍 방지 |
 | **권한 승인 상태 머신** | `internal/plugin/permissions.go` (`waiting` → 사용자 Grant, 권한 추가 시 재승인) | **그대로 차용** | `gvx-` 예약 접두사(향후 번들 확장용), 중복/미등록 권한 거부 |
@@ -337,9 +337,11 @@ discovered ─► invalid (매니페스트/소스 오류)
 | :--- | :--- | :--- |
 | **레이아웃** | `column`, `row`, `stack`, `card`, `scroll`, `wrap`, `grid`, `split` | 루트 `fill: true` + 내부 `scroll(grow: 1)`, `row(variant="toolbar")` 상단 크롬 리프팅, `scroll(variant="follow")` 실시간 로그 하단 고정, `split(direction="horizontal"|"vertical"|"auto", ratio)` |
 | **네비게이션/컨테이너** | `tabs`, `collapsible`, `tree`, `tree_item`, `menu`, `menu_item`, `dialog` | `menu(variant="context")` 트리당 1회 선언 후 `contextMenu`/`contextArg`로 참조, `dialog` 트리당 최대 1개 (`variant="danger"` 지원) |
-| **데이터/시각화** | `list`, `table`, `code`, `markdown`, `dag`, `progress`, `divider` | `dag`: 워크플로우 Job 의존성/실행 타임라인 가상화 렌더(최대 1000행), `progress(variant="spinner")` |
-| **텍스트/상태** | `text`, `icon`, `pill`, `chip` | `tone`: `"" \| "muted" \| "faint" \| "accent" \| "success" \| "warning" \| "danger"` (raw hex 금지), Lucide 번들 아이콘만 허용, 모든 노드에 `badges` 부착 가능 |
+| **데이터/시각화** | `list`, `table`, `code`, `markdown`, `dag`, `progress`, `divider` | `dag`: 워크플로우 Job 의존성/실행 타임라인 가상화 렌더(최대 1000행), `progress(variant="spinner")`, `list`의 탭 가능한 행(또는 `onTap`이 있는 `row`/`column`)에 `checked: true`를 주면 선택된 행으로 채워 그림(SDK `extsdk.Selected`) |
+| **텍스트/상태** | `text`, `icon`, `pill`, `chip`, `empty` | `tone`: `"" \| "muted" \| "faint" \| "accent" \| "success" \| "warning" \| "danger"` (raw hex 금지), Lucide 번들 아이콘만 허용, 모든 노드에 `badges` 부착 가능, `empty`: 아이콘·제목(`text`)·설명(`value`)을 주어진 공간 가운데에 놓는 빈 상태, 자식은 그 아래의 액션 버튼(`variant="outline"` 점선 테두리) — UI 리비전 2 이상 호스트만 지원 |
 | **입력 컨트롤** | `button`, `input`, `textarea`, `toggle`, `checkbox`, `select` | `input(variant="password")` 지원, `button(variant="primary"|"secondary"|"outline"|"ghost"|"danger")`, `checkbox` 3상태(`on`/`off`/`mixed`) |
+
+> **UI 리비전**: 호스트는 `GET /v1/host/info`의 `ui_revision`(`uiblock.Revision`, SDK `HostInfo.UIRevision`)으로 자신이 아는 어휘 범위를 알립니다. 값이 없으면(0) 처음 35종만 압니다. 호스트는 모르는 `kind`가 든 트리를 통째로 거부하므로, 확장은 `ui_revision >= 2`일 때만 `empty`를 보내고 그 밖에는 기존 노드로 대체해야 합니다.
 
 ### 7.2 검증 및 안전 경계 (`internal/uiblock`)
 - 트리 JSON ≤ `512 KiB`, 총 노드 ≤ `2,000`, 최대 깊이 `24`, 전체 텍스트 ≤ `256 KiB`.

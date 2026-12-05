@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-06
+
+### Added
+
+- **Arch Linux package on the AUR** (#20): `gvx-desktop-bin` installs a release's Linux tarball, checked against its SHA-256, with the files as they were built. The release workflow writes the `PKGBUILD` and `.SRCINFO` with `release/aur.sh`, builds, checks with `namcap`, installs and removes the package on Arch Linux on every run, and pushes it to the AUR on a release when `AUR_SSH_PRIVATE_KEY` is set.
+- **XDG Desktop Portal on Linux**: choosing a folder, opening a link, showing a file in the file manager and open at login go through the desktop's portal, with `zenity`, `kdialog` and `xdg-open` as fallbacks where there is no portal.
+- **Wayland**: the folder dialog is attached to the window that opened it, and a second launch of the app raises the open window.
+
+### Changed
+
+- **UI framework**: upgraded `ggui` to `v0.19.0` (with `ggwd` `v0.2.0` and the Lucide icons of the same commit) and the pinned `ggui` CLI to `v0.18.0`.
+
+### Fixed
+
+- **Updates on Arch Linux** (#20): a copy that pacman installed is no longer taken for an RPM install where `rpm-tools` is present, so the update dialog does not offer `sudo rpm -U`, which would write over pacman's files.
+- **Healthcheck `start_period`**: the start period is measured on the monotonic clock, so a change of the wall clock does not skew it, and a probe of a container that has been paused is skipped in place of counting as a failure.
+
 ## [0.13.0] - 2026-12-05
 
 ### Added
@@ -322,7 +339,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial release of GVX Desktop for Apple silicon macOS with Homebrew cask distribution.
 - Sandbox management, image registry search (Docker Hub & Quay), `ext4lite`/`hostfs` volumes, checkpoint snapshots, `rungv` installer/updater, and English & Korean UI.
 
-[Unreleased]: https://github.com/ironpark/gvx-desktop/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/ironpark/gvx-desktop/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/ironpark/gvx-desktop/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/ironpark/gvx-desktop/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/ironpark/gvx-desktop/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/ironpark/gvx-desktop/compare/v0.12.1...v0.12.2

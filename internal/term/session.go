@@ -3,6 +3,7 @@ package term
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -77,6 +78,12 @@ func New(prog Program, o Options) (*Session, error) {
 	scrollback := o.Scrollback
 	if scrollback == 0 {
 		scrollback = DefaultScrollback
+	}
+	// Without its native library every call into gostty panics.
+	if err := gostty.LoadError(); err != nil {
+		prog.Kill()
+		_ = prog.Close()
+		return nil, fmt.Errorf("the terminal's library did not load: %w", err)
 	}
 	vt, err := gostty.New(cols, rows,
 		gostty.WithTerminalOptions(gostty.WithScrollbackMaxLines(scrollback)),

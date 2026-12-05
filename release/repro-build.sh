@@ -277,7 +277,9 @@ package)
 			"$ggui_bin" "$@"
 	}
 
-	run_bundletool() {
+	# run_bundletool_env runs a command with the pinned Go environment the
+	# bundle tool is built and run in.
+	run_bundletool_env() {
 		bt_cgo=${GGUI_CGO:-0}
 		env -i \
 			PATH="$gobin_dir:/usr/local/bin:/usr/bin:/bin" \
@@ -306,7 +308,11 @@ package)
 			${GGUI_P12_BASE64:+GGUI_P12_BASE64="$GGUI_P12_BASE64"} \
 			${GGUI_P12_PASSWORD:+GGUI_P12_PASSWORD="$GGUI_P12_PASSWORD"} \
 			${GGUI_NOTARY_PASSWORD:+GGUI_NOTARY_PASSWORD="$GGUI_NOTARY_PASSWORD"} \
-			"$go_bin" run -C "$repo_root/release/bundletool" . "$@"
+			"$@"
+	}
+
+	run_bundletool() {
+		run_bundletool_env "$go_bin" run -C "$repo_root/release/bundletool" . "$@"
 	}
 
 	case "$target" in
@@ -321,6 +327,16 @@ package)
 			# then sign the complete bundle and build the DMG in one pass.
 			run_ggui build --target macos --dmg=false --installer=false --out "$outdir_abs" --ldflags "-buildid= -X main.version=$version"
 			"$repo_root/release/fetch-docker-cli.sh" darwin "$arch" "$outdir_abs/$app_name.app/Contents/Helpers"
+			# The terminal's native library, to be signed with the bundle. The
+			# copy the app unpacks into the user's cache is signed ad hoc, and
+			# the hardened runtime of a Developer ID build refuses to open it;
+			# the app then opens this one (internal/term/library_darwin.go).
+			gostty_dir=$(run_bundletool_env "$go_bin" list -C "$repo_root" -m -f '{{.Dir}}' github.com/ironpark/gostty)
+			gostty_lib="$gostty_dir/libs/darwin_$arch/libgostty_zigo.dylib"
+			[ -f "$gostty_lib" ] || { echo "repro-build: no terminal library at $gostty_lib" >&2; exit 1; }
+			mkdir -p "$outdir_abs/$app_name.app/Contents/Frameworks"
+			cp -f "$gostty_lib" "$outdir_abs/$app_name.app/Contents/Frameworks/libgostty_zigo.dylib"
+			chmod 0755 "$outdir_abs/$app_name.app/Contents/Frameworks/libgostty_zigo.dylib"
 			run_bundletool macos-finish \
 				--app "$outdir_abs/$app_name.app" \
 				--dmg "$outdir_abs/$app_name.dmg" \

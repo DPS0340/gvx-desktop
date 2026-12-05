@@ -35,6 +35,9 @@ exe="$app/Contents/MacOS/$(got CFBundleExecutable)"
 if [ "$(field renderer)" = "zig" ]; then
 	[ -f "$app/Contents/Frameworks/libggfx_driver.dylib" ] || fail "the bundle has no Contents/Frameworks/libggfx_driver.dylib"
 fi
+# The terminal's library, which a Developer ID build opens from the bundle:
+# the hardened runtime refuses the copy the app unpacks for itself.
+[ -f "$app/Contents/Frameworks/libgostty_zigo.dylib" ] || fail "the bundle has no Contents/Frameworks/libgostty_zigo.dylib"
 for helper in \
 	"$app/Contents/Helpers/docker" \
 	"$app/Contents/Helpers/cli-plugins/docker-buildx" \

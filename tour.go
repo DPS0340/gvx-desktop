@@ -9,6 +9,7 @@ import (
 	"github.com/ironpark/ggui/fonts/gofont"
 	uitheme "github.com/ironpark/ggui/ui/theme"
 
+	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 	"github.com/ironpark/gvx-desktop/internal/registry"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/store"
@@ -21,12 +22,18 @@ var tourStart = time.Date(2026, 11, 16, 15, 30, 0, 0, time.Local)
 // The README's animation is a walk through the app with demo data, as
 // renderScreens draws it, with the app's motion and nothing captured from
 // the screen. ggui record draws it from the repository's root (main calls
-// record.Main):
+// record.Main) as frames on a transparent backdrop, which img2webp makes an
+// animated WebP of; DEVELOPMENT.md has the two commands:
 //
-//	ggui record -o assets/tour.gif --width 960 --fps 10
+//	ggui record --frames DIR --backdrop transparent --width 1040 --frame mac --fps 15
 //
 // It is drawn at twice its size, as a Retina display shows it, and scaled
-// down to 960 pixels wide, which reads sharper than drawing it at 1x.
+// down, which reads sharper than drawing it at 1x.
+//
+// The walk: the Overview and a chart set to another metric from its menu;
+// a sandbox's logs and its Network tab; a build's trace; the networks as
+// a map; the cluster's pods and Helm releases; the command palette, in
+// the light theme and back.
 func init() {
 	var (
 		m    *ui.Model
@@ -62,64 +69,83 @@ func init() {
 			m.Offline = true
 			m.Attach(p)
 			demoState(m, tourStart)
+			m.Forwards.Set(demoForwards())
+			m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: demoHelm(tourStart)})
 			dark = ggui.State(true)
-			preset := uitheme.Preset{Base: uitheme.BaseZinc, Accent: uitheme.AccentBlue}
-			uitheme.Bind(dark, preset.Dark(), preset.Light())
+			darkTheme, lightTheme := ui.Themes()
+			uitheme.Bind(dark, darkTheme, lightTheme)
 		},
 		Build: func() ggui.Widget { return ui.Build(m) },
 		Script: func(r *record.Recorder) {
 			defer os.RemoveAll(dir)
 			const look, glance = 1000 * time.Millisecond, 500 * time.Millisecond
 			// press glides the cursor to a point of the window and clicks
-			// there: the tour goes through the app as a person would, by
-			// its sidebar and its buttons.
+			// there, and tap to what has a label: the tour goes through
+			// the app as a person would, by its sidebar and its buttons.
 			press := func(x, y float64, then time.Duration) {
 				r.MoveTo(ggui.Pt(x, y), 550*time.Millisecond)
 				r.Click()
 				r.Hold(then)
 			}
-			// The sidebar's rows, top to bottom.
+			tap := func(label string, then time.Duration) {
+				r.ClickLabel(label)
+				r.Hold(then)
+			}
+			// The sidebar's rows, top to bottom, and the header's buttons.
 			const side = 70.0
 			const (
-				dashboard, sandboxes, containers, pods, images = 127.0, 163.0, 199.0, 235.0, 271.0
-				docker, kubernetes, settings                   = 423.0, 459.0, 746.0
+				overview, sandboxes, builds, networks, kubernetes = 75.0, 111.0, 299.0, 335.0, 451.0
+				header, palette, theme                            = 26.0, 1040.0, 1231.0
 			)
 
-			r.Hold(look) // the dashboard
+			// The Overview, down to its charts; the first is set to show
+			// the network from its menu.
+			r.Hold(look)
+			r.MoveTo(ggui.Pt(740, 520), 450*time.Millisecond)
+			r.Scroll(ggui.Pt(0, -22), 800*time.Millisecond)
+			r.Hold(glance)
+			tap("Options of CPU", glance)
+			tap("Network", look)
+			r.Key("escape")
+			r.Hold(glance / 2)
+
+			// A sandbox: its logs, then what it sends and receives and its
+			// firewall, in a sheet made as tall as the page.
 			press(side, sandboxes, glance)
-			press(520, 314, glance)                 // the docker-engine row
-			press(364, 554, look)                   // its Connect tab
-			press(1195, 107, 1300*time.Millisecond) // New sandbox
+			tap("web", 800*time.Millisecond)
+			tap("Make the details taller", glance/2)
+			// Up to the tabs between two columns of the list under the
+			// sheet, whose headers would show their tips on the way.
+			r.MoveTo(ggui.Pt(690, 300), 350*time.Millisecond)
+			tap("Network", look+glance/2)
+			tap("Close the details", glance/2)
+			tap("New sandbox", 1100*time.Millisecond)
 			r.Key("escape")
 			r.Hold(glance / 2)
 
-			press(side, containers, glance)
-			press(437, 543, look) // the Terminal tab of the container chosen
-			press(side, pods, glance)
-			press(352, 171, glance) // its workloads
-			press(428, 171, look)   // and its services, with the ports forwarded
+			// A build: its timing, and its trace as a waterfall.
+			press(side, builds, glance)
+			tap("shop/api:latest", 800*time.Millisecond)
+			tap("Trace", look)
 
-			press(side, images, glance)
-			r.MoveTo(ggui.Pt(1183, 107), 550*time.Millisecond) // Pull image
-			r.Then(1500*time.Millisecond, func() {
-				m.OpenPull("nginx")
-				m.SearchFor.Set("nginx")
-				m.SearchResults.Set(demoSearch())
-				m.SearchTagsOf.Set("nginx")
-				m.SearchTags.Set([]string{"stable-alpine", "mainline-alpine", "alpine", "1.31", "1.31-alpine", "stable", "latest", "bookworm"})
-			})
-			r.Then(glance/2, func() { m.PullOpen.Set(false) })
+			// The networks, as a map of what reaches what.
+			press(side, networks, glance)
+			tap("Map", look+glance/2)
 
-			press(side, docker, look)
-			press(side, kubernetes, look)
-			press(side, settings, glance)
-			r.MoveTo(ggui.Pt(1254, 26), 550*time.Millisecond) // the theme button
-			r.Then(look, func() { dark.Set(false) })
-			press(460, 26, look) // the command palette
+			// The cluster, its pods and its Helm releases.
+			press(side, kubernetes, 700*time.Millisecond)
+			tap("Pods", 800*time.Millisecond)
+			tap("Helm", 900*time.Millisecond)
+
+			// The command palette, in the light theme, and back to where
+			// the tour began.
+			r.MoveTo(ggui.Pt(theme, header), 550*time.Millisecond)
+			r.Then(700*time.Millisecond, func() { dark.Set(false) })
+			press(palette, header, 900*time.Millisecond)
 			r.Key("escape")
 			r.Hold(glance / 2)
-			press(side, dashboard, look)
-			r.MoveTo(ggui.Pt(1254, 26), 550*time.Millisecond)
+			press(side, overview, 700*time.Millisecond)
+			r.MoveTo(ggui.Pt(theme, header), 550*time.Millisecond)
 			r.Then(glance, func() { dark.Set(true) })
 		},
 	})

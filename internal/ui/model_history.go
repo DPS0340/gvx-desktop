@@ -104,19 +104,37 @@ func (m *Model) recordUsage() {
 	if !ggui.Untrack(m.sandboxUsageShown) && !ggui.Untrack(m.containerUsageShown) {
 		return
 	}
+	m.UsageHistory.Set(usageHistoryNext(ggui.Peek(m.UsageHistory), time.Now(),
+		ggui.Peek(m.SandboxUsage), ggui.Peek(m.ContainerUsage), m.usageScopeOf()))
+}
+
+// usageScopeOf tells the source a sandbox's usage is counted under.
+func (m *Model) usageScopeOf() func(sandboxID string) string {
 	scopes := map[string]string{}
 	for _, r := range ggui.Peek(m.Rows) {
 		scopes[r.Spec.ID] = sandboxScope(r.Spec)
 	}
-	scopeOf := func(id string) string {
+	return func(id string) string {
 		if s, ok := scopes[id]; ok {
 			return s
 		}
 		// What is sampled and is not the user's own is an extension's.
 		return ScopeSystem
 	}
-	m.UsageHistory.Set(usageHistoryNext(ggui.Peek(m.UsageHistory), time.Now(),
-		ggui.Peek(m.SandboxUsage), ggui.Peek(m.ContainerUsage), scopeOf))
+}
+
+// SetUsageHistory makes the usage history what sampling n times, the
+// sampling interval apart and the last of them at end, would have: used
+// says what the sandboxes and the containers used at the i-th. It is for
+// the pictures, which have no engine to sample.
+func (m *Model) SetUsageHistory(end time.Time, n int, used func(i int) (sandboxes, containers map[string]Usage)) {
+	scopeOf := m.usageScopeOf()
+	var h UsageHistory
+	for i := range n {
+		sandboxes, containers := used(i)
+		h = usageHistoryNext(h, end.Add(-time.Duration(n-1-i)*usageInterval), sandboxes, containers, scopeOf)
+	}
+	m.UsageHistory.Set(h)
 }
 
 // followUsageHistory keeps the history while a page shows what is used.

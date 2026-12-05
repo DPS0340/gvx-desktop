@@ -33,9 +33,11 @@ func isPausedSweepErr(err error) bool {
 }
 
 // The tabs of the sandboxes', containers' and pods' details that hold a
-// terminal: a pod's are Logs, Events, Info, YAML and Terminal.
+// terminal: a pod's are Logs, Events, Info, YAML and Terminal. A sandbox's
+// Network tab follows its Terminal.
 const (
 	SandboxTerminalTab   = 4
+	SandboxNetworkTab    = 5
 	sandboxTerminalTab   = SandboxTerminalTab
 	containerTerminalTab = 2
 	podTerminalTab       = 4

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image/png"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/ext"
 	"github.com/ironpark/gvx-desktop/internal/imagefs"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
+	"github.com/ironpark/gvx-desktop/internal/localproxy"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
@@ -93,6 +95,9 @@ func renderAll(tmp, out, lang string) error {
 			m.MoveTile(ui.TileEngine, 1)
 			m.DoneOverview()
 		}},
+		// The page with a chart of each kind, what the network carries and
+		// the connection map on it.
+		{"dashboard-charts-whole", func(m *ui.Model) { m.Page.Set(ui.PageDashboard); demoCharted(m) }},
 		{"sandboxes", func(m *ui.Model) { m.Go(ui.PageSandboxes) }},
 		{"sandboxes-flat", func(m *ui.Model) { m.Go(ui.PageSandboxes); m.GroupSources.Set(false) }},
 		// A Compose project folded under its row.
@@ -101,6 +106,7 @@ func renderAll(tmp, out, lang string) error {
 		{"sandboxes-connect", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], 1) }},
 		{"sandboxes-config", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], 2) }},
 		{"sandboxes-terminal", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], ui.SandboxTerminalTab) }},
+		{"sandboxes-network", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], ui.SandboxNetworkTab); m.SheetSize.Set(ui.SheetFull) }},
 		{"sandboxes-paused", func(m *ui.Model) { m.ShowSandbox(demoIDs[4], 0) }},
 		{"containers-logs", func(m *ui.Model) { m.Go(ui.PageContainers); m.ContainerDetail.Set(0) }},
 		{"containers-connect", func(m *ui.Model) { m.Go(ui.PageContainers); m.ContainerDetail.Set(1) }},
@@ -118,6 +124,7 @@ func renderAll(tmp, out, lang string) error {
 		{"networks", func(m *ui.Model) { m.ShowNetwork("shop_default") }},
 		// The list alone, as the page opens.
 		{"networks-list", func(m *ui.Model) { m.Go(ui.PageNetworks) }},
+		{"networks-map", func(m *ui.Model) { m.Go(ui.PageNetworks); m.NetworkMap.Set(true) }},
 		{"networks-details", func(m *ui.Model) { m.ShowNetwork("shop_default"); m.NetworkTab.Set(1) }},
 		{"networks-unused", func(m *ui.Model) { m.Go(ui.PageNetworks); m.NetworkScope.Set(ui.NetworkScopeUnused) }},
 		{"networks-create", func(m *ui.Model) {
@@ -773,22 +780,72 @@ func demoState(m *ui.Model, now time.Time) {
 	demoUsage(m)
 }
 
+// demoSamples is how many samples the demo's usage history holds: five
+// minutes of them.
+const demoSamples = 100
+
+// demoUsed is what the demo's sandboxes and containers used at the i-th
+// sample of demoSamples: figures that go up and down as a small site's
+// would, the same every time they are asked for.
+func demoUsed(i int) (sandboxes, containers map[string]ui.Usage) {
+	const mib, kib = 1 << 20, 1 << 10
+	// wave goes between 0 and 1, period samples long, shifted by phase.
+	wave := func(period, phase float64) float64 {
+		return 0.5 + 0.5*math.Sin(2*math.Pi*(float64(i)/period+phase))
+	}
+	// burst is a visit: traffic that comes up for a few samples every so
+	// often.
+	burst := func(every, at int) float64 {
+		d := float64((i+every-at)%every) / 4
+		return math.Exp(-d * d)
+	}
+	use := func(cpu float64, mem int64, rx, tx float64, since time.Duration) ui.Usage {
+		// What it has received and sent since it started, at about the
+		// rate it has now.
+		secs := (since + time.Duration(i)*3*time.Second).Seconds()
+		return ui.Usage{CPU: cpu, HasCPU: true, Memory: mem, Rx: rx, Tx: tx, HasNet: true,
+			RxTotal: uint64(secs * rx * 0.6), TxTotal: uint64(secs * tx * 0.6), Counted: true}
+	}
+	visits := burst(23, 5) + 0.6*burst(37, 20)
+	sandboxes = map[string]ui.Usage{
+		demoIDs[0]: use(0.5+2.4*visits, 46*mib, (18+96*visits)*kib, (40+820*visits)*kib, 42*time.Minute),
+		demoIDs[1]: use(1.1+0.6*wave(14, 0.2), 38*mib, (52+30*wave(9, 0))*kib, (48+26*wave(9, 0.3))*kib, 3*time.Hour+12*time.Minute),
+		demoIDs[2]: use(31+9*wave(40, 0.1)+6*burst(29, 11), (1490+int64(26*wave(60, 0)))*mib, (210+160*wave(17, 0.4))*kib, (64+52*wave(17, 0.6))*kib, 2*time.Hour+10*time.Minute),
+		demoIDs[4]: use(0.1, 14*mib, 0, 0, 50*time.Minute),
+	}
+	ctrs := demoContainers()
+	web := use(0.2+1.1*visits, 8*mib, (6+44*visits)*kib, (12+380*visits)*kib, 2*time.Hour)
+	redis := use(0.9+0.5*wave(11, 0.5), 9*mib, (14+10*wave(11, 0.5))*kib, (22+16*wave(11, 0.7))*kib, 2*time.Hour)
+	web.Limit, redis.Limit = 7845*mib, 7845*mib
+	containers = map[string]ui.Usage{ctrs[0].ID: web, ctrs[1].ID: redis}
+	return sandboxes, containers
+}
+
 // demoUsage is what the demo's running sandboxes, containers and pods use,
 // as the pages sample it while they show them. api's pod crashes, so
 // metrics-server has no sample of it.
 func demoUsage(m *ui.Model) {
 	const mib = 1 << 20
-	m.SandboxUsage.Set(map[string]ui.Usage{
-		demoIDs[4]: {CPU: 0.1, HasCPU: true, Memory: 14 * mib},
-		demoIDs[0]: {CPU: 0.8, HasCPU: true, Memory: 46 * mib},
-		demoIDs[1]: {CPU: 1.4, HasCPU: true, Memory: 38 * mib},
-		demoIDs[2]: {CPU: 38.6, HasCPU: true, Memory: 1516 * mib},
+	sandboxes, containers := demoUsed(demoSamples - 1)
+	m.SandboxUsage.Set(sandboxes)
+	m.ContainerUsage.Set(containers)
+	// Five minutes of it, for the charts, up to the model's clock.
+	m.SetUsageHistory(ggui.Peek(m.Now), demoSamples, demoUsed)
+	// What the web sandbox's firewall holds, the names the local proxy
+	// answers to, and the port postgres could not have.
+	m.NATPolicies.Set(map[string]ui.NATPolicyView{demoIDs[0]: {Loaded: true, PID: 41234,
+		Egress: ui.NATDirection{Default: "deny", Rules: []ui.NATRule{
+			{Action: "allow", CIDR: "10.0.2.2/32", Protocol: "tcp", Ports: "5432"},
+			{Action: "allow", CIDR: "0.0.0.0/0", Protocol: "tcp", Ports: "443"},
+			{Action: "allow", CIDR: "0.0.0.0/0", Protocol: "udp", Ports: "53"},
+		}},
+		Ingress: ui.NATDirection{Default: "allow"},
+	}})
+	m.LocalRoutes.Set([]localproxy.Route{
+		{Host: "web.localhost", Target: "127.0.0.1:8080", Kind: "sandbox", Name: "web"},
+		{Host: "shop.localhost", Target: "127.0.0.1:9000", Kind: "container", Name: "shop-web-1"},
 	})
-	ctrs := demoContainers()
-	m.ContainerUsage.Set(map[string]ui.Usage{
-		ctrs[0].ID: {CPU: 0.3, HasCPU: true, Memory: 8 * mib, Limit: 7845 * mib},
-		ctrs[1].ID: {CPU: 1.2, HasCPU: true, Memory: 9 * mib, Limit: 7845 * mib},
-	})
+	m.PortConflicts.Set([]ui.PortConflict{{At: ggui.Peek(m.Now).Add(-5 * time.Minute), Sandbox: demoIDs[3], Name: "postgres", Port: "127.0.0.1:5432"}})
 	use := func(milli float64, mem int64) kubeapi.Usage { return kubeapi.Usage{MilliCPU: milli, Memory: mem * mib} }
 	pod := func(ctrs ...any) ui.PodUse {
 		u := ui.PodUse{Containers: map[string]kubeapi.Usage{}}
@@ -807,6 +864,19 @@ func demoUsage(m *ui.Model) {
 		"kube-system/local-path-provisioner-5cf85fd84d-x7k2p": pod("local-path-provisioner", use(1, 10)),
 		"kube-system/metrics-server-5985cbc9d7-q4n8w":         pod("metrics-server", use(6, 25)),
 	})
+}
+
+// demoCharted has the Overview hold a memory chart and one of the
+// network next to the CPU chart it starts with, and the connection map.
+func demoCharted(m *ui.Model) {
+	m.EditOverview()
+	m.AddTile(ui.TileGraph)
+	m.SetTileOption(ui.TileGraph+"#1", "metric", ui.MetricMemory)
+	m.SetTileOption(ui.TileGraph+"#1", "style", ui.ChartLine)
+	m.AddTile(ui.TileGraph)
+	m.SetTileOption(ui.TileGraph+"#2", "metric", ui.MetricNetwork)
+	m.ToggleTile(ui.TileMap)
+	m.DoneOverview()
 }
 
 // stopCluster stops the demo's k3s cluster, as its sandbox and the model

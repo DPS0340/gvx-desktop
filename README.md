@@ -9,7 +9,7 @@
 GVX Desktop runs Linux containers as unprivileged [gvx](https://github.com/gfire-sigs/gvx) sandboxes without a separate Linux VM, a background daemon, or root privileges. Use it to manage sandboxes, images, volumes, snapshots, Docker containers, and Kubernetes clusters from a native desktop interface built with [ggui](https://github.com/ironpark/ggui).
 
 <p align="center">
-  <img src="assets/tour.gif" width="960" alt="Demo of the dashboard, sandbox editor and details, image search, Docker Engine and Kubernetes recipes, settings, and command palette">
+  <img src="assets/tour.webp" width="960" alt="Demo of the overview and its charts, a sandbox's logs and network traffic, the sandbox editor, a build's trace, the network map, Kubernetes pods and Helm releases, and the command palette">
 </p>
 
 ## Install

@@ -103,7 +103,7 @@ go test ./internal/sandbox/
 GVXD_DOCKER_TEST=1 go test ./internal/recipes/
 ```
 
-## Preview screenshots, demo GIF, icons, and localization
+## Preview screenshots, demo animation, icons, and localization
 
 ### Preview screenshots
 
@@ -114,12 +114,15 @@ Render application screens to PNG using demo data with no running engine:
 ./bin/gvx-desktop -render-dir ./shots-ko -render-lang ko
 ```
 
-### Demo GIF
+### Demo animation
 
-The walkthrough GIF in the README is scripted in [tour.go](tour.go). Regenerate it from the repository root using [`ggui record`](https://github.com/ironpark/ggui/blob/main/docs/recording.md) (`ggui` CLI v0.6.0+):
+The walkthrough in the README is scripted in [tour.go](tour.go). It is an animated WebP, which keeps the window's shadow over a transparent backdrop, so it sits on a light page and a dark one alike; a GIF has no partial transparency. Regenerate it from the repository root: [`ggui record`](https://github.com/ironpark/ggui/blob/main/docs/recording.md) draws the frames, and `img2webp` (from `libwebp`) puts them together at 15 frames a second:
 
 ```sh
-ggui record -o assets/tour.gif --width 1040 --frame mac --lossy 30 --fps 15
+frames="$(mktemp -d)"
+ggui record --frames "$frames" --backdrop transparent --width 1040 --frame mac --fps 15
+(cd "$frames" && img2webp -loop 0 -d 67 -lossy -q 82 -m 4 -min_size *.png -o "$OLDPWD/assets/tour.webp")
+rm -rf "$frames"
 ```
 
 ### App icon assets

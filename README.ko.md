@@ -9,7 +9,7 @@
 GVX Desktop은 별도의 Linux VM, 백그라운드 데몬, root 권한 없이 Linux 컨테이너를 비특권 [gvx](https://github.com/gfire-sigs/gvx) 샌드박스로 실행합니다. [ggui](https://github.com/ironpark/ggui)로 만든 네이티브 데스크톱 인터페이스에서 샌드박스, 이미지, 볼륨, 스냅샷, Docker 컨테이너, Kubernetes 클러스터를 관리할 수 있습니다.
 
 <p align="center">
-  <img src="assets/tour.gif" width="960" alt="대시보드, 샌드박스 편집 및 상세 화면, 이미지 검색, Docker Engine과 Kubernetes 레시피, 설정, 명령 팔레트 시연">
+  <img src="assets/tour.webp" width="960" alt="개요와 차트, 샌드박스 로그와 네트워크 트래픽, 샌드박스 편집기, 빌드 트레이스, 네트워크 지도, Kubernetes 파드와 Helm 릴리스, 명령 팔레트 시연">
 </p>
 
 ## 설치

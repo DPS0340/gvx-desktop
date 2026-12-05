@@ -116,12 +116,15 @@ func build(m *Model) ggui.Widget {
 		pullDialog(m),
 		explorerDialog(m),
 		volumeDialog(m),
+		networkDialog(m),
 		forwardDialog(m),
 		scaleDialog(m),
 		yamlViewDialog(m),
 		applyYAMLDialog(m),
 		secretViewDialog(m),
 		newClusterDialog(m),
+		clusterVersionDialog(m),
+		extInstallDialog(m),
 		helmInstallDialog(m),
 		quitDialog(m),
 		palette(m),
@@ -250,11 +253,13 @@ func sidebarFor(m *Model, docker, extEnabled, hideOverview bool, extItems []side
 	entries = append(entries,
 		item(PageSandboxes, tr("Sandboxes"), lucide.Box).Action(runningBadge(ggui.Derived(func() int { return sandboxCounts(m).running }), func(n int) string { return trn(n, "%d sandbox running", "%d sandboxes running") })),
 		ui.SidebarSection(tr("Resources")),
+		// What is kept, then what makes it and what joins it: the first
+		// three are ⌘3 to ⌘5, in this order.
 		item(PageImages, tr("Images"), lucide.Layers),
-		item(PageBuilds, tr("Builds"), lucide.Hammer).Action(runningBadge(m.ActiveBuilds, func(n int) string { return trn(n, "%d build running", "%d builds running") })),
 		item(PageVolumes, tr("Volumes"), lucide.HardDrive),
-		networks,
 		item(PageSnapshots, tr("Snapshots"), lucide.Camera),
+		item(PageBuilds, tr("Builds"), lucide.Hammer).Action(runningBadge(m.ActiveBuilds, func(n int) string { return trn(n, "%d build running", "%d builds running") })),
+		networks,
 		ui.SidebarSection(tr("Sources")),
 		item(PageDocker, "Docker", dockerIcon),
 		item(PageKubernetes, "Kubernetes", lucide.ShipWheel),
@@ -398,15 +403,16 @@ const headerHeight = 52
 // command search, the settings and the theme. Page titles and actions live
 // inside the content panel below.
 func header(m *Model) ggui.Widget {
-	lead := 16.0
-	if TitlebarHidden {
-		lead = trafficLightsWidth + 10 // room for the traffic lights
-	}
+	// The brand starts where the page's panel does, over its edge: the
+	// room before it, over the sidebar, is the window's buttons' where the
+	// title bar is hidden.
 	brand := dragRegion(widget.Box(widget.Row(
-		widget.Box().Width(lead),
-		widget.Image(brandMark()).Size(26, 26),
-		widget.Text("GVX Desktop").Size(15).Weight(ggui.WeightSemibold).NoWrap(),
-	).Gap(9).Align(widget.AlignCenter)).Width(sidebarWidth).Height(headerHeight))
+		widget.Box().Width(sidebarWidth),
+		widget.Row(
+			widget.Image(brandMark()).Size(26, 26),
+			widget.Text("GVX Desktop").Size(15).Weight(ggui.WeightSemibold).NoWrap(),
+		).Gap(9).Align(widget.AlignCenter),
+	).Align(widget.AlignCenter)).Height(headerHeight))
 
 	// The search is a field to look at and a button to use, with the keys
 	// that open it at its end.
@@ -443,7 +449,8 @@ func header(m *Model) ggui.Widget {
 		room,
 		widget.Box(search).Width(searchWidth),
 		widget.Box().Width(8),
-		widget.Row(settings, theme).Gap(2).Align(widget.AlignCenter),
+		// The settings are the last of the header, at the window's end.
+		widget.Row(theme, settings).Gap(2).Align(widget.AlignCenter),
 	).Align(widget.AlignCenter)).Pad(0, panelGap, 0, 0).Height(headerHeight)
 }
 
@@ -753,6 +760,46 @@ func volumeDialog(m *Model) ggui.Widget {
 	)
 }
 
+// networkDialog makes a network: its name, whether it has a way out, and
+// for who wants one, its subnet.
+func networkDialog(m *Model) ggui.Widget {
+	type form struct {
+		ok      bool
+		problem string
+	}
+	st := ggui.Derived(func() form {
+		ok, problem := networkForm(m.NetworkName.Get(), m.NetworkSubnet.Get(), m.NetworkGateway.Get(), m.DockerNetworks.Get().Items)
+		return form{ok, problem}
+	})
+	disabled := ggui.Derived(func() bool { return !st.Get().ok || m.BusyOps.Get()["net:create"] })
+	submit := func(string) { m.CreateNetwork() }
+	return ui.Dialog(m.NetworkOpen, widget.Column(
+		ui.Field(tr("Name"), ui.TextField(m.NetworkName).Placeholder("backend").Name(tr("Network name")).OnSubmit(submit)).
+			Help(tr("Containers on it reach each other by name. Start one on it with docker run --network name, or connect one that runs.")),
+		widget.Row(
+			widget.Flex(ui.Field(tr("Subnet"), ui.TextField(m.NetworkSubnet).Placeholder("10.89.5.0/24").Name(tr("Subnet")).OnSubmit(submit)), 3),
+			widget.Flex(ui.Field(tr("Gateway"), ui.TextField(m.NetworkGateway).Placeholder("10.89.5.1").Name(tr("Gateway")).OnSubmit(submit)), 2),
+		).Gap(10).Align(widget.AlignStart),
+		ui.Caption(tr("Leave both empty to have the engine pick a free subnet.")).Size(12),
+		widget.Row(
+			widget.Expanded(widget.Column(
+				widget.Text(tr("Internal")).Size(13).Weight(ggui.WeightMedium),
+				ui.Caption(tr("Containers on it have no way out to the internet.")).Size(12),
+			).Gap(2)),
+			ui.Switch(m.NetworkInternal, "").Name(tr("Internal")),
+		).Gap(12).Align(widget.AlignCenter),
+		ggui.View(ggui.Map(st, func(f form) string { return f.problem }), func(problem string) ggui.Widget {
+			if problem == "" {
+				return ggui.Empty()
+			}
+			return widget.Row(glyph(lucide.TriangleExclamationPoint, 14).Color(colorRed), widget.Expanded(widget.Text(problem).Size(12.5).Color(colorRed))).Gap(8).Align(widget.AlignStart)
+		}),
+	).Gap(14).Stretch()).Title(tr("Create a network")).Width(480).Footer(
+		ui.Button(tr("Cancel"), func() { m.NetworkOpen.Set(false) }).Outline(),
+		ui.Button(tr("Create"), m.CreateNetwork).BindDisabled(disabled),
+	)
+}
+
 // quitText says what quitting with n sandboxes running does to them.
 func quitText(n int) string {
 	return trn(n, "%d sandbox is running. gvx has no daemon: sandboxes live only while GVX Desktop runs.",
@@ -855,6 +902,8 @@ func palette(m *Model) ggui.Widget {
 			})).Icon(ic(lucide.Eraser)).Group(tr("Images")).Keywords("clean unused"),
 			dockerAction,
 			ui.CommandItem(tr("Start Kubernetes (k3s)"), close(func() { m.CreateFromRecipe(recipes.Kubernetes); m.Go(PageKubernetes) })).Icon(ic(lucide.ShipWheel)).Group(tr("Recipes")).Keywords("k8s cluster kubectl"),
+			ui.CommandItem(tr("New Kubernetes cluster…"), close(func() { m.Go(PageKubernetes); m.OpenNewCluster() })).Icon(ic(lucide.Plus)).Group(tr("Recipes")).Keywords("k8s k3s kind create"),
+			ui.CommandItem(tr("Change Kubernetes version…"), close(func() { m.Go(PageKubernetes); m.OpenClusterVersion() })).Icon(ic(lucide.ShipWheel)).Group(tr("Recipes")).Keywords("k8s k3s upgrade update downgrade").Disabled(len(recipes.Clusters(ggui.Peek(m.Specs))) == 0),
 			ui.CommandItem(tr("Create volume"), close(m.OpenVolumeDialog)).Icon(ic(lucide.HardDrive)).Group(tr("Volumes")),
 			ui.CommandItem(tr("Prune volumes"), close(m.AskPruneVolumes)).Icon(ic(lucide.Eraser)).Group(tr("Volumes")).Keywords("clean unused"),
 		}
@@ -868,11 +917,11 @@ func palette(m *Model) ggui.Widget {
 		out = append(out, ui.CommandItem(tr("Sandboxes"), close(func() { m.Go(PageSandboxes) })).Icon(ic(lucide.Box)).Group(tr("Go to")).Shortcut(sandboxesShortcut))
 		out = append(out, imagesNav...)
 		out = append(out,
-			ui.CommandItem(tr("Builds"), close(func() { m.Go(PageBuilds) })).Icon(ic(lucide.Hammer)).Group(tr("Go to")).Keywords("build buildx buildkit history logs trace"),
 			ui.CommandItem(tr("Volumes"), close(func() { m.Go(PageVolumes) })).Icon(ic(lucide.HardDrive)).Group(tr("Go to")).Shortcut("cmd+4"),
 			ui.CommandItem(tr("Snapshots"), close(func() { m.Go(PageSnapshots) })).Icon(ic(lucide.Camera)).Group(tr("Go to")).Shortcut("cmd+5"),
-			ui.CommandItem("Docker", close(func() { m.Go(PageDocker) })).Icon(ic(dockerIcon)).Group(tr("Go to")).Shortcut("cmd+6").Keywords("docker engine containers"),
+			ui.CommandItem(tr("Builds"), close(func() { m.Go(PageBuilds) })).Icon(ic(lucide.Hammer)).Group(tr("Go to")).Keywords("build buildx buildkit history logs trace"),
 			ui.CommandItem(tr("Networks"), close(func() { m.Go(PageNetworks) })).Icon(ic(lucide.Network)).Group(tr("Go to")).Keywords("docker network ls").Disabled(!st.containers),
+			ui.CommandItem("Docker", close(func() { m.Go(PageDocker) })).Icon(ic(dockerIcon)).Group(tr("Go to")).Shortcut("cmd+6").Keywords("docker engine containers"),
 			ui.CommandItem(tr("Containers"), close(func() { m.ShowScope(ScopeDocker) })).Icon(ic(lucide.Container)).Group(tr("Go to")).Shortcut("cmd+7").Keywords("docker ps sandboxes").Disabled(!st.containers),
 			ui.CommandItem(tr("Remove unused networks"), close(m.AskPruneNetworks)).Icon(ic(lucide.Eraser)).Group(tr("Networks")).Keywords("docker network prune clean").Disabled(!st.containers),
 			ui.CommandItem("Kubernetes", close(func() { m.Go(PageKubernetes) })).Icon(ic(lucide.ShipWheel)).Group(tr("Go to")).Shortcut("cmd+8").Keywords("k3s k8s"),
@@ -922,7 +971,7 @@ func palette(m *Model) ggui.Widget {
 		}
 		return out
 	}
-	cmd := ui.Command(m.PaletteQuery).Height(340).StableHeight().Hints()
+	cmd := ui.Command(m.PaletteQuery).Height(paletteHeight).StableHeight().Hints()
 	// The Containers and Pods entries are greyed out as the sidebar's
 	// items are, and existing sandboxes can be jumped to directly.
 	state := ggui.Derived(func() paletteState {
@@ -961,8 +1010,19 @@ func palette(m *Model) ggui.Widget {
 		}
 	}).WithEqual(paletteState.equal)
 	ggui.Watch(state, func(st paletteState) { cmd.Entries(entries(st)...) })
-	return ui.CommandDialog(m.PaletteOpen, cmd)
+	// Wide enough for a command and its keys with room between, and near
+	// the window's top, where it is looked for: not a small panel at the
+	// window's middle.
+	return ui.CommandDialog(m.PaletteOpen, cmd).Width(paletteWidth).TopAt(paletteTop)
 }
+
+// The command palette's measures: its width, how tall its results are,
+// and how far down the window its top is, as a share of the window.
+const (
+	paletteWidth  = 620
+	paletteHeight = 408
+	paletteTop    = 0.13
+)
 
 // RefreshAll reloads everything rungv reports.
 func (m *Model) RefreshAll() {

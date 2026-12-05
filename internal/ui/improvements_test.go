@@ -168,7 +168,7 @@ func TestSettingsFieldsSyncWithModelUpdates(t *testing.T) {
 	defer p.Close()
 	p.Frame()
 
-	m.Go(PageSettings)
+	m.GoSettings(SettingsRuntime)
 	p.Frame()
 
 	// Updating RungvPath externally (as InstallRungv does) syncs the TextField.
@@ -271,7 +271,7 @@ func TestSidebarSourcesHaveNoSubmenus(t *testing.T) {
 		t.Helper()
 		list := tabs()
 		have := names(list)
-		order := []string{"Overview", "Sandboxes", "Images", "Volumes", "Networks", "Snapshots", "Docker", "Kubernetes"}
+		order := []string{"Overview", "Sandboxes", "Images", "Volumes", "Snapshots", "Builds", "Networks", "Docker", "Kubernetes"}
 		at := -1
 		for _, want := range order {
 			i := slices.Index(have, want)

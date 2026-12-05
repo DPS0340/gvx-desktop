@@ -79,8 +79,12 @@ func KubeconfigDir() string { return rungv.ExpandHome("~/.gvx/k3s") }
 // Kubeconfig is the kubeconfig file the k3s recipe writes.
 func Kubeconfig() string { return filepath.Join(KubeconfigDir(), "kubeconfig.yaml") }
 
-// K3sImage is the k3s release the recipe runs.
-const K3sImage = "rancher/k3s:v1.31.4-k3s1"
+// K3sImage is the k3s release the recipe runs. It is the newest that runs on
+// rungvx v0.30: the releases with CNI plugins v1.7.1 or later (v1.32.6,
+// v1.33.2) cannot attach a pod (gfire-sigs/gvx#328), kube-proxy of v1.34 and
+// later panics (gfire-sigs/gvx#327), and under v1.37 no container starts
+// (gfire-sigs/gvx#329).
+const K3sImage = "rancher/k3s:v1.33.1-k3s1"
 
 // KubernetesNode runs a single-node k3s server with its API on 6443, the
 // NodePorts 30000-30019 published and its state in the volume k3s

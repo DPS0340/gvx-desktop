@@ -96,7 +96,7 @@ func sandboxesPage(m *Model) ggui.Widget {
 	// The details rise over the list's end, and a row opened while they are
 	// down to their head brings them back up.
 	open := ggui.Derived(func() bool { return m.openUnit() != "" })
-	return sheetOverlay(list, unitSheet(m), open, m.SheetSize, m.SheetSize.Set)
+	return sheetOverlay(m, list, unitSheet(m), open)
 }
 
 // The states of the Sandboxes page's list: nothing runs or is kept at
@@ -422,6 +422,9 @@ func unitsTable(m *Model, rows ggui.Readable[[]unit], checked *ggui.StateValue[m
 		if u.Kind == unitHead {
 			return unitHeadRow(m, r, ggui.Map(it.Index, func(i int) bool { return i == 0 }))
 		}
+		if u.Kind == unitProject {
+			return unitProjectRow(m, r).Nav(nav, key, step(key))
+		}
 		cells := listCells(unitCols,
 			unitName(m, r),
 			quietText(ggui.Map(r, unit.source)),
@@ -562,6 +565,64 @@ func unitHeadRow(m *Model, r ggui.Readable[unit], first ggui.Readable[bool]) ggu
 	return widget.Column(line, row).Stretch()
 }
 
+// unitProjectRow is a Compose project among the rows: its name and what
+// its containers come to together, with the arrow that folds them away
+// under it and what is done to them all at its end.
+func unitProjectRow(m *Model, r ggui.Readable[unit]) *listRowWidget {
+	u := ggui.Peek(r)
+	project, key := u.Project, u.key()
+	members := ggui.Map(r, func(u unit) []dockerapi.Container { return u.Members }).
+		WithEqual(func(a, b []dockerapi.Container) bool { return slices.EqualFunc(a, b, dockerapi.Container.Equal) })
+	arrow := foldArrow(ggui.Map(r, func(u unit) bool { return u.Folded }), func(folded bool) string {
+		if folded {
+			return tr("Unfold %s", project)
+		}
+		return tr("Fold %s", project)
+	}, func() { m.ToggleSource(key) })
+	usage := ggui.Combine(members, m.ContainerUsage, func(list []dockerapi.Container, all map[string]Usage) usageView {
+		return usageOf(projectUsage(list, all))
+	})
+	number := func(text ggui.Readable[string]) ggui.Widget {
+		return ggui.View(text, func(s string) ggui.Widget {
+			t := widget.Text(s).Size(13).NoWrap()
+			if s == "—" || s == "" {
+				return t.Color(colorDim)
+			}
+			return t
+		})
+	}
+	cells := listCells(unitCols,
+		widget.Row(
+			glyph(lucide.Boxes, 14).Color(colorGray),
+			widget.Box().Width(7),
+			widget.Flexible(ui.OverflowTooltip(widget.Text(project).Size(13).Weight(ggui.WeightSemibold).NoWrap().Ellipsis())),
+		).Align(widget.AlignCenter),
+		quietText(ggui.Map(r, unit.source)),
+		// It runs no image of its own; how many it holds its status says.
+		nil,
+		ggui.View(members, projectStatusLabel),
+		dimText("—").Size(13),
+		number(ggui.Map(usage, func(v usageView) string { return v.CPU })),
+		number(ggui.Map(usage, func(v usageView) string { return v.Mem })),
+		dimText("—").Size(13),
+	)
+	type state struct {
+		members []dockerapi.Container
+		busy    bool
+	}
+	actions := ggui.View(ggui.Derived(func() state {
+		return state{members.Get(), m.BusyOps.Get()["proj:"+project]}
+	}).WithEqual(func(a, b state) bool {
+		return a.busy == b.busy && slices.EqualFunc(a.members, b.members, dockerapi.Container.Equal)
+	}), func(s state) ggui.Widget {
+		row := containerRow{Project: project, Head: true, Members: s.members}
+		return widget.Row(projectQuickAction(m, row, s.busy), projectMenu(m, row)).Gap(2)
+	})
+	return listRow(tr("Compose project %s", project), cells, func() { m.ToggleSource(key) }).
+		Lead(arrow).
+		Actions(actions)
+}
+
 // unitName is the first cell of a row: its name, set in under what holds
 // it, and what there is to mark about it.
 func unitName(m *Model, r ggui.Readable[unit]) ggui.Widget {
@@ -681,7 +742,7 @@ func sheetFrame(m *Model, header, tabs ggui.Widget, under ...ggui.Widget) ggui.W
 func sheetFrameWith(m *Model, closeSheet func(), header, tabs ggui.Widget, under ...ggui.Widget) ggui.Widget {
 	size := ggui.View(ggui.Map(m.SheetSize, func(s int) bool { return s == SheetFull }), func(full bool) ggui.Widget {
 		if full {
-			return tip(iconButton(lucide.ChevronDown, tr("Make the details smaller"), func() { m.SheetSize.Set(SheetHalf) }), tr("Half height"))
+			return tip(iconButton(lucide.ChevronDown, tr("Make the details smaller"), func() { m.SheetSize.Set(SheetHalf) }), tr("Smaller"))
 		}
 		return tip(iconButton(lucide.ChevronUp, tr("Make the details taller"), func() { m.SheetSize.Set(SheetFull) }), tr("Full height"))
 	})

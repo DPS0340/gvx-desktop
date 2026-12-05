@@ -949,6 +949,27 @@ icon = "box"
 	}, "DeveloperMode persisted to store.Settings")
 }
 
+// Extensions run in sandboxes, so they are not started before rungvx was
+// looked for: one started sooner failed for good with "rungvx binary not
+// found".
+func TestExtensionsWaitForTheEngine(t *testing.T) {
+	dataDir := t.TempDir()
+	m, p := extUINewProbe(t, dataDir, nil, ggui.Sz(1280, 860), func(mod *Model) {
+		mod.Offline = false
+		mod.sup = &sandbox.Supervisor{DataDir: dataDir}
+		mod.UpdateSettings(func(s *store.Settings) { s.Extensions = true })
+		mod.followExtensions()
+	})
+	defer p.Close()
+	defer m.CloseExtensions(2 * time.Second)
+	p.Frame()
+	if m.extMgrPtr.Load() != nil {
+		t.Fatal("extensions started before rungvx was looked for")
+	}
+	m.Engine.Set(Engine{Path: "/opt/gvx/rungvx", Checked: true})
+	extUISettle(t, p, func() bool { return m.extMgrPtr.Load() != nil }, "extensions start once rungvx was looked for")
+}
+
 func TestExtLabsToggleAndSidebarMenuBetweenLabsAndSettings(t *testing.T) {
 	dataDir := t.TempDir()
 	m, p := extUINewProbe(t, dataDir, nil, ggui.Sz(1280, 860), func(mod *Model) {
@@ -1001,10 +1022,16 @@ func TestExtLabsToggleAndSidebarMenuBetweenLabsAndSettings(t *testing.T) {
 	extUITapSem(t, p, ggui.RoleTab, "Extensions")
 	extUISettle(t, p, func() bool {
 		sem := p.Semantics()
+		_, install := extUIFindSemNode(sem, ggui.RoleButton, "Install extension…")
 		return ggui.Peek(m.Page) == PageExtensions &&
-			extUISemHasText(sem, "Developer Mode") &&
-			extUISemHasText(sem, "Install from Git repository")
+			extUISemHasText(sem, "Developer Mode") && install
 	}, "PageExtensions opened from sidebar")
+	// Its button opens the dialog that installs one, from a Git repository first.
+	m.OpenExtInstall()
+	extUISettle(t, p, func() bool {
+		return extUISemHasText(p.Semantics(), "Install from Git repository")
+	}, "the install dialog opened")
+	m.ExtInstallOpen.Set(false)
 
 	// 4. Settings page no longer embeds Developer Mode / Extensions install section.
 	m.Go(PageSettings)
@@ -1508,15 +1535,7 @@ icon = "box"
 		return matches[index]
 	}
 
-	// 1. Check "Purge data" on Card A (index 0).
-	purgeA := findNthByY(ggui.RoleCheckbox, "Purge data", 0)
-	p.PerformAction(purgeA.ID, ggui.Action{Kind: ggui.ActionPress})
-	p.Frame()
-	if got := findNthByY(ggui.RoleCheckbox, "Purge data", 0).Checked; got != 2 {
-		t.Fatalf("expected Card A Purge data checked=2, got %d", got)
-	}
-
-	// 2. Open "Logs" on Card A (index 0).
+	// 1. Open "Logs" on Card A (index 0).
 	logsBtnA := findNthByY(ggui.RoleButton, "Logs", 0)
 	p.PerformAction(logsBtnA.ID, ggui.Action{Kind: ggui.ActionPress})
 	extUISettle(t, p, func() bool {
@@ -1557,9 +1576,6 @@ icon = "box"
 	}, "Extension B entered StateBuilding")
 
 	// Verify Card A state remained completely intact across build ticks!
-	if got := findNthByY(ggui.RoleCheckbox, "Purge data", 0).Checked; got != 2 {
-		t.Fatalf("Card A Purge data state reset across build ticks: got checked=%d, want 2", got)
-	}
 	if !extUISemHasText(p.Semantics(), "No logs recorded yet.") {
 		t.Fatalf("Card A Logs panel collapsed during Extension B build ticks:\n%s", p.Semantics())
 	}

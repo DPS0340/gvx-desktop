@@ -93,6 +93,12 @@ func Themes() (dark, light *uitheme.Theme) {
 		dark = dark.SetColor(series, rgb(seriesDark[i]))
 		light = light.SetColor(series, rgb(seriesLight[i]))
 	}
+	for k, syn := range synVars {
+		if k != int(yamlPlain) {
+			dark = dark.SetColor(syn, rgb(synDark[k]))
+			light = light.SetColor(syn, rgb(synLight[k]))
+		}
+	}
 	return dark, light
 }
 

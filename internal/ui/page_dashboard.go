@@ -36,7 +36,7 @@ func engineAlertFor(m *Model, onSettings bool) ggui.Widget {
 		case e.Path == "":
 			acts := []ggui.Widget{installButton(m, u, tr("Install rungvx"))}
 			if !onSettings {
-				acts = append(acts, ui.Button(tr("Open Settings"), func() { m.Go(PageSettings) }).Outline())
+				acts = append(acts, ui.Button(tr("Open Settings"), func() { m.GoSettings(SettingsRuntime) }).Outline())
 			}
 			return shown(noticeBanner(lucide.TriangleExclamationPoint, 0xef4444, true,
 				tr("rungvx was not found"),

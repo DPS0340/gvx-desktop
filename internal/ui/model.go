@@ -25,6 +25,7 @@ import (
 	"github.com/ironpark/gvx-desktop/internal/dockerproxy"
 	"github.com/ironpark/gvx-desktop/internal/engine"
 	"github.com/ironpark/gvx-desktop/internal/ext"
+	"github.com/ironpark/gvx-desktop/internal/helmchart"
 	"github.com/ironpark/gvx-desktop/internal/imagefs"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
@@ -233,12 +234,20 @@ type Model struct {
 	Container         *ggui.DerivedValue[dockerapi.Container]
 	ContainerDetail   *ggui.StateValue[int]
 	ContainerLogs     *ggui.StateValue[ContainerLogs]
-	// The Networks page: the engine's networks, what filters them, and the
-	// one chosen (by ID or name), which is the first when none is.
+	// The Networks page: the engine's networks, what narrows them, and the
+	// one whose details are open (by ID or name; "" while none is), with
+	// the form a network is made from.
 	DockerNetworks  *ggui.StateValue[Listing[dockerapi.Network]]
 	NetworkQuery    *ggui.StateValue[string]
+	NetworkScope    *ggui.StateValue[string] // NetworkScopeAll, …InUse or …Unused
 	SelectedNetwork *ggui.StateValue[string]
 	Network         *ggui.DerivedValue[dockerapi.Network]
+	NetworkTab      *ggui.StateValue[int]
+	NetworkOpen     *ggui.StateValue[bool] // the dialog that makes one
+	NetworkName     *ggui.StateValue[string]
+	NetworkSubnet   *ggui.StateValue[string]
+	NetworkGateway  *ggui.StateValue[string]
+	NetworkInternal *ggui.StateValue[bool]
 	KubeconfigReady *ggui.StateValue[bool]
 	// Pods are the k3s cluster's, and PodsWaiting says its sandbox runs
 	// and its API server has yet to answer: k3s is still coming up.
@@ -298,7 +307,13 @@ type Model struct {
 	SecretViewOpen   *ggui.StateValue[bool]
 	SecretViewTarget *ggui.StateValue[kubeapi.Secret]
 	// Multi-cluster selection and "+ New cluster" / kind.yaml import dialog.
-	ActiveCluster       *ggui.StateValue[string]
+	ActiveCluster *ggui.StateValue[string]
+	// The dialog that changes the Kubernetes version of the cluster the
+	// page shows: whether it is open, the image picked in it, and whether
+	// the cluster starts clean on it.
+	ClusterVersionOpen  *ggui.StateValue[bool]
+	ClusterVersionImage *ggui.StateValue[string]
+	ClusterVersionReset *ggui.StateValue[bool]
 	NewClusterOpen      *ggui.StateValue[bool]
 	NewClusterName      *ggui.StateValue[string]
 	NewClusterImage     *ggui.StateValue[string]
@@ -314,24 +329,46 @@ type Model struct {
 	K3sVersionsErr     *ggui.StateValue[string]
 	k3sVersionsLoaded  bool
 	// Helm releases and Artifact Hub install/upgrade dialog.
-	HelmReleases        *ggui.StateValue[Listing[kubeapi.HelmRelease]]
-	HelmQuery           *ggui.StateValue[string]
-	HelmInstallOpen     *ggui.StateValue[bool]
-	HelmSearchQuery     *ggui.StateValue[string]
-	HelmVerifiedOnly    *ggui.StateValue[bool]
-	HelmSearchResults   *ggui.StateValue[[]artifacthub.Package]
-	HelmSearching       *ggui.StateValue[bool]
-	HelmSearchErr       *ggui.StateValue[string]
-	HelmSelected        *ggui.StateValue[artifacthub.PackageDetail]
-	HelmDetailLoading   *ggui.StateValue[bool]
-	HelmReleaseName     *ggui.StateValue[string]
-	HelmTargetNS        *ggui.StateValue[string]
-	HelmChartRepo       *ggui.StateValue[string]
-	HelmChartName       *ggui.StateValue[string]
-	HelmChartVersion    *ggui.StateValue[string]
-	HelmValues          *ggui.StateValue[string]
-	HelmInstallBusy     *ggui.StateValue[bool]
-	HelmInstallErr      *ggui.StateValue[string]
+	HelmReleases *ggui.StateValue[Listing[kubeapi.HelmRelease]]
+	HelmQuery    *ggui.StateValue[string]
+	// The release whose details show, by its key, the tab of them that is
+	// open, and what was read for them: Helm's record of the release and
+	// the lines its install job wrote.
+	HelmOpen *ggui.StateValue[string]
+	HelmTab  *ggui.StateValue[int]
+	// SettingsTab is the part of the Settings page that shows.
+	SettingsTab *ggui.StateValue[int]
+	// ExtInstallOpen is whether the dialog that installs an extension is
+	// up, and ExtInstallFrom the kind of source it asks for.
+	ExtInstallOpen    *ggui.StateValue[bool]
+	ExtInstallFrom    *ggui.StateValue[string]
+	HelmDetail        *ggui.StateValue[HelmDetailState]
+	HelmLog           *ggui.StateValue[ContainerLogs]
+	HelmInstallOpen   *ggui.StateValue[bool]
+	HelmSearchQuery   *ggui.StateValue[string]
+	HelmVerifiedOnly  *ggui.StateValue[bool]
+	HelmSearchResults *ggui.StateValue[[]artifacthub.Package]
+	HelmSearching     *ggui.StateValue[bool]
+	HelmSearchErr     *ggui.StateValue[string]
+	HelmSelected      *ggui.StateValue[artifacthub.PackageDetail]
+	HelmDetailLoading *ggui.StateValue[bool]
+	HelmReleaseName   *ggui.StateValue[string]
+	HelmTargetNS      *ggui.StateValue[string]
+	HelmChartRepo     *ggui.StateValue[string]
+	HelmChartName     *ggui.StateValue[string]
+	HelmChartVersion  *ggui.StateValue[string]
+	HelmValues        *ggui.StateValue[string]
+	HelmInstallBusy   *ggui.StateValue[bool]
+	HelmInstallErr    *ggui.StateValue[string]
+	// HelmInstallStep is where the install dialog is: at choosing a chart,
+	// or at what it is installed as. HelmValuesNote says what was put in
+	// the values for the user to fill in.
+	HelmInstallStep *ggui.StateValue[int]
+	HelmValuesNote  *ggui.StateValue[string]
+	// HelmCheckErr is what helm would fail with when it renders the chart
+	// with the values there are, as rendering it here told: "" with
+	// nothing, or before it was rendered.
+	HelmCheckErr        *ggui.StateValue[string]
 	HelmEditingExisting *ggui.StateValue[bool]
 	// Resource YAML viewer dialog (for Workloads, Services, Nodes).
 	YAMLViewOpen    *ggui.StateValue[bool]
@@ -387,6 +424,9 @@ type Model struct {
 	RungvPath *ggui.StateValue[RungvPathState]
 	// LinkCommandsOpen unfolds the commands that set the contexts up by hand.
 	LinkCommandsOpen *ggui.StateValue[bool]
+	// NotesOpen are the notes of the "Good to know" parts that are unfolded,
+	// by their titles.
+	NotesOpen *ggui.StateValue[[]string]
 	// Menus is what the Docker and Kubernetes menus tell; see RecipeMenu.
 	Menus *ggui.DerivedValue[MenuState]
 
@@ -459,6 +499,9 @@ type Model struct {
 	UnitSort     *ggui.StateValue[UnitSort]
 	SheetOpen    *ggui.StateValue[bool]
 	SheetSize    *ggui.StateValue[int] // SheetHalf, SheetFull or SheetPeek
+	// SheetHeight is how tall the sheet stands at SheetHalf: where its
+	// grip was last dragged to.
+	SheetHeight *ggui.StateValue[float64]
 	// The Overview page's tiles, and whether they are being changed.
 	Overview     *ggui.StateValue[[]Tile]
 	OverviewEdit *ggui.StateValue[bool]
@@ -499,45 +542,58 @@ type Model struct {
 	dockerImagesLoading, dockerImagesAgain     bool                                                                          // LoadDockerImages runs; it is wanted again after
 	logsLoading, logsAgain                     bool                                                                          // LoadContainerLogs runs; it is wanted again after
 	podsLoading, podsAgain                     bool                                                                          // LoadPods runs; it is wanted again after
-	podLogsLoading, podLogsAgain               bool                                                                          // LoadPodLogs runs; it is wanted again after
-	podLogCancel                               context.CancelFunc                                                            // cancels live follow stream for PodLogs
-	podEventsLoading, podEventsAgain           bool                                                                          // LoadPodEvents runs; wanted again after
-	podYAMLLoading, podYAMLAgain               bool                                                                          // LoadPodYAML runs; wanted again after
-	podsAnswered                               bool                                                                          // the cluster's API server answered since it started
-	sandboxUsageLoading                        bool                                                                          // LoadSandboxUsage runs
-	containerUsageLoading                      bool                                                                          // LoadContainerUsage runs
-	sandboxSamples                             map[string]sandboxSample                                                      // the last of each sandbox's, by ID
-	containerStats                             map[string]dockerapi.Stats                                                    // the last of each container's, by ID
-	terms                                      liveTerminals
-	forwards                                   liveForwards
-	forwarder                                  forwarder // carries port forwards; tests replace it
-	dockerProxy                                *dockerproxy.Proxy
-	dockerProxyStarted                         bool
-	dockerBackend                              string // overrides recipes.DockerBackendHost() in tests
-	dockerExposeLAN                            atomic.Bool
-	dockerSSHAgent                             atomic.Bool
-	dockerBindSymlinks                         atomic.Bool
-	sandboxEngine                              sandboxEngine // in-app Docker Engine API (*engine.Engine); tests may replace
-	sandboxEngineGen                           int
-	amd64Gen                                   int
-	microVMGen                                 int
-	rosettaState                               atomic.Int32 // 0=unknown, 1=missing, 2=installed
-	buildxSyncGen                              int
-	keepImages                                 atomic.Pointer[[]string]
-	buildCancelMu                              sync.Mutex
-	buildCancel                                context.CancelFunc
-	localRegMu                                 sync.Mutex
-	localRegOpMu                               sync.Mutex
-	localReg                                   *localreg.Server
-	localRegPort                               int // 0 -> recipes.RegistryPort (5001); <0 -> ephemeral 127.0.0.1:0 (tests)
-	localRegDesired                            bool
-	localRegClosed                             bool
-	localRegWant                               bool
-	localRegInFlight                           string
-	localRegSyncGen                            int
-	localRegLoading                            bool
-	localRegAgain                              bool
-	localRegChangePending                      atomic.Bool
+	// LoadHelmDetail and LoadHelmLog run; the first is wanted again after.
+	// helmInstallShown says an install that is on shows, whose lines are
+	// read again at each poll.
+	helmDetailLoading, helmDetailAgain, helmLogLoading bool
+	helmInstallShown                                   func() bool
+	// helmOpenWhenListed is the release that was just asked for: its
+	// install shows as soon as the cluster lists it.
+	helmOpenWhenListed string
+	// helmCheck renders a chart as a release before it is installed: a
+	// test's own takes the place of fetching and rendering it. The chart
+	// that was fetched last is kept for the next check of it.
+	helmCheck                        func(ctx context.Context, src helmchart.Source, rel helmchart.Release) (refused string, err error)
+	helmFetched                      helmArchive
+	podLogsLoading, podLogsAgain     bool                       // LoadPodLogs runs; it is wanted again after
+	podLogCancel                     context.CancelFunc         // cancels live follow stream for PodLogs
+	podEventsLoading, podEventsAgain bool                       // LoadPodEvents runs; wanted again after
+	podYAMLLoading, podYAMLAgain     bool                       // LoadPodYAML runs; wanted again after
+	podsAnswered                     bool                       // the cluster's API server answered since it started
+	sandboxUsageLoading              bool                       // LoadSandboxUsage runs
+	containerUsageLoading            bool                       // LoadContainerUsage runs
+	sandboxSamples                   map[string]sandboxSample   // the last of each sandbox's, by ID
+	containerStats                   map[string]dockerapi.Stats // the last of each container's, by ID
+	terms                            liveTerminals
+	forwards                         liveForwards
+	forwarder                        forwarder // carries port forwards; tests replace it
+	dockerProxy                      *dockerproxy.Proxy
+	dockerProxyStarted               bool
+	dockerBackend                    string // overrides recipes.DockerBackendHost() in tests
+	dockerExposeLAN                  atomic.Bool
+	dockerSSHAgent                   atomic.Bool
+	dockerBindSymlinks               atomic.Bool
+	sandboxEngine                    sandboxEngine // in-app Docker Engine API (*engine.Engine); tests may replace
+	sandboxEngineGen                 int
+	amd64Gen                         int
+	microVMGen                       int
+	rosettaState                     atomic.Int32 // 0=unknown, 1=missing, 2=installed
+	buildxSyncGen                    int
+	keepImages                       atomic.Pointer[[]string]
+	buildCancelMu                    sync.Mutex
+	buildCancel                      context.CancelFunc
+	localRegMu                       sync.Mutex
+	localRegOpMu                     sync.Mutex
+	localReg                         *localreg.Server
+	localRegPort                     int // 0 -> recipes.RegistryPort (5001); <0 -> ephemeral 127.0.0.1:0 (tests)
+	localRegDesired                  bool
+	localRegClosed                   bool
+	localRegWant                     bool
+	localRegInFlight                 string
+	localRegSyncGen                  int
+	localRegLoading                  bool
+	localRegAgain                    bool
+	localRegChangePending            atomic.Bool
 
 	localProxyMu         sync.Mutex
 	localProxyOpMu       sync.Mutex
@@ -673,7 +729,14 @@ func NewModel(st store.Store, dataDir string) *Model {
 		ContainerLogs:       ggui.State(ContainerLogs{}).WithEqual(ContainerLogs.Equal),
 		DockerNetworks:      ggui.State(Listing[dockerapi.Network]{}).WithEqual(nil),
 		NetworkQuery:        ggui.State(""),
+		NetworkScope:        ggui.State(NetworkScopeAll),
 		SelectedNetwork:     ggui.State(""),
+		NetworkTab:          ggui.State(0),
+		NetworkOpen:         ggui.State(false),
+		NetworkName:         ggui.State(""),
+		NetworkSubnet:       ggui.State(""),
+		NetworkGateway:      ggui.State(""),
+		NetworkInternal:     ggui.State(false),
 		SandboxUsage:        ggui.State(map[string]Usage(nil)).WithEqual(usageEqual),
 		ContainerUsage:      ggui.State(map[string]Usage(nil)).WithEqual(usageEqual),
 		PodUsage:            ggui.State(map[string]PodUse(nil)).WithEqual(podUsageEqual),
@@ -713,6 +776,9 @@ func NewModel(st store.Store, dataDir string) *Model {
 		SecretViewOpen:      ggui.State(false),
 		SecretViewTarget:    ggui.State(kubeapi.Secret{}).WithEqual(kubeapi.Secret.Equal),
 		ActiveCluster:       ggui.State(recipes.DefaultClusterName),
+		ClusterVersionOpen:  ggui.State(false),
+		ClusterVersionImage: ggui.State(""),
+		ClusterVersionReset: ggui.State(false),
 		NewClusterOpen:      ggui.State(false),
 		NewClusterName:      ggui.State(""),
 		NewClusterImage:     ggui.State(recipes.K3sImage),
@@ -727,6 +793,13 @@ func NewModel(st store.Store, dataDir string) *Model {
 		K3sVersionsErr:      ggui.State(""),
 		HelmReleases:        ggui.State(Listing[kubeapi.HelmRelease]{}).WithEqual(helmReleasesEqual),
 		HelmQuery:           ggui.State(""),
+		HelmOpen:            ggui.State(""),
+		HelmTab:             ggui.State(HelmTabOverview),
+		SettingsTab:         ggui.State(SettingsGeneral),
+		ExtInstallOpen:      ggui.State(false),
+		ExtInstallFrom:      ggui.State(ExtFromGit),
+		HelmDetail:          ggui.State(HelmDetailState{}).WithEqual(nil),
+		HelmLog:             ggui.State(ContainerLogs{}).WithEqual(ContainerLogs.Equal),
 		HelmInstallOpen:     ggui.State(false),
 		HelmSearchQuery:     ggui.State(""),
 		HelmVerifiedOnly:    ggui.State(true),
@@ -743,6 +816,9 @@ func NewModel(st store.Store, dataDir string) *Model {
 		HelmValues:          ggui.State(""),
 		HelmInstallBusy:     ggui.State(false),
 		HelmInstallErr:      ggui.State(""),
+		HelmInstallStep:     ggui.State(HelmStepChart),
+		HelmValuesNote:      ggui.State(""),
+		HelmCheckErr:        ggui.State(""),
 		HelmEditingExisting: ggui.State(false),
 		YAMLViewOpen:        ggui.State(false),
 		YAMLViewTitle:       ggui.State(""),
@@ -763,6 +839,7 @@ func NewModel(st store.Store, dataDir string) *Model {
 		ScaleTarget:         ggui.State(kubeapi.Workload{}).WithEqual(kubeapi.Workload.Equal),
 		ScaleReplicas:       ggui.State(1.0),
 		LinkCommandsOpen:    ggui.State(false),
+		NotesOpen:           ggui.State([]string(nil)).WithEqual(slices.Equal[[]string]),
 
 		EditorOpen:    ggui.State(false),
 		EditorTouched: ggui.State(false),
@@ -814,6 +891,7 @@ func NewModel(st store.Store, dataDir string) *Model {
 		UnitSort:          ggui.State(UnitSort{}),
 		SheetOpen:         ggui.State(false),
 		SheetSize:         ggui.State(SheetHalf),
+		SheetHeight:       ggui.State(sheetHalfH),
 		Overview:          ggui.State(parseOverview(settings.Overview)),
 		OverviewEdit:      ggui.State(false),
 		SandboxStatus:     ggui.State("all"),
@@ -1225,12 +1303,11 @@ func (m *Model) Start() {
 	m.followLocalRegistry()
 	m.followLocalProxy()
 	m.followMCPServer()
-	if ggui.Peek(m.Settings).Extensions {
-		m.initExtensions()
-	}
+	// followExtensions starts the extensions once rungvx was looked for.
 	m.followExtensions()
 	m.followDocker()
 	m.followPods()
+	m.followHelm()
 	m.followForwards()
 	m.followSandboxUsage()
 	m.followContainerUsage()
@@ -1521,7 +1598,7 @@ func (m *Model) startSandbox(id string, whole bool) {
 	m.setResume(id, true)
 	if spec.Recipe == recipes.Kubernetes && whole {
 		// The cluster starts whole: its agents with its server.
-		m.forAgents(func(a string, st sandbox.State) {
+		m.forAgents(spec, func(a string, st sandbox.State) {
 			if !st.Status.Active() {
 				m.StartSandbox(a)
 			}
@@ -1589,7 +1666,7 @@ func (m *Model) StopSandbox(id string) {
 	go func() { _ = m.sup.Stop(id, timeout) }()
 	if spec, ok := m.spec(id); ok && spec.Recipe == recipes.Kubernetes {
 		// and the cluster stops whole.
-		m.forAgents(func(a string, st sandbox.State) {
+		m.forAgents(spec, func(a string, st sandbox.State) {
 			if st.Status.Active() {
 				m.StopSandbox(a)
 			}
@@ -1614,7 +1691,7 @@ func (m *Model) PauseSandbox(id string) {
 		return
 	}
 	if spec.Recipe == recipes.Kubernetes {
-		m.forAgents(func(a string, st sandbox.State) {
+		m.forAgents(spec, func(a string, st sandbox.State) {
 			if st.Status == sandbox.Running && !st.Paused && st.Control {
 				m.PauseSandbox(a)
 			}
@@ -1644,7 +1721,7 @@ func (m *Model) ResumeSandbox(id string) {
 		return
 	}
 	if spec.Recipe == recipes.Kubernetes {
-		m.forAgents(func(a string, st sandbox.State) {
+		m.forAgents(spec, func(a string, st sandbox.State) {
 			if st.Status.Active() && st.Paused {
 				m.ResumeSandbox(a)
 			}
@@ -1741,7 +1818,7 @@ func (m *Model) AskDelete(id string) {
 	// The cluster's server goes with its agents.
 	gone := []string{id}
 	if spec.Recipe == recipes.Kubernetes {
-		if agents := agentsOf(ggui.Peek(m.Specs)); len(agents) > 0 {
+		if agents := agentsOfServer(ggui.Peek(m.Specs), spec); len(agents) > 0 {
 			gone = append(gone, agents...)
 			text = trn(len(agents), "Its %d other node is deleted with it. ", "Its %d other nodes are deleted with it. ") + text
 		}

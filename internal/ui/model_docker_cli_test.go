@@ -84,7 +84,7 @@ func TestBundledDockerCLIFallbackAndPathToggle(t *testing.T) {
 		t.Errorf("Docker page missing bundled CLI PATH banner")
 	}
 
-	m.Page.Set(PageSettings)
+	m.GoSettings(SettingsDocker)
 	p.Frame()
 	if !hasText("Bundled Docker CLI") || !hasText("Add to PATH") {
 		t.Errorf("Settings page missing bundled Docker CLI row")

@@ -102,6 +102,9 @@ func localProxySettings(m *Model) ggui.Widget {
 	)
 
 	details := ggui.View(m.LocalProxy, func(st LocalProxyState) ggui.Widget {
+		if !st.Enabled && !st.Running && st.Err == "" {
+			return ggui.Empty()
+		}
 		var rows []ggui.Widget
 
 		// Status row.
@@ -125,7 +128,7 @@ func localProxySettings(m *Model) ggui.Widget {
 			widget.Expanded(widget.Text(stateText).Size(13).Weight(ggui.WeightMedium)),
 		}
 		statusParts = append(statusParts, statusActions...)
-		rows = append(rows, widget.Row(statusParts...).Gap(8).Align(widget.AlignCenter))
+		rows = append(rows, widget.Row(statusParts...).Gap(8).Align(widget.AlignCenter), portsRow)
 
 		// Local Dev CA row.
 		if st.CAPath != "" || st.Running {
@@ -178,16 +181,19 @@ func localProxySettings(m *Model) ggui.Widget {
 			}
 		}
 
-		return widget.Column(rows...).Gap(10).Stretch()
+		return labDetails(rows...)
 	})
 
-	return widget.Column(
-		toggleRow,
+	return widget.Column(toggleRow, details).Stretch()
+}
+
+// labDetails is what a feature of the Labs page shows under its switch
+// while it is on: a rule, then its state and what it has to set.
+func labDetails(rows ...ggui.Widget) ggui.Widget {
+	return widget.Padding(widget.Column(
 		ui.Divider(),
-		portsRow,
-		ui.Divider(),
-		details,
-	).Gap(12).Stretch()
+		widget.Column(rows...).Gap(12).Stretch(),
+	).Gap(12).Stretch(), 12, 0, 0, 0)
 }
 
 func mcpServerSettings(m *Model) ggui.Widget {
@@ -222,6 +228,9 @@ func mcpServerSettings(m *Model) ggui.Widget {
 	)
 
 	details := ggui.View(m.MCPServer, func(st MCPServerState) ggui.Widget {
+		if !st.Enabled && !st.Running && st.Err == "" {
+			return ggui.Empty()
+		}
 		var rows []ggui.Widget
 
 		// Status row.
@@ -273,18 +282,12 @@ func mcpServerSettings(m *Model) ggui.Widget {
 			).Gap(8))
 		}
 
-		rows = append(rows, ui.Caption(tr("14 tools: sandboxes, exec, logs, snapshots, containers, images, routes.")).Size(12))
+		rows = append(rows, ui.Caption(tr("14 tools: sandboxes, exec, logs, snapshots, containers, images, routes.")).Size(12), portRow)
 
-		return widget.Column(rows...).Gap(10).Stretch()
+		return labDetails(rows...)
 	})
 
-	return widget.Column(
-		toggleRow,
-		ui.Divider(),
-		portRow,
-		ui.Divider(),
-		details,
-	).Gap(12).Stretch()
+	return widget.Column(toggleRow, details).Stretch()
 }
 
 func extensionsLabsSettings(m *Model) ggui.Widget {
@@ -308,29 +311,19 @@ func extensionsLabsSettings(m *Model) ggui.Widget {
 		},
 	)
 	details := ggui.View(status, func(st labsExtStatus) ggui.Widget {
-		var dotColor color.Color = colorGray
-		stateText := tr("Off")
-		var trailing []ggui.Widget
-		if st.on {
-			dotColor = colorGreen
-			if st.count > 0 {
-				stateText = tr("Enabled") + " · " + trn(st.count, "%d extension installed", "%d extensions installed")
-			} else {
-				stateText = tr("Enabled")
-			}
-			trailing = append(trailing, ui.Button(tr("Open Extensions"), func() { m.Go(PageExtensions) }).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Puzzle, 14)))
+		if !st.on {
+			return ggui.Empty()
 		}
-		parts := []ggui.Widget{
-			dot(dotColor, 7),
+		stateText := tr("Enabled")
+		if st.count > 0 {
+			stateText += " · " + trn(st.count, "%d extension installed", "%d extensions installed")
+		}
+		return labDetails(widget.Row(
+			dot(colorGreen, 7),
 			widget.Expanded(widget.Text(stateText).Size(13).Weight(ggui.WeightMedium)),
-		}
-		parts = append(parts, trailing...)
-		return widget.Row(parts...).Gap(8).Align(widget.AlignCenter)
+			ui.Button(tr("Open Extensions"), func() { m.Go(PageExtensions) }).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Puzzle, 14)),
+		).Gap(8).Align(widget.AlignCenter))
 	})
 
-	return widget.Column(
-		toggleRow,
-		ui.Divider(),
-		details,
-	).Gap(12).Stretch()
+	return widget.Column(toggleRow, details).Stretch()
 }

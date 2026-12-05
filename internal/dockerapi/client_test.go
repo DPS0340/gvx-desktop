@@ -3,6 +3,7 @@ package dockerapi
 import (
 	"context"
 	"encoding/binary"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -602,5 +603,52 @@ func TestNetworks(t *testing.T) {
 	want := []string{"GET /networks", "DELETE /networks/shop_default", "POST /networks/prune", "GET /containers/json?all=1"}
 	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
 		t.Errorf("requests\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+func TestNetworkCreateConnectDisconnect(t *testing.T) {
+	var calls []string
+	c := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Method+" "+r.URL.Path+" "+r.Header.Get("Content-Type")+" "+string(body))
+		switch r.URL.Path {
+		case "/networks/create":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"ff55","Warning":""}`))
+		case "/networks/taken/connect":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"endpoint with name web already exists in network taken"}`))
+		}
+	})
+	ctx := context.Background()
+	id, err := c.CreateNetwork(ctx, NetworkCreate{Name: "backend"})
+	if err != nil || id != "ff55" {
+		t.Fatalf("CreateNetwork: %q, %v", id, err)
+	}
+	// With no subnet asked for, the engine picks one: no IPAM is sent.
+	if got := calls[0]; got != `POST /networks/create application/json {"Name":"backend","Driver":"bridge","Internal":false}` {
+		t.Errorf("create sent %s", got)
+	}
+	if _, err := c.CreateNetwork(ctx, NetworkCreate{Name: "db", Internal: true, Subnet: "10.89.5.0/24", Gateway: "10.89.5.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls[1]; got != `POST /networks/create application/json {"Name":"db","Driver":"bridge","Internal":true,"IPAM":{"Config":[{"Subnet":"10.89.5.0/24","Gateway":"10.89.5.1"}]}}` {
+		t.Errorf("create sent %s", got)
+	}
+	if err := c.ConnectNetwork(ctx, "bb11", "c1", []string{"web"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls[2]; got != `POST /networks/bb11/connect application/json {"Container":"c1","EndpointConfig":{"Aliases":["web"]}}` {
+		t.Errorf("connect sent %s", got)
+	}
+	if err := c.DisconnectNetwork(ctx, "bb11", "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls[3]; got != `POST /networks/bb11/disconnect application/json {"Container":"c1"}` {
+		t.Errorf("disconnect sent %s", got)
+	}
+	// What the engine says of a call it refuses is the error.
+	if err := c.ConnectNetwork(ctx, "taken", "c1", nil); err == nil || err.Error() != "endpoint with name web already exists in network taken" {
+		t.Errorf("refused connect: %v", err)
 	}
 }

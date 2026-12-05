@@ -122,7 +122,7 @@ func TestSetSourceAndSettingsUI(t *testing.T) {
 	defer p.Close()
 	p.Frame()
 
-	m.Go(PageSettings)
+	m.GoSettings(SettingsRuntime)
 	p.Frame()
 	if _, ok := p.Find("Source repository"); ok {
 		t.Fatalf("source fields shown while on release channel")

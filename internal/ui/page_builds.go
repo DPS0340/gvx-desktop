@@ -202,7 +202,7 @@ func buildsPage(m *Model) ggui.Widget {
 			case buildsNoEngine:
 				return widget.Center(ui.EmptyState(tr("No builder"), tr("Builds show here when the app's own Docker engine runs them. It is turned on in Settings.")).
 					Media(glyph(lucide.Hammer, 32).Color(colorGray)).
-					Action(ui.Button(tr("Open Settings"), func() { m.Go(PageSettings) }).Outline()))
+					Action(ui.Button(tr("Open Settings"), func() { m.GoSettings(SettingsDocker) }).Outline()))
 			case buildsNone:
 				return widget.Center(ui.EmptyState(tr("No builds yet"), tr("Run docker build against this engine. Each build shows here with its steps, its logs and its trace.")).
 					Media(glyph(lucide.Hammer, 32).Color(colorGray)).
@@ -219,7 +219,7 @@ func buildsPage(m *Model) ggui.Widget {
 		})),
 	).Stretch()
 	open := ggui.Map(m.BuildOpen, func(ref string) bool { return ref != "" })
-	return sheetOverlay(list, buildSheet(m), open, m.SheetSize, m.SheetSize.Set)
+	return sheetOverlay(m, list, buildSheet(m), open)
 }
 
 // builderWake starts the builder to read its history, while it is idle

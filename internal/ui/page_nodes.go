@@ -17,14 +17,17 @@ import (
 // node, and Remove for each agent.
 func nodesSection(m *Model) ggui.Widget {
 	nodes := ggui.Derived(func() []ClusterNode {
-		return sortNodesBy(clusterNodes(m.Rows.Get(), m.KubeNodes.Get()), m.NodeSort.Get())
+		m.ActiveCluster.Get()
+		return sortNodesBy(clusterNodes(m.activeClusterRows(m.Rows.Get()), m.KubeNodes.Get()), m.NodeSort.Get())
 	}).WithEqual(func(a, b []ClusterNode) bool { return slices.EqualFunc(a, b, ClusterNode.Equal) })
 	type addState struct {
 		why    string
 		adding bool
 	}
-	blocked := ggui.Combine(m.Rows, m.AddingNode, func(rows []Row, adding bool) addState {
-		return addState{why: AddNodeBlocked(rows), adding: adding}
+	blocked := ggui.Derived(func() addState {
+		rows, adding := m.Rows.Get(), m.AddingNode.Get()
+		m.ActiveCluster.Get()
+		return addState{why: m.addNodeBlocked(rows), adding: adding}
 	})
 	add := ggui.View(blocked, func(st addState) ggui.Widget {
 		if st.adding {

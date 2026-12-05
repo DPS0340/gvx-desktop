@@ -90,19 +90,20 @@ func clusterNodes(rows []Row, kube []kubeapi.Node) []ClusterNode {
 	return out
 }
 
-// agentsOf are the IDs of the cluster's agents in specs.
-func agentsOf(specs []sandbox.Spec) []string {
+// agentsOfServer are the IDs of the agents of server's cluster in specs:
+// another cluster's agents are not its own.
+func agentsOfServer(specs []sandbox.Spec, server sandbox.Spec) []string {
 	var ids []string
-	for _, a := range recipes.Agents(specs) {
+	for _, a := range recipes.ClusterAgentSpecs(specs, recipes.ClusterNameOf(server)) {
 		ids = append(ids, a.ID)
 	}
 	return ids
 }
 
-// forAgents calls fn with each of the cluster's agents and its state, as
-// the cluster's server is paused, resumed, started or stopped.
-func (m *Model) forAgents(fn func(id string, st sandbox.State)) {
-	for _, a := range agentsOf(ggui.Peek(m.Specs)) {
+// forAgents calls fn with each of the agents of server's cluster and its
+// state, as the server is paused, resumed, started or stopped.
+func (m *Model) forAgents(server sandbox.Spec, fn func(id string, st sandbox.State)) {
+	for _, a := range agentsOfServer(ggui.Peek(m.Specs), server) {
 		fn(a, m.sup.State(a))
 	}
 }
@@ -132,6 +133,16 @@ func AddNodeBlocked(rows []Row) string {
 	return tr("Set up Kubernetes to add a node.")
 }
 
+// addNodeBlocked is AddNodeBlocked for the cluster the page shows. The
+// nodes' network has one server's address: the cluster named k3s is the
+// one that takes more nodes.
+func (m *Model) addNodeBlocked(rows []Row) string {
+	if server, ok := m.activeClusterRow(rows); ok && recipes.ClusterNameOf(server.Spec) != recipes.DefaultClusterName {
+		return tr("Only the cluster named %s takes more nodes.", recipes.DefaultClusterName)
+	}
+	return AddNodeBlocked(rows)
+}
+
 // AddNode adds an agent to the cluster and starts it. The first one moves
 // the server onto the nodes' network, which restarts it: the user is asked
 // first.
@@ -140,11 +151,18 @@ func (m *Model) AddNode() {
 		return
 	}
 	rows := ggui.Peek(m.Rows)
-	if why := AddNodeBlocked(rows); why != "" {
+	if why := m.addNodeBlocked(rows); why != "" {
 		m.toastError(tr("Could not add a node"), errors.New(why))
 		return
 	}
-	server, _ := m.RecipeSandbox(rows, recipes.Kubernetes)
+	var server Row
+	if s, ok := recipes.ClusterServerSpec(ggui.Peek(m.Specs), recipes.DefaultClusterName); ok {
+		for _, r := range rows {
+			if r.Spec.ID == s.ID {
+				server = r
+			}
+		}
+	}
 	if _, on := recipes.NodeAddr(server.Spec); on {
 		m.addAgent(server.Spec.ID)
 		return
@@ -224,9 +242,11 @@ func (m *Model) serverToken(ctx context.Context, serverID string) (string, error
 // data was made anew, is up: with the token it has now, which is not the
 // one they were made with and would be turned away with.
 func (m *Model) rejoinAgents(serverID string) {
-	if len(agentsOf(ggui.Peek(m.Specs))) == 0 {
+	server, ok := m.spec(serverID)
+	if !ok || len(agentsOfServer(ggui.Peek(m.Specs), server)) == 0 {
 		return
 	}
+	cluster := recipes.ClusterNameOf(server)
 	var token string
 	m.async(func(ctx context.Context) (err error) {
 		token, err = m.serverToken(ctx, serverID)
@@ -241,7 +261,7 @@ func (m *Model) rejoinAgents(serverID string) {
 		specs := slices.Clone(ggui.Peek(m.Specs))
 		var agents []string
 		for i, s := range specs {
-			if s.Recipe == recipes.KubernetesAgent {
+			if s.Recipe == recipes.KubernetesAgent && recipes.ClusterNameOf(s) == cluster {
 				specs[i] = recipes.WithAgentToken(s, token)
 				agents = append(agents, s.ID)
 			}

@@ -393,7 +393,10 @@ func (m *Model) followExtensions() {
 		hi := m.updateHostInfoSnapshot(set, eng, cOpen)
 
 		if set.Extensions {
-			if m.extMgrPtr.Load() == nil {
+			// Extensions start in sandboxes, so not before rungvx was looked
+			// for: one started sooner fails with "rungvx binary not found"
+			// and stays failed, though rungvx is found a moment later.
+			if m.extMgrPtr.Load() == nil && (eng.Checked || m.Offline) {
 				m.initExtensions()
 			}
 		} else {

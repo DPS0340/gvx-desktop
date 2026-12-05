@@ -574,7 +574,7 @@ func smallButton(text string, onTap func()) *ui.ButtonWidget {
 
 // How tall the details sheet stands over its list.
 const (
-	SheetHalf = iota // half of the page: the list shows over it
+	SheetHalf = iota // part of the page, as tall as it was last dragged: the list shows over it
 	SheetFull        // all of the page but a sliver
 	SheetPeek        // its head alone
 )
@@ -583,8 +583,10 @@ const (
 // moves between them.
 const (
 	sheetPeekH    = 52.0
-	sheetHalfH    = 340.0
-	sheetSliver   = 10.0 // what shows of the list over a full sheet
+	sheetHalfH    = 340.0 // where it stands until it is dragged
+	sheetMidMin   = 168.0 // the least it stands at over its head: its tabs and a few lines
+	sheetSnap     = 40.0  // how near the page's top a drag ends to stand it full
+	sheetSliver   = 10.0  // what shows of the list over a full sheet
 	sheetGripH    = 12.0
 	sheetRadius   = 12.0
 	sheetDuration = 240 * time.Millisecond
@@ -594,14 +596,17 @@ const (
 var sheetEase = ggui.CubicBezier(0.2, 0.8, 0.2, 1)
 
 // sheetOverlayWidget lays a sheet over the bottom of a list: it slides up
-// as it opens, stands at one of three heights, and is dragged between them
-// by the grip along its top. Build one with sheetOverlay.
+// as it opens, and is dragged by the grip along its top to its head alone,
+// to the whole page, or to any height between, where it stays. Build one
+// with sheetOverlay.
 type sheetOverlayWidget struct {
 	props       property.Owner
 	list, sheet ggui.Widget
 	open        property.Value[bool]
 	size        property.Value[int]
+	height      property.Value[float64] // where it stands at SheetHalf
 	onSize      func(int)
+	onHeight    func(float64)
 	motion      ggui.Motion
 	grip        sheetGrip
 	block       sheetBlock
@@ -610,16 +615,17 @@ type sheetOverlayWidget struct {
 	listH                     float64
 }
 
-// sheetOverlay lays sheet over list while open says so, as tall as size
-// says; onSize is told the height a drag leaves it at.
-func sheetOverlay(list, sheet ggui.Widget, open ggui.Readable[bool], size ggui.Readable[int], onSize func(int)) ggui.Widget {
-	w := &sheetOverlayWidget{list: list, sheet: sheet, onSize: onSize}
+// sheetOverlay lays sheet over list while open says so, as tall as the
+// model says every page's sheet stands, which a drag of its grip changes.
+func sheetOverlay(m *Model, list, sheet ggui.Widget, open ggui.Readable[bool]) ggui.Widget {
+	w := &sheetOverlayWidget{list: list, sheet: sheet, onSize: m.SheetSize.Set, onHeight: m.SheetHeight.Set}
 	w.motion.Easing(sheetEase)
 	w.grip.w = w
 	w.grip.Role = ggui.RoleButton
 	w.grip.SetName(tr("Resize the details"))
 	property.Bind(&w.props, &w.open, open, "open")
-	property.Bind(&w.props, &w.size, size, "size")
+	property.Bind(&w.props, &w.size, m.SheetSize, "size")
+	property.Bind(&w.props, &w.height, m.SheetHeight, "height")
 	return w
 }
 
@@ -631,7 +637,7 @@ func (w *sheetOverlayWidget) heightOf(size int) float64 {
 	case SheetFull:
 		return w.full
 	}
-	return min(sheetHalfH, w.full)
+	return min(max(w.height.Get(), sheetMidMin), w.full)
 }
 
 // Layout implements ggui.Widget.
@@ -737,14 +743,19 @@ func (g *sheetGrip) HandlePointer(ev ggui.PointerEvent) bool {
 	case ggui.PointerUp:
 		if g.dragging {
 			g.dragging = false
-			// Where it was let go says where it stands: its head alone, half
-			// of the page, or all of it.
-			to := SheetFull
+			// Where it was let go is where it stands: near the page's
+			// foot its head alone, near its top all of it, and anywhere
+			// between as tall as it was left.
+			to := SheetHalf
 			switch h := min(max(g.height, sheetPeekH), g.w.full); {
-			case h < sheetHalfH/2:
+			case h < (sheetPeekH+sheetMidMin)/2:
 				to = SheetPeek
-			case h < (sheetHalfH+g.w.full)/2:
-				to = SheetHalf
+			case h > g.w.full-sheetSnap:
+				to = SheetFull
+			default:
+				if g.w.onHeight != nil {
+					g.w.onHeight(max(h, sheetMidMin))
+				}
 			}
 			g.w.props.Changed()
 			if g.w.onSize != nil {
@@ -805,7 +816,8 @@ func lineRow(cells ...ggui.Widget) ggui.Widget {
 	).Stretch()
 }
 
-// noteRow is a thing worth knowing: what it is about, and what to know.
+// noteRow is a thing worth knowing, told in full: what it is about, and
+// what to know.
 func noteRow(title, text string) ggui.Widget {
 	return widget.Column(
 		hairline(),
@@ -814,6 +826,33 @@ func noteRow(title, text string) ggui.Widget {
 			widget.Text(text).Size(12.5).Color(colorDim),
 		).Gap(2).Stretch()).Pad(9, 0),
 	).Stretch()
+}
+
+// note is a thing worth knowing: what it is about, and what to know. One
+// that asks something of its reader is told in full, not folded.
+type note struct {
+	title, text string
+	full        bool
+}
+
+// notesSection is what is worth knowing of a page, folded: a line for what
+// each note is about, which opens on what there is to know. open holds the
+// ones that are open, by their titles.
+func notesSection(open ggui.Binding[[]string], notes ...note) ggui.Widget {
+	parts := []ggui.Widget{sectionHead(tr("Good to know"), nil)}
+	var items []ui.AccordionEntry
+	for _, n := range notes {
+		if n.full {
+			parts = append(parts, noteRow(n.title, n.text))
+			continue
+		}
+		items = append(items, ui.AccordionItem(n.title, n.title,
+			widget.Box(widget.Text(n.text).Size(12.5).Color(colorDim)).Pad(0, 24, 10, 0),
+		).Header(widget.Text(n.title).Size(13)))
+	}
+	parts = append(parts, hairline(),
+		uitheme.Override(func(t *uitheme.Theme) { t.Space = 6 }, ui.Accordion(open, items...).Multiple().Name(tr("Good to know"))))
+	return widget.Column(parts...).Stretch()
 }
 
 // linkQuiet is the look of a link that is no louder than the words around

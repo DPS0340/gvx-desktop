@@ -43,45 +43,30 @@ func workloadsView(m *Model) ggui.Widget {
 }
 
 func workloadsSection(m *Model) ggui.Widget {
-	type emptyState struct {
-		visible  int
-		total    int
-		filtered bool
-		system   bool
-	}
-	st := ggui.Derived(func() emptyState {
-		total := m.Workloads.Get().Items
-		sys := m.SystemPods.Get()
-		ns := m.KubeNamespace.Get()
-		q := m.WorkloadQuery.Get()
-		vis := filterWorkloads(namespaceWorkloads(userWorkloads(total, sys), ns), q)
-		return emptyState{
-			visible:  len(vis),
-			total:    len(total),
+	st := ggui.Derived(func() kubeEmptyState {
+		all := m.Workloads.Get().Items
+		ns, q := m.KubeNamespace.Get(), m.WorkloadQuery.Get()
+		mine := userWorkloads(all, m.SystemPods.Get())
+		return kubeEmptyState{
+			visible:  len(filterWorkloads(namespaceWorkloads(mine, ns), q)),
+			hidden:   len(all) - len(mine),
 			filtered: strings.TrimSpace(q) != "" || ns != "",
-			system:   sys,
 		}
 	})
-	note := ggui.View(st, func(s emptyState) ggui.Widget {
-		if s.visible > 0 {
-			return ggui.Empty()
+	note := kubeEmpty(m, st, func() {
+		m.WorkloadQuery.Set("")
+		m.KubeNamespace.Set("")
+	}, func() kubeEmptyWords {
+		return kubeEmptyWords{
+			icon:    lucide.Boxes,
+			title:   tr("No workloads yet"),
+			text:    tr("Apply a manifest or install a chart, and its Deployments, StatefulSets, DaemonSets and Jobs show here."),
+			action:  applyYAMLAction(m),
+			noMatch: tr("No workloads match the current filter."),
+			hidden: func(n int) string {
+				return trn(n, "%d system workload hidden by the switch above.", "%d system workloads hidden by the switch above.")
+			},
 		}
-		if s.filtered {
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(tr("No workloads match the current filter.")).Size(13)),
-				ui.Button(tr("Clear filter"), func() {
-					m.WorkloadQuery.Set("")
-					m.KubeNamespace.Set("")
-				}).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
-		}
-		if !s.system && s.total > 0 {
-			return widget.Padding(
-				ui.Caption(trn(s.total, "%d system workload hidden by the switch above.", "%d system workloads hidden by the switch above.")).Size(13),
-				12, flatGutter,
-			)
-		}
-		return widget.Padding(ui.Caption(tr("No workloads in the cluster yet.")).Size(13), 12, flatGutter)
 	})
 	return widget.Column(workloadsTable(m), note).Stretch()
 }

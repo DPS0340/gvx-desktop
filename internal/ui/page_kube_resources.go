@@ -13,6 +13,7 @@ import (
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
+	"github.com/ironpark/gvx-desktop/internal/recipes"
 )
 
 // ---- Ingresses ----------------------------------------------------------
@@ -147,51 +148,48 @@ func ingressesSection(m *Model) ggui.Widget {
 			return widget.Row(tip(open, why), moreMenu(tr("More actions for %s", ing.Name()), items...)).Gap(2)
 		})
 	}
-	type emptyState struct {
-		visible  int
-		total    int
-		filtered bool
-		system   bool
-		traefik  bool
-	}
-	empty := ggui.Derived(func() emptyState {
+	st := ggui.Derived(func() kubeEmptyState {
 		all := m.Ingresses.Get().Items
-		return emptyState{
+		hidden := 0
+		if !m.SystemPods.Get() {
+			for _, ing := range all {
+				if systemNamespace(ing.Namespace()) {
+					hidden++
+				}
+			}
+		}
+		return kubeEmptyState{
 			visible:  len(visible.Get()),
-			total:    len(all),
+			hidden:   hidden,
 			filtered: strings.TrimSpace(m.IngressQuery.Get()) != "" || m.KubeNamespace.Get() != "",
-			system:   m.SystemPods.Get(),
-			traefik:  m.Traefik(),
 		}
 	})
-	note := ggui.View(empty, func(s emptyState) ggui.Widget {
-		if s.visible > 0 {
-			return ggui.Empty()
+	note := kubeEmpty(m, st, func() {
+		m.IngressQuery.Set("")
+		m.KubeNamespace.Set("")
+	}, func() kubeEmptyWords {
+		w := kubeEmptyWords{
+			icon:    lucide.Globe,
+			title:   tr("No ingresses yet"),
+			text:    tr("Apply an Ingress manifest to route HTTP/HTTPS traffic to services in your cluster."),
+			action:  applyYAMLAction(m),
+			noMatch: tr("No ingresses match the current filter."),
+			hidden: func(n int) string {
+				return trn(n, "%d system ingress hidden by the switch above.", "%d system ingresses hidden by the switch above.")
+			},
 		}
-		if s.filtered {
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(tr("No ingresses match the current filter.")).Size(13)),
-				ui.Button(tr("Clear filter"), func() {
-					m.IngressQuery.Set("")
-					m.KubeNamespace.Set("")
-				}).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
+		// An Ingress is of use once Traefik answers it and this computer
+		// reaches Traefik: what is missing of that comes first.
+		row, _ := m.activeClusterRow(ggui.Peek(m.Rows))
+		spec := row.Spec
+		if h, s := recipes.WebPorts(spec); !recipes.TraefikOf(spec) {
+			w.text = tr("Nothing answers an Ingress while Traefik is off.")
+			w.action = ui.Button(tr("Turn on Traefik"), func() { m.ReachWeb(true) }).Outline().Size(ui.ButtonSmall)
+		} else if h == 0 && s == 0 {
+			w.text = tr("Traefik runs, but the node's ports 80 and 443 are not published to this computer.")
+			w.action = ui.Button(tr("Publish ports"), func() { m.ReachWeb(false) }).Outline().Size(ui.ButtonSmall)
 		}
-		if !s.system && s.total > 0 {
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(trn(s.total, "%d system ingress hidden by the switch above.", "%d system ingresses hidden by the switch above.")).Size(13)),
-				ui.Button(tr("Show system"), func() { m.SystemPods.Set(true) }).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
-		}
-		desc := tr("Apply an Ingress manifest to route HTTP/HTTPS traffic to services in your cluster.")
-		action := ui.Button(tr("Apply YAML…"), m.OpenApplyYAML).Outline().Icon(glyph(lucide.FilePlus, 14))
-		if !s.traefik {
-			desc = tr("Turn on Traefik in Settings → Kubernetes to route Ingress resources to your cluster.")
-			action = ui.Button(tr("Open Settings"), func() { m.Go(PageSettings) }).Outline().Icon(glyph(lucide.Settings, 14))
-		}
-		return widget.Box(widget.Center(ui.EmptyState(tr("No ingresses yet"), desc).
-			Media(glyph(lucide.Globe, 28).Color(colorGray)).
-			Action(action))).Pad(24, 0)
+		return w
 	})
 	return widget.Column(flatTable(visible, I.Key, I.Name, cols, actions, nil), note).Stretch()
 }
@@ -313,7 +311,8 @@ func configMapsSection(m *Model) ggui.Widget {
 			).Gap(2)
 		})
 	}
-	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []CM) int { return len(v) }), ggui.Map(m.ConfigMaps, func(l Listing[CM]) int { return len(l.Items) }), tr("No ConfigMaps found."))
+	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []CM) int { return len(v) }), hiddenSystem(m, m.ConfigMaps, CM.Namespace),
+		lucide.FileSliders, tr("No ConfigMaps yet"), tr("A ConfigMap holds configuration for pods to read as files or environment variables."))
 	return widget.Column(
 		flatTable(visible, CM.Key, CM.Name, cols, actions, func(cm CM) { m.OpenResourceYAML("ConfigMap", cm.Namespace(), cm.Name()) }),
 		note,
@@ -378,7 +377,8 @@ func secretsSection(m *Model) ggui.Widget {
 			).Gap(2)
 		})
 	}
-	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []S) int { return len(v) }), ggui.Map(m.Secrets, func(l Listing[S]) int { return len(l.Items) }), tr("No Secrets found."))
+	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []S) int { return len(v) }), hiddenSystem(m, m.Secrets, S.Namespace),
+		lucide.KeyRound, tr("No Secrets yet"), tr("A Secret holds credentials and keys for pods, apart from their manifests."))
 	return widget.Column(
 		flatTable(visible, S.Key, S.Name, cols, actions, func(sec S) { m.OpenSecretInspector(sec) }),
 		note,
@@ -469,47 +469,53 @@ func pvcsSection(m *Model) ggui.Widget {
 			).Gap(2)
 		})
 	}
-	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []P) int { return len(v) }), ggui.Map(m.PVCs, func(l Listing[P]) int { return len(l.Items) }), tr("No PersistentVolumeClaims found."))
+	note := kubeResourceEmptyNote(m, ggui.Map(visible, func(v []P) int { return len(v) }), hiddenSystem(m, m.PVCs, P.Namespace),
+		lucide.HardDrive, tr("No PersistentVolumeClaims yet"), tr("A claim asks the cluster for storage that outlives the pod using it."))
 	return widget.Column(
 		flatTable(visible, P.Key, P.Name, cols, actions, func(pvc P) { m.OpenResourceYAML("PersistentVolumeClaim", pvc.Namespace(), pvc.Name()) }),
 		note,
 	).Stretch()
 }
 
-func kubeResourceEmptyNote(m *Model, visibleCount, totalCount ggui.Readable[int], emptyMsg string) ggui.Widget {
-	type st struct {
-		vis, total int
-		filtered   bool
-		system     bool
-	}
-	state := ggui.Derived(func() st {
-		return st{
-			vis:      visibleCount.Get(),
-			total:    totalCount.Get(),
+// hiddenSystem counts what of a list the System switch keeps from its
+// view: the system's own, while the switch is off.
+func hiddenSystem[T any](m *Model, list ggui.Readable[Listing[T]], namespace func(T) string) ggui.Readable[int] {
+	return ggui.Derived(func() int {
+		if m.SystemPods.Get() {
+			return 0
+		}
+		n := 0
+		for _, it := range list.Get().Items {
+			if systemNamespace(namespace(it)) {
+				n++
+			}
+		}
+		return n
+	})
+}
+
+func kubeResourceEmptyNote(m *Model, visibleCount, hiddenCount ggui.Readable[int], icon *icons.Glyph, title, text string) ggui.Widget {
+	st := ggui.Derived(func() kubeEmptyState {
+		return kubeEmptyState{
+			visible:  visibleCount.Get(),
+			hidden:   hiddenCount.Get(),
 			filtered: strings.TrimSpace(m.KubeResQuery.Get()) != "" || m.KubeNamespace.Get() != "",
-			system:   m.SystemPods.Get(),
 		}
 	})
-	return ggui.View(state, func(s st) ggui.Widget {
-		if s.vis > 0 {
-			return ggui.Empty()
+	return kubeEmpty(m, st, func() {
+		m.KubeResQuery.Set("")
+		m.KubeNamespace.Set("")
+	}, func() kubeEmptyWords {
+		return kubeEmptyWords{
+			icon:    icon,
+			title:   title,
+			text:    text,
+			action:  applyYAMLAction(m),
+			noMatch: tr("No resources match the current filter."),
+			hidden: func(n int) string {
+				return trn(n, "%d system resource hidden by the switch above.", "%d system resources hidden by the switch above.")
+			},
 		}
-		if s.filtered {
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(tr("No resources match the current filter.")).Size(13)),
-				ui.Button(tr("Clear filter"), func() {
-					m.KubeResQuery.Set("")
-					m.KubeNamespace.Set("")
-				}).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
-		}
-		if !s.system && s.total > 0 {
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(trn(s.total, "%d system resource hidden by the switch above.", "%d system resources hidden by the switch above.")).Size(13)),
-				ui.Button(tr("Show system"), func() { m.SystemPods.Set(true) }).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
-		}
-		return widget.Padding(ui.Caption(emptyMsg).Size(13), 12, flatGutter)
 	})
 }
 

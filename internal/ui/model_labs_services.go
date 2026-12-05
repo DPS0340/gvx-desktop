@@ -1224,7 +1224,7 @@ func (b *modelMCPBackend) StopSandbox(ctx context.Context, target string) (mcpse
 		b.m.setResume(spec.ID, false)
 		stopIDs = []string{spec.ID}
 		if spec.Recipe == recipes.Kubernetes {
-			for _, a := range agentsOf(ggui.Peek(b.m.Specs)) {
+			for _, a := range agentsOfServer(ggui.Peek(b.m.Specs), spec) {
 				b.m.setResume(a, false)
 				stopIDs = append(stopIDs, a)
 			}
@@ -1272,7 +1272,7 @@ func (b *modelMCPBackend) DeleteSandbox(ctx context.Context, target string) erro
 		}
 		gone = []string{spec.ID}
 		if spec.Recipe == recipes.Kubernetes {
-			gone = append(gone, agentsOf(specs)...)
+			gone = append(gone, agentsOfServer(specs, spec)...)
 		}
 		timeout = time.Duration(ggui.Peek(b.m.Settings).StopTimeout) * time.Second
 		if timeout <= 0 {

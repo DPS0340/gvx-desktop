@@ -749,7 +749,7 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 	// Settings has neither an engine mode to choose nor folders to share
 	// with a sandbox, whatever a sandbox that runs dockerd is doing.
 	m.States.Set(map[string]sandbox.State{docker.ID: {Status: sandbox.Running}})
-	m.Go(PageSettings)
+	m.GoSettings(SettingsDocker)
 	p.Frame()
 	for _, gone := range []string{"Add folder", "Engine mode", "Applies only to the Docker Engine sandbox", "Your Docker Engine sandbox is still running", "daemon.json"} {
 		if shows(gone) {
@@ -806,7 +806,7 @@ func TestSandboxEngineUIAndGating(t *testing.T) {
 
 	// Settings → Docker shows builder state (idle / running) and gvx-desktop builder status line.
 	m.ExploreOpen.Set(false)
-	m.Go(PageSettings)
+	m.GoSettings(SettingsDocker)
 	m.BuilderState.Set(engine.BuilderState{Status: engine.BuilderIdle})
 	m.BuildxStatus.Set(BuildxStatus{Checked: true, Ready: true, Selected: true})
 	p.Frame()

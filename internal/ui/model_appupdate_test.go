@@ -109,7 +109,7 @@ func TestAppUpdateActionFollowsTheInstall(t *testing.T) {
 		t.Error("Homebrew's banner puts the command in its sentence")
 	}
 	m.AppUpdate.Set(brew)
-	m.Go(PageSettings)
+	m.GoSettings(SettingsAbout)
 	extUISettle(t, p, func() bool {
 		return strings.Contains(p.Semantics().String(), "brew update\\nbrew upgrade --cask ironpark/tap/gvx-desktop")
 	}, "the settings show Homebrew's command")

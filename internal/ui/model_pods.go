@@ -550,6 +550,7 @@ func (m *Model) followPods() {
 		if ggui.Peek(events) {
 			m.LoadPodEvents()
 		}
+		m.tickHelm()
 	})
 	id := ggui.Combine(m.Pod, m.PodLogContainer, podLogsID)
 	shown := ggui.Derived(func() string {

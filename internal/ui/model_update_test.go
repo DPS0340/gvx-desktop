@@ -121,7 +121,7 @@ func TestSelectAndInstallSpecificRungvRelease(t *testing.T) {
 	}
 
 	// Open Settings and confirm Release version selector appears.
-	m.Go(PageSettings)
+	m.GoSettings(SettingsRuntime)
 	p.Frame()
 	if sem := p.Semantics().String(); !strings.Contains(sem, "Release version") {
 		t.Fatalf("Settings missing Release version selector:\n%s", sem)

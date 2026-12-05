@@ -11,6 +11,7 @@ import (
 	"github.com/ironpark/ggui/icons/lucide"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/icons"
+	uitheme "github.com/ironpark/ggui/ui/theme"
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
@@ -297,25 +298,25 @@ func dockerCLISection(m *Model) ggui.Widget {
 
 // dockerNotes are what is worth knowing of how the engine runs containers.
 func dockerNotes(m *Model) ggui.Widget {
-	parts := []ggui.Widget{sectionHead(tr("Good to know"), nil)}
-	parts = append(parts,
-		noteRow(tr("Host bind mounts"), tr("Host paths in docker run -v and Compose bind mounts mount directly into each container's sandbox — no shared-folder list is needed.")),
-		noteRow(tr("Ports"), tr("Published ports default to 127.0.0.1 only. Opt in to local network (0.0.0.0) publishing in Settings → Docker.")),
-		noteRow(tr("Architecture"), tr("The engine runs images for this CPU (linux/%s) natively.", goarch())),
-		ggui.View(m.RungvFeatures, func(f rungv.Features) ggui.Widget {
-			var text string
-			switch {
-			case f.Control && f.KeepBlobs:
-				text = tr("Supports docker run, exec, cp, pause, top, update, stats (with BLOCK I/O), diff, export, commit, build (BuildKit and Compose), push, offline save, networks, and host Unix socket bind mounts (including /var/run/docker.sock).")
-			case f.Control:
-				text = tr("Works: docker run (-d, -i, -t, --rm), exec, cp, pause, top, update, stats, build (BuildKit and Compose), ps, logs, stop, start, rm, ports on 127.0.0.1, volumes, bind mounts, pull/images, networks between containers, and Compose with several services.")
-			default:
-				text = tr("Update rungvx to v0.20 or later for exec, cp, diff, export, commit, pause, top and update.")
-			}
-			return noteRow(tr("Capabilities"), text)
-		}),
-	)
-	return widget.Column(parts...).Stretch()
+	return ggui.View(m.RungvFeatures, func(f rungv.Features) ggui.Widget {
+		var can string
+		old := false
+		switch {
+		case f.Control && f.KeepBlobs:
+			can = tr("Supports docker run, exec, cp, pause, top, update, stats (with BLOCK I/O), diff, export, commit, build (BuildKit and Compose), push, offline save, networks, and host Unix socket bind mounts (including /var/run/docker.sock).")
+		case f.Control:
+			can = tr("Works: docker run (-d, -i, -t, --rm), exec, cp, pause, top, update, stats, build (BuildKit and Compose), ps, logs, stop, start, rm, ports on 127.0.0.1, volumes, bind mounts, pull/images, networks between containers, and Compose with several services.")
+		default:
+			// Something to do, which is not folded away.
+			can, old = tr("Update rungvx to v0.20 or later for exec, cp, diff, export, commit, pause, top and update."), true
+		}
+		return notesSection(m.NotesOpen,
+			note{title: tr("Capabilities"), text: can, full: old},
+			note{title: tr("Host bind mounts"), text: tr("Host paths in docker run -v and Compose bind mounts mount directly into each container's sandbox — no shared-folder list is needed.")},
+			note{title: tr("Ports"), text: tr("Published ports default to 127.0.0.1 only. Opt in to local network (0.0.0.0) publishing in Settings → Docker.")},
+			note{title: tr("Architecture"), text: tr("The engine runs images for this CPU (linux/%s) natively.", goarch())},
+		)
+	})
 }
 
 // displayDockerHost shortens a unix:// host path under home with ~ for compact
@@ -483,7 +484,7 @@ func linkButton(m *Model, l *Link, v LinkView) *ui.ButtonWidget {
 		if l.Tool != "docker" {
 			return nil
 		}
-		b = ui.Button(tr("Open Settings"), func() { m.Go(PageSettings) }).Outline()
+		b = ui.Button(tr("Open Settings"), func() { m.GoSettings(SettingsDocker) }).Outline()
 	case ContextMissing:
 		b = ui.Button(tr("Create & use context"), func() { m.SetUpLink(l) })
 	case ContextStale:
@@ -517,37 +518,52 @@ func kubernetesPage(m *Model) ggui.Widget {
 		return PageKubernetes
 	})
 	tab := ggui.Bind(func() int { return slices.Index(views, view.Get()) }, func(i int) { m.Go(views[i]) })
-	// A tab says how many it lists, once the cluster has said.
+	// A tab says how many it lists, once the cluster has said: what its
+	// view shows with the System switch as it is, so that a tab with a
+	// count never opens on an empty list.
 	counted := tabHead
-	workloads := ggui.Derived(func() string {
-		if l := m.Workloads.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
-			return itoa(len(l.Items))
-		}
-		return ""
+	count := func(n func(system bool) (int, bool)) ggui.Readable[string] {
+		return ggui.Derived(func() string {
+			if !m.PodsOpen.Get() {
+				return ""
+			}
+			if c, ok := n(m.SystemPods.Get()); ok && c > 0 {
+				return itoa(c)
+			}
+			return ""
+		})
+	}
+	workloads := count(func(sys bool) (int, bool) {
+		l := m.Workloads.Get()
+		return len(userWorkloads(l.Items, sys)), l.Loaded && l.Err == ""
 	})
-	pods := ggui.Derived(func() string {
-		if l := m.Pods.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
-			return itoa(len(l.Items))
-		}
-		return ""
+	pods := count(func(sys bool) (int, bool) {
+		l := m.Pods.Get()
+		return len(userPods(l.Items, sys)), l.Loaded && l.Err == ""
 	})
-	services := ggui.Derived(func() string {
-		if l := m.Services.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
-			return itoa(len(l.Items))
-		}
-		return ""
+	services := count(func(sys bool) (int, bool) {
+		l := m.Services.Get()
+		return len(userServices(l.Items, sys)), l.Loaded && l.Err == ""
 	})
-	ingresses := ggui.Derived(func() string {
-		if l := m.Ingresses.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
-			return itoa(len(l.Items))
+	ingresses := count(func(sys bool) (int, bool) {
+		l := m.Ingresses.Get()
+		n := 0
+		for _, ing := range l.Items {
+			if sys || !systemNamespace(ing.Namespace()) {
+				n++
+			}
 		}
-		return ""
+		return n, l.Loaded && l.Err == ""
 	})
-	helmCount := ggui.Derived(func() string {
-		if l := m.HelmReleases.Get(); m.PodsOpen.Get() && l.Loaded && l.Err == "" && len(l.Items) > 0 {
-			return itoa(len(l.Items))
+	helmCount := count(func(sys bool) (int, bool) {
+		l := m.HelmReleases.Get()
+		n := 0
+		for _, r := range l.Items {
+			if sys || !systemNamespace(r.Namespace) {
+				n++
+			}
 		}
-		return ""
+		return n, l.Loaded && l.Err == ""
 	})
 	// What is in the cluster opens while it runs, as Go has it.
 	tabs := ggui.View(m.PodsOpen, func(open bool) ggui.Widget {
@@ -569,14 +585,31 @@ func kubernetesPage(m *Model) ggui.Widget {
 	}), tr("Refresh"))
 	applyBtn := ui.Button(tr("Apply YAML…"), m.OpenApplyYAML).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.FilePlus, 14)).
 		BindDisabled(ggui.Not(m.PodsOpen))
-	resetBtn := ggui.View(ggui.Map(m.Rows, func(rows []Row) bool {
-		_, ok := m.RecipeSandbox(rows, recipes.Kubernetes)
-		return ok
-	}), func(exists bool) ggui.Widget {
-		if !exists {
+	// What is done to the cluster as a whole, in one menu: another
+	// version, a restart, a clean start and its deletion.
+	clusterMenu := ggui.View(ggui.Map(activeClusterRowOf(m), func(r Row) string {
+		if r.Spec.ID == "" {
+			return ""
+		}
+		return recipes.ClusterNameOf(r.Spec)
+	}), func(name string) ggui.Widget {
+		if name == "" {
 			return ggui.Empty()
 		}
-		return tip(ui.Button(tr("Reset…"), m.AskResetCluster).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.RotateCcw, 14)), tr("Reset Kubernetes cluster"))
+		menu := ui.MenuWith(widget.Row(
+			glyph(lucide.ShipWheel, 14),
+			widget.Text(tr("Cluster")).Size(13).NoWrap(),
+			glyph(lucide.ChevronDown, 13),
+		).Gap(6).Align(widget.AlignCenter),
+			ui.MenuLabel(name),
+			ui.MenuItem(tr("Change Kubernetes version…"), m.OpenClusterVersion),
+			ui.MenuItem(tr("Restart cluster"), m.AskRestartCluster),
+			ui.MenuSeparator(),
+			ui.MenuItem(tr("Reset cluster…"), m.AskResetCluster),
+			ui.MenuItem(tr("Delete cluster…"), m.AskDeleteCluster).Destructive(),
+		).Name(tr("Cluster actions"))
+		menu.Popup().Align(widget.PopupEnd)
+		return uitheme.Override(func(t *uitheme.Theme) { *t = *ui.ButtonDefault.Restyle(t, ui.ButtonSmall.Base) }, menu)
 	})
 	// Filter and contextual action bar below the tabs so the tab strip never crowds.
 	toolbar := ggui.View(ggui.Combine(view, m.PodsOpen, func(p string, open bool) struct {
@@ -594,61 +627,43 @@ func kubernetesPage(m *Model) ggui.Widget {
 		if !s.open {
 			return ggui.Empty()
 		}
-		var row ggui.Widget
+		// Every view narrows its list the same way, in the same places:
+		// the namespace and the System switch at the start, the filter and
+		// what the view makes at the end.
+		system := quietSwitch(m.SystemPods, tr("Show system"))
+		filter := func(query ggui.Binding[string], name string) ggui.Widget {
+			return quietFilterWidth(query, 200, tr("Filter"), name)
+		}
+		var cells []ggui.Widget
 		switch s.page {
 		case PageWorkloads:
-			row = widget.Row(
-				kubeNamespacePicker(m),
-				quietSwitch(m.SystemPods, tr("System workloads")),
-				widget.Spacer(),
-				quietFilterWidth(m.WorkloadQuery, 200, tr("Filter"), tr("Filter by kind, name, namespace or image")),
-			).Gap(14).Align(widget.AlignCenter)
+			cells = []ggui.Widget{kubeNamespacePicker(m), system, widget.Spacer(),
+				filter(m.WorkloadQuery, tr("Filter by kind, name, namespace or image"))}
 		case PagePods:
-			row = widget.Row(
-				kubeNamespacePicker(m),
-				quietSwitch(m.SystemPods, tr("System pods")),
-				podsScope(m),
-				widget.Spacer(),
-				quietFilterWidth(m.PodQuery, 200, tr("Filter"), tr("Filter by name, namespace, node or status")),
-			).Gap(14).Align(widget.AlignCenter)
+			cells = []ggui.Widget{kubeNamespacePicker(m), system, podsScope(m), widget.Spacer(),
+				filter(m.PodQuery, tr("Filter by name, namespace, node or status"))}
 		case PageServices:
-			row = widget.Row(
-				kubeNamespacePicker(m),
-				quietSwitch(m.SystemPods, tr("System services")),
-				widget.Spacer(),
-				quietFilterWidth(m.ServiceQuery, 200, tr("Filter"), tr("Filter by name, namespace, type or selector")),
-			).Gap(14).Align(widget.AlignCenter)
+			cells = []ggui.Widget{kubeNamespacePicker(m), system, widget.Spacer(),
+				filter(m.ServiceQuery, tr("Filter by name, namespace, type or selector"))}
 		case PageIngresses:
-			row = widget.Row(
-				kubeNamespacePicker(m),
-				quietSwitch(m.SystemPods, tr("System")),
-				widget.Spacer(),
-				quietFilterWidth(m.IngressQuery, 200, tr("Filter"), tr("Filter ingresses")),
-			).Gap(14).Align(widget.AlignCenter)
+			cells = []ggui.Widget{kubeNamespacePicker(m), system, widget.Spacer(),
+				filter(m.IngressQuery, tr("Filter ingresses"))}
 		case PageKubeResources:
-			row = widget.Row(
-				kubeResourceKindSwitcher(m),
-				widget.Spacer(),
-				kubeNamespacePicker(m),
-				quietSwitch(m.SystemPods, tr("System")),
-				quietFilterWidth(m.KubeResQuery, 180, tr("Filter"), tr("Filter resources")),
-			).Gap(12).Align(widget.AlignCenter)
+			cells = []ggui.Widget{kubeResourceKindSwitcher(m), kubeNamespacePicker(m), system, widget.Spacer(),
+				filter(m.KubeResQuery, tr("Filter resources"))}
 		case PageHelm:
-			row = widget.Row(
-				kubeNamespacePicker(m),
-				quietSwitch(m.SystemPods, tr("System")),
-				quietFilterWidth(m.HelmQuery, 200, tr("Filter"), tr("Filter Helm releases")),
-				widget.Spacer(),
-				ui.Button(tr("Install chart…"), m.OpenHelmInstall).Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)),
-			).Gap(12).Align(widget.AlignCenter)
+			cells = []ggui.Widget{kubeNamespacePicker(m), system, widget.Spacer(),
+				filter(m.HelmQuery, tr("Filter Helm releases")),
+				ui.Button(tr("Install chart…"), m.OpenHelmInstall).Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14))}
 		default:
 			return ggui.Empty()
 		}
+		row := widget.Row(cells...).Gap(14).Align(widget.AlignCenter)
 		return widget.Box(row).Pad(12, pageSide, 0, pageSide)
 	})
 	newClusterBtn := ui.Button(tr("New cluster"), m.OpenNewCluster).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14))
 	page := widget.Column(
-		pageTitleBar("Kubernetes", nil, kubeClusterPicker(m), newClusterBtn, resetBtn, applyBtn, refresh),
+		pageTitleBar("Kubernetes", nil, kubeClusterPicker(m), applyBtn, newClusterBtn, clusterMenu, refresh),
 		tabBar(tabs),
 		toolbar,
 		widget.Expanded(entering(view, func(p string) ggui.Widget {
@@ -669,14 +684,22 @@ func kubernetesPage(m *Model) ggui.Widget {
 			return flatPage(clusterView(m))
 		})),
 	).Stretch()
-	// The details of the pod that is opened rise over the page's end.
-	return sheetOverlay(page, podDetail(m), ggui.Derived(m.podOpen), m.SheetSize, m.SheetSize.Set)
+	// The details of the pod or the release that is opened rise over the
+	// page's end: each on its own view, so never both.
+	helm := ggui.Derived(m.helmOpen)
+	sheet := ggui.View(helm, func(release bool) ggui.Widget {
+		if release {
+			return helmDetail(m)
+		}
+		return podDetail(m)
+	})
+	return sheetOverlay(m, page, sheet, ggui.Derived(func() bool { return m.podOpen() || helm.Get() }))
 }
 
 // clusterView is the Cluster tab: the cluster's state and actions, its
 // nodes, and how kubectl reaches it.
 func clusterView(m *Model) ggui.Widget {
-	row := recipeRow(m, recipes.Kubernetes)
+	row := activeClusterRowOf(m)
 	ggui.Effect(func() ggui.Cleanup {
 		st := row.Get().State
 		if !st.Status.Active() || st.Paused {
@@ -713,25 +736,45 @@ func clusterView(m *Model) ggui.Widget {
 			}
 			return "—"
 		})
-		// Where the node's ports 80 and 443 are on this computer, and what
-		// answers there.
-		type webFact struct{ ports, who string }
+		// Where the node's ports 80 and 443 are on this computer and what
+		// answers there, or what keeps them from it and the way past that.
+		type webFact struct {
+			ports, note string
+			action      string // what makes them reach this computer, "" when they do
+			traefik     bool   // the action turns Traefik on
+		}
 		web := ggui.Map(row, func(r Row) webFact {
 			h, s := recipes.WebPorts(r.Spec)
 			lb, traefik := recipes.ServiceLBOf(r.Spec), recipes.TraefikOf(r.Spec)
-			if r.Spec.ID == "" {
+			made := r.Spec.ID != ""
+			if !made {
 				// No cluster yet: as a new one is made.
 				h, s = m.WebPorts()
 				lb, traefik = m.ServiceLB(), m.Traefik()
 			}
-			if h == 0 && s == 0 || !lb && !traefik {
-				return webFact{}
-			}
-			f := webFact{ports: "127.0.0.1:" + itoa(h) + " · :" + itoa(s), who: tr("the load balancer")}
+			who := tr("the load balancer")
 			if traefik {
-				f.who = tr("Traefik and the load balancer")
+				who = tr("Traefik and the load balancer")
 			}
-			return f
+			switch {
+			case !lb && !traefik:
+				f := webFact{note: tr("the load balancer and Traefik are off")}
+				if made {
+					f.action, f.traefik = tr("Turn on"), true
+				}
+				return f
+			case h == 0 && s == 0:
+				// They run in the cluster, and nothing leads to them.
+				return webFact{note: tr("%s run, but the node's ports 80 and 443 are not published", who), action: tr("Publish ports")}
+			}
+			var at []string
+			if h > 0 {
+				at = append(at, "127.0.0.1:"+itoa(h))
+			}
+			if s > 0 {
+				at = append(at, ":"+itoa(s))
+			}
+			return webFact{ports: strings.Join(at, " · "), note: who}
 		})
 		volName := ggui.Map(row, func(r Row) string {
 			for _, mt := range r.Spec.Mounts {
@@ -744,14 +787,33 @@ func clusterView(m *Model) ggui.Widget {
 		return widget.Column(
 			recipeHead(m, recipes.Kubernetes, row, tr("k3s cluster")),
 			partText(tr("Unmodified k3s nodes with their kubelet, containerd and flannel, each in an unprivileged sandbox of its own. Starting takes up to two minutes.")),
-			factRow(tr("Version"), ui.MonoOf(version).Size(12).NoWrap().Ellipsis(), ""),
+			// The version, and the way to another: an upgrade is a tap
+			// from where the version is read.
+			ggui.View(ggui.Map(row, func(r Row) bool { return r.Spec.ID != "" }), func(made bool) ggui.Widget {
+				if !made {
+					return factRow(tr("Version"), ui.MonoOf(version).Size(12).NoWrap().Ellipsis(), "")
+				}
+				return widget.Column(hairline(), widget.Box(widget.Row(
+					widget.Box(dimText(tr("Version")).Size(13)).Width(132),
+					widget.Expanded(ui.MonoOf(version).Size(12).NoWrap().Ellipsis()),
+					ui.Button(tr("Change…"), m.OpenClusterVersion).Outline().Size(ui.ButtonExtraSmall).Name(tr("Change Kubernetes version")),
+				).Gap(12).Align(widget.AlignCenter)).Height(35)).Stretch()
+			}),
 			factRow(tr("API server"), ui.MonoOf(apiAddr).Size(12).NoWrap().Ellipsis(), ""),
 			factRow("NodePorts", ui.MonoOf(nodePorts).Size(12).NoWrap().Ellipsis(), tr("on this computer")),
 			ggui.View(web, func(w webFact) ggui.Widget {
-				if w.ports == "" {
-					return factRow("HTTP · HTTPS", dimText("—").Size(13), tr("the load balancer and Traefik are off"))
+				if w.ports != "" {
+					return factRow("HTTP · HTTPS", ui.Mono(w.ports).Size(12).NoWrap().Ellipsis(), w.note)
 				}
-				return factRow("HTTP · HTTPS", ui.Mono(w.ports).Size(12).NoWrap().Ellipsis(), w.who)
+				cells := []ggui.Widget{
+					widget.Box(dimText("HTTP · HTTPS").Size(13)).Width(132),
+					dimText("—").Size(13),
+					widget.Expanded(ui.OverflowTooltip(widget.Text(w.note).Size(13).Color(colorGray).NoWrap().Ellipsis())),
+				}
+				if w.action != "" {
+					cells = append(cells, ui.Button(w.action, func() { m.ReachWeb(w.traefik) }).Outline().Size(ui.ButtonExtraSmall))
+				}
+				return widget.Column(hairline(), widget.Box(widget.Row(cells...).Gap(12).Align(widget.AlignCenter)).Height(35)).Stretch()
 			}),
 			factRow(tr("State"), ui.MonoOf(volName).Size(12).NoWrap().Ellipsis(), tr("volume")),
 			podsFact(m),
@@ -763,7 +825,7 @@ func clusterView(m *Model) ggui.Widget {
 		forwardsCard(m),
 		twoColumns(
 			func() []ggui.Widget { return []ggui.Widget{cluster(), nodesSection(m)} },
-			func() []ggui.Widget { return []ggui.Widget{kubectlSection(m), kubeNotes()} },
+			func() []ggui.Widget { return []ggui.Widget{kubectlSection(m), kubeNotes(m)} },
 		),
 	).Stretch()
 }
@@ -798,16 +860,15 @@ func kubectlSection(m *Model) ggui.Widget {
 }
 
 // kubeNotes are what is worth knowing of a cluster in a user-space kernel.
-func kubeNotes() ggui.Widget {
-	return widget.Column(
-		sectionHead(tr("Good to know"), nil),
-		noteRow("iptables", tr("The node uses iptables-legacy (IPTABLES_MODE=legacy); nftables, IPVS and eBPF are not available, so kube-proxy runs in iptables mode.")),
-		noteRow("CNI", tr("flannel and Calico (VXLAN) work, with NetworkPolicy. Cilium needs eBPF and does not run.")),
-		noteRow("NodePorts", tr("Only the published range 30000–30019 reaches the host. Widen it in the sandbox settings.")),
-		noteRow(tr("Load balancers"), tr("With the service load balancer on (Settings → Kubernetes), a LoadBalancer service's ports 80 and 443 reach 127.0.0.1:8080 and :8443. Off, such a service stays pending; use a NodePort instead.")),
-		noteRow(tr("Images built here"), tr("Load them directly into the cluster's nodes (Images → Load into cluster) with a tag other than latest. For docker push, buildx --push, Tilt/Skaffold, or :latest tags, push to the built-in local registry (%s / %s), which starts automatically with Docker or Kubernetes.", recipes.RegistryLocal(), recipes.RegistryHost())),
-		noteRow(tr("Memory limits"), tr("Pod memory limits are enforced by polling, so a short burst can pass them.")),
-	).Stretch()
+func kubeNotes(m *Model) ggui.Widget {
+	return notesSection(m.NotesOpen,
+		note{title: "iptables", text: tr("The node uses iptables-legacy (IPTABLES_MODE=legacy); nftables, IPVS and eBPF are not available, so kube-proxy runs in iptables mode.")},
+		note{title: "CNI", text: tr("flannel and Calico (VXLAN) work, with NetworkPolicy. Cilium needs eBPF and does not run.")},
+		note{title: "NodePorts", text: tr("Only the published range 30000–30019 reaches the host. Widen it in the sandbox settings.")},
+		note{title: tr("Load balancers"), text: tr("A LoadBalancer service's ports 80 and 443 reach this computer on the cluster's HTTP · HTTPS ports, shown with the cluster. With the load balancer off, such a service stays pending: use a NodePort instead.")},
+		note{title: tr("Images built here"), text: tr("Load them directly into the cluster's nodes (Images → Load into cluster) with a tag other than latest. For docker push, buildx --push, Tilt/Skaffold, or :latest tags, push to the built-in local registry (%s / %s), which starts automatically with Docker or Kubernetes.", recipes.RegistryLocal(), recipes.RegistryHost())},
+		note{title: tr("Memory limits"), text: tr("Pod memory limits are enforced by polling, so a short burst can pass them.")},
+	)
 }
 
 // ---- Settings -----------------------------------------------------------

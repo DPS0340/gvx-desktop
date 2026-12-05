@@ -415,7 +415,7 @@ func TestSettingsLocalRegistrySectionRendersAndSwitchesMode(t *testing.T) {
 		s.LocalRegistry = store.LocalRegistryAuto
 	})
 
-	m.Go(PageSettings)
+	m.GoSettings(SettingsKubernetes)
 	p.Frame()
 
 	shows := func(substr string) bool {

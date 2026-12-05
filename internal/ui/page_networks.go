@@ -1,7 +1,8 @@
 package ui
 
 import (
-	"strconv"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,75 +10,178 @@ import (
 	"github.com/ironpark/ggui/icons/lucide"
 	"github.com/ironpark/ggui/ui"
 	"github.com/ironpark/ggui/ui/icons"
+	uitheme "github.com/ironpark/ggui/ui/theme"
 	"github.com/ironpark/ggui/widget"
 
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 )
 
 // The states of the Networks page, past the engine's: dockerd did not
-// answer, it has yet to, or it has listed its networks.
+// answer, it has yet to, it lists nothing the filter keeps, or it has
+// listed its networks.
 const (
 	networksFailed = iota + 1
 	networksLoading
+	networksFiltered
 	networksListed
 )
 
-// networksPage lists the engine's networks: a table to filter, and the
-// chosen network under it with the containers on it.
+var networkScopes = []string{NetworkScopeAll, NetworkScopeInUse, NetworkScopeUnused}
+
+// The columns of the networks' list: name, driver, subnet, the containers
+// on it, when it was made, and the room of what is done to it.
+var networkCols = []listCol{
+	{flex: 2.2}, {width: 84}, {flex: 1.0}, {flex: 1.5}, {width: 112}, {width: 100},
+}
+
+// networksPage lists the engine's networks as the other resources' pages
+// list theirs: the page's title with what is done to all of them, the
+// scopes and the filter, and the list, with the details of the network
+// that is opened in the sheet under it.
 func networksPage(m *Model) ggui.Widget {
-	listing := m.DockerNetworks
-	summary := ui.CaptionOf(ggui.Map(listing, func(l Listing[dockerapi.Network]) string {
-		if !l.Loaded || l.Err != "" {
-			return tr("The networks containers join, and the containers on each.")
+	all := ggui.Map(m.DockerNetworks, func(l Listing[dockerapi.Network]) []dockerapi.Network { return sortNetworks(l.Items) }).WithEqual(nil)
+	visible := ggui.Derived(func() []dockerapi.Network {
+		return filterNetworks(scopeNetworks(all.Get(), m.NetworkScope.Get()), m.NetworkQuery.Get())
+	}).WithEqual(nil)
+
+	tabs := make([]ui.TabPage, len(networkScopes))
+	for i, scope := range networkScopes {
+		count := ggui.Map(all, func(list []dockerapi.Network) string { return itoa(len(scopeNetworks(list, scope))) })
+		tabs[i] = ui.Tab(networkScopeTitle(scope), nil).Header(tabHead(networkScopeTitle(scope), count))
+	}
+	scopeBind := ggui.Bind(
+		func() int { return max(slices.Index(networkScopes, m.NetworkScope.Get()), 0) },
+		func(i int) { m.NetworkScope.Set(networkScopes[i]) },
+	)
+	closed := ggui.Not(m.ContainersOpen)
+	bar := widget.Column(
+		pageTitleBar(tr("Networks"), nil, storageActionGroup(
+			tip(iconButton(lucide.RefreshCw, tr("Refresh networks"), func() {
+				m.LoadDockerNetworks()
+				m.LoadDocker()
+			}).BindDisabled(closed), tr("Refresh")),
+			ui.Button(tr("Prune"), m.AskPruneNetworks).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.Eraser, 14)).BindDisabled(ggui.Derived(func() bool {
+				return !m.ContainersOpen.Get() || m.BusyOps.Get()["net:prune"]
+			})),
+			ui.Button(tr("Create network"), m.OpenNetworkDialog).Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)).BindDisabled(closed),
+		)),
+		tabBar(
+			ui.Tabs(scopeBind, tabs...).Line().Name(tr("Network status")),
+			quietFilter(m.NetworkQuery, tr("Filter"), tr("Filter by name, subnet or project")),
+		),
+	).Stretch()
+
+	netKey := func(n dockerapi.Network) string { return n.ID }
+	netLabel := func(n dockerapi.Network) string { return n.Name }
+	netCanSelect := func(n dockerapi.Network) (bool, string) {
+		if why := networkRemovable(n); why != "" {
+			return false, why
 		}
-		user := 0
-		for _, n := range l.Items {
-			if !n.Builtin() {
-				user++
+		return true, ""
+	}
+	checked := newBulkSelection()
+	checkedItems := ggui.Combine(visible, checked, func(items []dockerapi.Network, sel map[string]bool) []dockerapi.Network {
+		return selectedItems(items, sel, netKey, netCanSelect)
+	}).WithEqual(nil)
+	checkedCount := ggui.Map(checkedItems, func(items []dockerapi.Network) int { return len(items) })
+	clearChecked := func() { clearSelection(checked) }
+	ticks := selectCheckboxColumn(visible, checked, netKey, netLabel, netCanSelect)
+	bulkBar := ggui.If(ggui.Map(checkedCount, func(n int) bool { return n > 0 }), func() ggui.Widget {
+		remove := ui.Button(tr("Remove…"), func() {
+			m.AskRemoveNetworks(ggui.Peek(checkedItems), clearChecked)
+		}).Destructive().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Trash, 13)).BindDisabled(ggui.Map(m.BusyOps, func(b map[string]bool) bool {
+			return b["net:bulk"]
+		}))
+		return widget.Box(bulkActionStrip(checkedCount, clearChecked, remove)).Pad(8, pageSide, 0, pageSide)
+	})
+
+	heads := listHeadWidgets(listGutter, networkCols, ticks.Header,
+		dimText(tr("Name")), dimText(tr("Driver")), dimText(tr("Subnet")), dimText(tr("Containers")), dimText(tr("Created")), dimText(""))
+	nav := &rowNav{}
+	step := func(key string) func(int) {
+		return func(by int) {
+			rows := ggui.Peek(visible)
+			at := slices.IndexFunc(rows, func(n dockerapi.Network) bool { return n.ID == key })
+			if i := at + by; at >= 0 && i >= 0 && i < len(rows) {
+				nav.claim = rows[i].ID
 			}
 		}
-		return trn(user, "%d network of your own, and the built-in ones.", "%d networks of your own, and the built-in ones.")
-	}))
+	}
+	list := widget.EachKeyed(visible, netKey, func(it widget.EachItem[dockerapi.Network]) ggui.Widget {
+		key := it.Initial().ID
+		return listRow(it.Initial().Name, networkCells(m, it.Value), func() { m.SelectNetwork(key) }).
+			Named(ggui.Map(it.Value, netLabel)).
+			Selected(ggui.Map(m.Network, func(n dockerapi.Network) bool { return n.ID == key })).
+			Lead(ticks.Cell(it.Value)).
+			Actions(networkRowActions(m, it.Value)).
+			Nav(nav, key, step(key))
+	}).Stretch()
 
 	type netViewState struct {
 		state int
 		err   string
 	}
-	state := ggui.Combine(m.ContainersAccess, listing, func(a ContainersAccess, l Listing[dockerapi.Network]) netViewState {
+	state := ggui.Derived(func() netViewState {
+		l := m.DockerNetworks.Get()
 		switch {
-		case a != ContainersOpen:
-			return netViewState{state: 0}
+		case m.ContainersAccess.Get() != ContainersOpen:
+			return netViewState{}
 		case l.Err != "":
 			return netViewState{state: networksFailed, err: l.Err}
 		case !l.Loaded:
 			return netViewState{state: networksLoading}
+		case len(visible.Get()) == 0:
+			return netViewState{state: networksFiltered}
 		}
 		return netViewState{state: networksListed}
 	})
 	body := ggui.View(state, func(s netViewState) ggui.Widget {
 		switch s.state {
 		case 0:
-			return dockerStarting(m, networksGate())
+			return widget.Box(dockerStarting(m, networksGate())).Pad(16, pageSide)
 		case networksFailed:
-			return ui.Alert(tr("Could not list networks"), s.err).Destructive().Icon(icons.Alert)
+			return widget.Box(ui.Alert(tr("Could not list networks"), s.err).Destructive().Icon(icons.Alert)).Pad(16, pageSide)
 		case networksLoading:
-			return widget.Row(ui.Spinner(), ui.Caption(tr("Loading networks…"))).Gap(8)
+			return widget.Center(widget.Row(ui.Spinner(), ui.Caption(tr("Loading networks…"))).Gap(8))
+		case networksFiltered:
+			return widget.Center(widget.Column(
+				ui.Caption(tr("No networks match the current filter.")),
+				ui.Button(tr("Clear filter"), func() {
+					m.NetworkQuery.Set("")
+					m.NetworkScope.Set(NetworkScopeAll)
+				}).Outline().Size(ui.ButtonExtraSmall),
+			).Gap(10).Align(widget.AlignCenter))
 		}
-		return networksSection(m)
+		// What a network is for, under the list: with the built-in ones
+		// alone, the way to the first of one's own.
+		hint := ggui.View(ggui.Map(all, func(list []dockerapi.Network) bool {
+			return slices.ContainsFunc(list, func(n dockerapi.Network) bool { return !n.Builtin() })
+		}), func(own bool) ggui.Widget {
+			text := tr("Containers on a network of their own reach each other by name. Compose makes one for each project.")
+			if !own {
+				text = tr("These are the engine's own. Containers reach each other by name on a network that was made: Compose makes one for each project, or create one here.")
+			}
+			return widget.Box(widget.Text(text).Size(12.5).Color(colorDim)).Pad(14, listGutter, 0, listGutter)
+		})
+		return widget.Column(
+			widget.Box(heads).Pad(0, pageSide),
+			widget.Expanded(widget.Scroll(widget.Box(widget.Column(list, hint).Stretch()).Pad(2, pageSide, 16, pageSide))),
+		).Stretch()
 	})
 
-	return page(
-		pageHeader(tr("Networks"), summary,
-			tip(iconButton(lucide.RefreshCw, tr("Refresh networks"), func() {
-				m.LoadDockerNetworks()
-				m.LoadDocker()
-			}).BindDisabled(ggui.Not(m.ContainersOpen)), tr("Refresh")),
-			ui.Button(tr("Remove unused"), m.AskPruneNetworks).Outline().Icon(glyph(lucide.Eraser, 16)).BindDisabled(ggui.Derived(func() bool {
-				return !m.ContainersOpen.Get() || m.BusyOps.Get()["net:prune"]
-			})),
-		),
-		body,
-	)
+	page := widget.Column(bar, bulkBar, widget.Expanded(body)).Stretch()
+	open := ggui.Map(m.Network, func(n dockerapi.Network) bool { return n.ID != "" })
+	return sheetOverlay(m, page, networkSheet(m), open)
+}
+
+func networkScopeTitle(scope string) string {
+	switch scope {
+	case NetworkScopeInUse:
+		return tr("In use")
+	case NetworkScopeUnused:
+		return tr("Unused")
+	}
+	return tr("All")
 }
 
 // networksGate words the Networks page while the engine opens.
@@ -88,110 +192,113 @@ func networksGate() gateWords {
 	return g
 }
 
-// networksSection pairs the networks table, its filtered-empty state, and
-// the detail card below.
-func networksSection(m *Model) ggui.Widget {
-	all := ggui.Map(m.DockerNetworks, func(l Listing[dockerapi.Network]) []dockerapi.Network { return sortNetworks(l.Items) }).WithEqual(nil)
-	rows := ggui.Combine(all, m.NetworkQuery, filterNetworks).WithEqual(nil)
-	count := ggui.Combine(rows, all, func(v, a []dockerapi.Network) string { return showing(len(v), len(a)) })
-	hasVisible := ggui.Map(rows, func(v []dockerapi.Network) bool { return len(v) > 0 })
-	selected := ggui.Bind(ggui.Map(m.Network, func(n dockerapi.Network) string { return n.ID }).Get, m.SelectNetwork)
-	netKey := func(n dockerapi.Network) string { return n.ID }
-	netLabel := func(n dockerapi.Network) string { return n.Name }
-	netCanSelect := func(n dockerapi.Network) (bool, string) {
-		if why := networkRemovable(n); why != "" {
-			return false, why
-		}
-		return true, ""
+// networkCells are a network's row: its name with what it is, its driver
+// and subnet, who is on it, and when it was made.
+func networkCells(m *Model, r ggui.Readable[dockerapi.Network]) ggui.Widget {
+	type nameView struct {
+		name, project    string
+		builtin, private bool
 	}
-	checked := newBulkSelection()
-	checkedItems := ggui.Combine(rows, checked, func(items []dockerapi.Network, sel map[string]bool) []dockerapi.Network {
-		return selectedItems(items, sel, netKey, netCanSelect)
-	}).WithEqual(nil)
-	checkedCount := ggui.Map(checkedItems, func(items []dockerapi.Network) int { return len(items) })
-	clearChecked := func() { clearSelection(checked) }
-	bulkRemove := ui.Button(tr("Remove…"), func() {
-		m.AskRemoveNetworks(ggui.Peek(checkedItems), clearChecked)
-	}).Destructive().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Trash, 13)).BindDisabled(ggui.Map(m.BusyOps, func(b map[string]bool) bool {
-		return b["net:bulk"]
-	}))
-	netToolbar := bulkToolbar(filterBar(m.NetworkQuery, tr("Filter by name, subnet or project"), count), checkedCount, clearChecked, bulkRemove)
-	table := ui.Table(rows, netKey,
-		selectCheckboxColumn(rows, checked, netKey, netLabel, netCanSelect),
-		ui.Col(tr("Name"), func(r ggui.Readable[dockerapi.Network]) ggui.Widget {
-			return ggui.View(r, func(n dockerapi.Network) ggui.Widget {
-				caption := n.ShortID()
-				switch {
-				case n.Builtin():
-					caption = tr("Built in")
-				case n.Project() != "":
-					caption = "compose: " + n.Project()
-				}
-				return widget.Row(
-					glyph(lucide.Network, 16).Color(colorGray),
-					widget.Flexible(widget.Column(
-						widget.Text(n.Name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis(),
-						ui.Caption(caption).Size(11).NoWrap().Ellipsis(),
-					).Gap(1)),
-				).Gap(10).Align(widget.AlignCenter)
-			})
-		}).Grow(3),
-		ui.Col(tr("Driver"), func(r ggui.Readable[dockerapi.Network]) ggui.Widget {
-			return ggui.View(r, func(n dockerapi.Network) ggui.Widget {
-				parts := []ggui.Widget{ui.Caption(n.Driver).Size(12).NoWrap()}
-				if n.Internal {
-					parts = append(parts, tip(ui.Badge(tr("Internal")).Outline(), tr("Containers on it have no way out to the internet.")))
-				}
-				return widget.Row(parts...).Gap(6).Align(widget.AlignCenter)
-			})
-		}).W(150),
-		ui.Col(tr("Subnet"), func(r ggui.Readable[dockerapi.Network]) ggui.Widget {
-			return ui.MonoOf(ggui.Map(r, func(n dockerapi.Network) string {
-				if sub, _ := n.Subnet(); sub != "" {
-					return sub
-				}
-				return "—"
-			})).Size(12).NoWrap()
-		}).Grow(2),
-		ui.TextCol(tr("Containers"), func(n dockerapi.Network) string {
-			if len(n.Containers) == 0 {
-				return "—"
-			}
-			return strconv.Itoa(len(n.Containers))
-		}).W(100).Right(),
-		ui.Col(tr("Created"), func(r ggui.Readable[dockerapi.Network]) ggui.Widget {
-			return ui.CaptionOf(ggui.Combine(r, m.Now, func(n dockerapi.Network, now time.Time) string {
-				if n.Builtin() || n.CreatedAt().IsZero() {
-					return "—"
-				}
-				return since(n.CreatedAt(), now)
-			})).Size(12).NoWrap()
-		}).W(130),
-		ui.Col("", func(r ggui.Readable[dockerapi.Network]) ggui.Widget {
-			type netActState struct {
-				n    dockerapi.Network
-				busy bool
-			}
-			return ggui.View(ggui.Combine(r, m.BusyOps, func(n dockerapi.Network, b map[string]bool) netActState {
-				return netActState{n: n, busy: b["net:"+n.ID]}
-			}), func(st netActState) ggui.Widget {
-				return widget.Row(networkRemoveButton(m, st.n, st.busy), networkMenu(m, st.n, st.busy)).Gap(2).Justify(widget.JustifyEnd)
-			})
-		}).W(84).Identified("actions"),
-	).BindSelected(selected).RowName(func(n dockerapi.Network) string { return n.Name }).RowHeight(48).MaxRows(6).
-		Toolbar(netToolbar)
-
-	filteredEmpty := ggui.If(ggui.Not(hasVisible), func() ggui.Widget {
-		return widget.Padding(widget.Row(
-			ui.Caption(tr("No networks match the current filter.")),
-			ui.Button(tr("Clear filter"), func() { m.NetworkQuery.Set("") }).Outline().Size(ui.ButtonExtraSmall),
-		).Gap(10).Align(widget.AlignCenter).Justify(widget.JustifyCenter), 16, 12)
+	name := ggui.View(ggui.Map(r, func(n dockerapi.Network) nameView {
+		return nameView{n.Name, n.Project(), n.Builtin(), n.Internal}
+	}), func(v nameView) ggui.Widget {
+		text := widget.Text(v.name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()
+		icon := glyph(lucide.Network, 15).Color(colorGray)
+		if v.builtin {
+			text, icon = text.Color(colorGray), icon.Color(colorDim)
+		}
+		cells := []ggui.Widget{icon, widget.Flexible(ui.OverflowTooltip(text))}
+		switch {
+		case v.builtin:
+			cells = append(cells, ui.Badge(tr("Built in")).Outline())
+		case v.project != "":
+			cells = append(cells, tip(ui.Badge(v.project).Secondary(), tr("Made by the Compose project %s", v.project)))
+		}
+		if v.private {
+			cells = append(cells, tip(ui.Badge(tr("Internal")).Outline(), tr("Containers on it have no way out to the internet.")))
+		}
+		return widget.Row(cells...).Gap(8).Align(widget.AlignCenter)
 	})
 
-	return widget.Column(
-		tableCard(widget.Column(table, filteredEmpty).Stretch()),
-		ggui.If(hasVisible, func() ggui.Widget { return networkDetail(m) }),
-	).Gap(16).Stretch()
+	type membersView struct {
+		n, running int
+		names      string
+		none       bool // host and none, which hold no container apart
+	}
+	members := ggui.View(ggui.Derived(func() membersView {
+		n := r.Get()
+		mem := networkMembers(n, m.DockerContainers.Get().Items)
+		v := membersView{n: len(mem), none: n.Name == "host" || n.Name == "none"}
+		var names []string
+		for _, x := range mem {
+			if x.State == "running" {
+				v.running++
+			}
+			if x.Name != "" {
+				names = append(names, x.Name)
+			}
+		}
+		v.names = strings.Join(names, ", ")
+		return v
+	}), func(v membersView) ggui.Widget {
+		switch {
+		case v.n == 0 && v.none:
+			return widget.Text("—").Size(13).Color(colorDim)
+		case v.n == 0:
+			return ui.Caption(tr("unused")).Size(12).Color(colorDim)
+		}
+		mark := dot(colorDim, 6)
+		if v.running > 0 {
+			mark = dot(colorGreen, 7)
+		}
+		cells := []ggui.Widget{mark, widget.Text(itoa(v.n)).Size(13).Weight(ggui.WeightMedium).NoWrap()}
+		if v.names == "" {
+			return widget.Row(cells...).Gap(6).Align(widget.AlignCenter)
+		}
+		cells = append(cells, widget.Flexible(ui.Caption("· "+v.names).Size(12).NoWrap().Ellipsis()))
+		return tip(widget.Row(cells...).Gap(6).Align(widget.AlignCenter),
+			v.names+"\n"+trn(v.n, "%d container", "%d containers")+" · "+tr("%d running", v.running))
+	})
+
+	created := ggui.View(ggui.Combine(r, m.Now, func(n dockerapi.Network, now time.Time) [2]string {
+		at := n.CreatedAt()
+		if n.Builtin() || at.IsZero() {
+			return [2]string{"—", ""}
+		}
+		return [2]string{since(at, now), at.Local().Format("2006-01-02 15:04")}
+	}), func(pair [2]string) ggui.Widget {
+		text := widget.Text(pair[0]).Size(13).Color(colorGray).NoWrap().Ellipsis()
+		if pair[1] != "" {
+			return tip(text, pair[1])
+		}
+		return text
+	})
+
+	return listCells(networkCols,
+		name,
+		quietText(ggui.Map(r, func(n dockerapi.Network) string { return n.Driver })),
+		ui.MonoOf(ggui.Map(r, func(n dockerapi.Network) string {
+			if sub, _ := n.Subnet(); sub != "" {
+				return sub
+			}
+			return "—"
+		})).Size(12).Color(colorGray).NoWrap().Ellipsis(),
+		members,
+		created,
+	)
+}
+
+// networkRowActions are what is done to a network from its row.
+func networkRowActions(m *Model, r ggui.Readable[dockerapi.Network]) ggui.Widget {
+	type act struct {
+		n    dockerapi.Network
+		busy bool
+	}
+	return ggui.View(ggui.Combine(r, m.BusyOps, func(n dockerapi.Network, b map[string]bool) act {
+		return act{n: n, busy: b["net:"+n.ID]}
+	}).WithEqual(func(a, b act) bool { return a.busy == b.busy && a.n.Equal(b.n) }), func(st act) ggui.Widget {
+		return widget.Row(networkRemoveButton(m, st.n, st.busy), networkMenu(m, st.n, st.busy)).Gap(2)
+	})
 }
 
 // networkRemovable says why n cannot be removed, or "" when it can.
@@ -230,28 +337,57 @@ func networkMenu(m *Model, n dockerapi.Network, busy bool) ggui.Widget {
 	)
 }
 
-// networkDetail is the chosen network: what it is, how its containers
-// reach each other, and who is on it.
-func networkDetail(m *Model) ggui.Widget {
-	id := ggui.Map(m.Network, func(n dockerapi.Network) string { return n.ID })
-	return entering(id, func(string) ggui.Widget {
+// networkSheet is the open network's details: who is on it, with the way
+// to put a container on it and to take one off, and what it is.
+func networkSheet(m *Model) ggui.Widget {
+	// While the sheet goes down it keeps the network it showed.
+	last := ""
+	shown := ggui.Derived(func() string {
+		if id := m.Network.Get().ID; id != "" {
+			last = id
+		}
+		return last
+	})
+	return entering(shown, func(id string) ggui.Widget {
+		if id == "" {
+			return ggui.Empty()
+		}
 		type view struct {
 			n       dockerapi.Network
 			members []NetworkMember
+			others  []dockerapi.Container
 			busy    bool
 		}
+		var kept dockerapi.Network
 		v := ggui.Derived(func() view {
-			n := m.Network.Get()
-			return view{n, networkMembers(n, m.DockerContainers.Get().Items), m.BusyOps.Get()["net:"+n.ID]}
-		}).WithEqual(func(a, b view) bool {
-			return a.n.Equal(b.n) && a.busy == b.busy && slicesEqualMembers(a.members, b.members)
-		})
-		return ggui.View(v, func(v view) ggui.Widget {
-			if v.n.ID == "" {
-				return ggui.Empty()
+			ctrs := m.DockerContainers.Get().Items
+			for _, n := range m.DockerNetworks.Get().Items {
+				if n.ID == id {
+					kept = n
+					break
+				}
 			}
-			return ui.Card(networkDetailBody(m, v.n, v.members, v.busy))
+			return view{kept, networkMembers(kept, ctrs), networkCandidates(kept, ctrs), m.BusyOps.Get()["net:"+id]}
+		}).WithEqual(func(a, b view) bool {
+			return a.n.Equal(b.n) && a.busy == b.busy && slicesEqualMembers(a.members, b.members) &&
+				slices.EqualFunc(a.others, b.others, func(x, y dockerapi.Container) bool {
+					return x.ID == y.ID && x.Name() == y.Name() && x.State == y.State
+				})
 		})
+		header := ggui.View(v, func(v view) ggui.Widget { return networkHead(m, v.n, v.members, v.others, v.busy) })
+		count := ggui.Map(v, func(v view) string {
+			if len(v.members) == 0 {
+				return ""
+			}
+			return itoa(len(v.members))
+		})
+		tabs := ui.Tabs(m.NetworkTab,
+			ui.Tab(tr("Containers"), sheetScroll(ggui.View(v, func(v view) ggui.Widget {
+				return networkMembersTab(m, v.n, v.members, v.others, v.busy)
+			}))).Header(tabHead(tr("Containers"), count)),
+			headTab(tr("Details"), sheetScroll(ggui.View(v, func(v view) ggui.Widget { return networkInfo(m, v.n) }))),
+		).Line().Name(tr("Network details"))
+		return sheetFrameWith(m, m.CloseNetwork, header, tabs)
 	})
 }
 
@@ -268,7 +404,9 @@ func slicesEqualMembers(a, b []NetworkMember) bool {
 	return true
 }
 
-func networkDetailBody(m *Model, n dockerapi.Network, members []NetworkMember, busy bool) ggui.Widget {
+// networkHead is the head of a network's details: its name, how many are
+// on it, what it is in a line, and what is done to it.
+func networkHead(m *Model, n dockerapi.Network, members []NetworkMember, others []dockerapi.Container, busy bool) ggui.Widget {
 	meta := []string{n.Driver}
 	if sub, gw := n.Subnet(); sub != "" {
 		meta = append(meta, sub)
@@ -296,24 +434,111 @@ func networkDetailBody(m *Model, n dockerapi.Network, members []NetworkMember, b
 		}
 		state = stateLabel(col, trn(len(members), "%d container", "%d containers"), false, tr("%d running", running))
 	}
-	var actions []ggui.Widget
-	if why := networkRemovable(n); why == "" {
+	actions := []ggui.Widget{networkConnectMenu(m, n, others, busy)}
+	if networkRemovable(n) == "" {
 		actions = append(actions, ui.Button(tr("Remove"), func() { m.AskRemoveNetwork(n) }).Outline().Icon(glyph(lucide.Trash, 14)).Disabled(busy))
 	}
 	actions = append(actions, networkMenu(m, n, busy))
-	head := detailHead(n.Name, state, ui.Caption(strings.Join(meta, " · ")).Size(12), actions...)
+	// The name and what it is share the room before the actions, which
+	// stay at the end however short the two are.
+	cells := []ggui.Widget{widget.Expanded(widget.Row(
+		widget.Flexible(ui.OverflowTooltip(widget.Text(n.Name).Size(14).Weight(ggui.WeightSemibold).NoWrap().Ellipsis())),
+		state,
+		widget.Flexible(ui.OverflowTooltip(widget.Text(strings.Join(meta, " · ")).Size(12).Color(colorGray).NoWrap().Ellipsis())),
+	).Gap(12).Align(widget.AlignCenter))}
+	for _, a := range actions {
+		if b, ok := a.(*ui.ButtonWidget); ok {
+			a = b.Size(ui.ButtonSmall)
+		}
+		cells = append(cells, a)
+	}
+	return widget.Row(cells...).Gap(8).Align(widget.AlignCenter)
+}
 
-	parts := []ggui.Widget{head, ui.Caption(networkReach(n)).Size(12)}
-	parts = append(parts, sectionTitle(tr("Containers"), ""))
+// networkConnectMenu puts one of the containers that are not on n on it.
+// There is none to show for host and none, which take no container so.
+func networkConnectMenu(m *Model, n dockerapi.Network, others []dockerapi.Container, busy bool) ggui.Widget {
+	if n.Name == "host" || n.Name == "none" {
+		return ggui.Empty()
+	}
+	face := widget.Row(glyph(lucide.Plus, 14), widget.Text(tr("Connect container")).Size(12).Weight(ggui.WeightMedium).NoWrap()).Gap(6).Align(widget.AlignCenter)
+	var entries []ggui.Widget
+	for _, c := range others {
+		label := c.Name()
+		if c.State != "running" {
+			label += "  ·  " + c.State
+		}
+		entries = append(entries, ui.MenuItem(label, func() { m.ConnectNetwork(n, c) }))
+	}
+	menu := ui.MenuWith(face, entries...).Name(tr("Connect a container to %s", n.Name)).Disabled(len(others) == 0 || busy)
+	menu.Popup().Align(widget.PopupEnd)
+	w := uitheme.Override(func(t *uitheme.Theme) { *t = *ui.ButtonDefault.Restyle(t, ui.ButtonSmall.Base) }, menu)
+	if len(others) == 0 {
+		return tip(w, tr("Every container is on it already, or there is none."))
+	}
+	return w
+}
+
+// networkMembersTab lists the containers on n under how they reach each
+// other there.
+func networkMembersTab(m *Model, n dockerapi.Network, members []NetworkMember, others []dockerapi.Container, busy bool) ggui.Widget {
+	parts := []ggui.Widget{widget.Box(widget.Text(networkReach(n)).Size(12.5).Color(colorGray)).Pad(4, 0, 6, 0)}
 	if len(members) == 0 {
-		parts = append(parts, ui.Caption(tr("No container is on this network. Put one on it with docker run --network %s.", n.Name)).Size(12))
+		text := tr("No container is on this network. Connect one here, or start one with docker run --network %s.", n.Name)
+		if n.Name == "host" || n.Name == "none" {
+			text = tr("No container is on this network.")
+		}
+		return widget.Column(append(parts, hairline(), widget.Box(widget.Text(text).Size(13).Color(colorDim)).Pad(12, 0))...).Stretch()
 	}
 	for _, mem := range members {
-		parts = append(parts, networkMemberRow(m, n, mem))
+		parts = append(parts, lineRow(networkMemberCells(m, n, mem, busy)...))
 	}
-	parts = append(parts, sectionTitle(tr("Commands"), tr("For a terminal where docker uses the gvx context.")))
+	parts = append(parts, hairline())
+	return widget.Column(parts...).Stretch()
+}
+
+// networkInfo is what a network is, with the commands that use it.
+func networkInfo(m *Model, n dockerapi.Network) ggui.Widget {
+	sub, gw := n.Subnet()
+	created := ""
+	if at := n.CreatedAt(); !at.IsZero() && !n.Builtin() {
+		created = at.Local().Format("2006-01-02 15:04:05")
+	}
+	out := tr("Yes")
+	switch {
+	case n.Name == "none" || n.Driver == "null":
+		out = tr("No")
+	case n.Internal:
+		out = tr("No: the network is internal")
+	}
+	parts := []ggui.Widget{
+		kvText(tr("Name"), n.Name),
+		kv("ID", widget.Row(
+			widget.Flexible(ui.Mono(n.ID).Size(12).NoWrap().Ellipsis()),
+			tip(iconButton(lucide.Copy, tr("Copy ID"), func() { m.Copy(n.ID, n.ShortID()) }), tr("Copy ID")),
+		).Gap(6).Align(widget.AlignCenter)),
+		kvText(tr("Driver"), n.Driver),
+		kvText(tr("Subnet"), sub),
+		kvText(tr("Gateway"), gw),
+		kvText(tr("Internet access"), out),
+	}
+	if p := n.Project(); p != "" {
+		parts = append(parts, kvText(tr("Compose project"), p))
+	}
+	parts = append(parts, kvText(tr("Created"), created))
+	if len(n.Labels) > 0 {
+		var labels []ggui.Widget
+		for _, k := range slices.Sorted(maps.Keys(n.Labels)) {
+			labels = append(labels, ui.Badge(k+"="+n.Labels[k]).Outline())
+		}
+		parts = append(parts, kv(tr("Labels"), widget.Wrap(labels...).Gap(6)))
+	}
+	parts = append(parts, widget.Box(sectionTitle(tr("Commands"), tr("For a terminal where docker uses the gvx context."))).Pad(10, 0, 0, 0))
 	if n.Name != "none" {
 		parts = append(parts, copyable(m, "docker run --rm -it --network "+n.Name+" alpine sh", "docker run"))
+	}
+	if n.Name != "none" && n.Name != "host" {
+		parts = append(parts, copyable(m, "docker network connect "+n.Name+" <container>", "docker network connect"))
 	}
 	parts = append(parts, copyable(m, "docker network inspect "+n.Name, "docker network inspect"))
 	return widget.Column(parts...).Gap(10).Stretch()
@@ -334,9 +559,10 @@ func networkReach(n dockerapi.Network) string {
 	return tr("Containers on it reach each other by name: their container name, Compose service and aliases.")
 }
 
-// networkMemberRow is a container on a network: its state, name, address
-// and the names others reach it by.
-func networkMemberRow(m *Model, n dockerapi.Network, mem NetworkMember) ggui.Widget {
+// networkMemberCells are a container on a network: its state, its name
+// and the names others reach it by, its address, and the ways to the
+// container and off the network.
+func networkMemberCells(m *Model, n dockerapi.Network, mem NetworkMember, busy bool) []ggui.Widget {
 	col := colorGray
 	switch mem.State {
 	case "running":
@@ -360,17 +586,21 @@ func networkMemberRow(m *Model, n dockerapi.Network, mem NetworkMember) ggui.Wid
 			names = append(names, nm)
 		}
 	}
-	label := []ggui.Widget{widget.Text(displayName).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()}
+	state := mem.State
+	if state == "" {
+		state = tr("starting")
+	}
+	label := []ggui.Widget{widget.Flexible(ui.OverflowTooltip(widget.Text(displayName).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis()))}
 	if len(names) > 0 {
-		label = append(label, ui.Caption(tr("also %s", strings.Join(names, ", "))).Size(11).NoWrap().Ellipsis())
+		label = append(label, widget.Flexible(ui.OverflowTooltip(ui.Caption(tr("also %s", strings.Join(names, ", "))).Size(12).NoWrap().Ellipsis())))
 	}
 	row := []ggui.Widget{
-		widget.Box(dot(col, 8)).Pad(2),
-		widget.Expanded(widget.Column(label...).Gap(1)),
+		tip(widget.Box(stateDot(col)).Pad(2), state),
+		widget.Expanded(widget.Row(label...).Gap(10).Align(widget.AlignCenter)),
 	}
 	if addr != "" {
 		row = append(row,
-			ui.Mono(addr).Size(12).NoWrap(),
+			ui.Mono(addr).Size(12).Color(colorGray).NoWrap(),
 			tip(iconButton(lucide.Copy, tr("Copy address"), func() { m.Copy(addr, addr) }), tr("Copy address")),
 		)
 	}
@@ -380,5 +610,10 @@ func networkMemberRow(m *Model, n dockerapi.Network, mem NetworkMember) ggui.Wid
 			m.ShowContainer(id, 1)
 		}), tr("Show container")))
 	}
-	return widget.Row(row...).Gap(10).Align(widget.AlignCenter)
+	if n.Name != "host" && n.Name != "none" {
+		row = append(row, tip(iconButton(lucide.Unplug, tr("Disconnect %s", displayName), func() {
+			m.AskDisconnectNetwork(n, mem)
+		}).Disabled(busy), tr("Disconnect")))
+	}
+	return row
 }

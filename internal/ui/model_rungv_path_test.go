@@ -65,7 +65,7 @@ func TestRungvPathRegistrationInSettings(t *testing.T) {
 	// Simulate an active external rungv binary outside ~/.gvx/bin and not on PATH.
 	m.Engine.Set(Engine{Path: customRungv, Checked: true})
 	m.RungvPath.Set(probeRungvPathState(customRungv))
-	m.Page.Set(PageSettings)
+	m.GoSettings(SettingsRuntime)
 	p.Frame()
 
 	if !hasText("Terminal PATH") || !hasText("Add to PATH") {

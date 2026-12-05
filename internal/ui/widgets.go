@@ -200,10 +200,27 @@ func headed(header ggui.Widget, under ...ggui.Widget) ggui.Widget {
 	return widget.Column(append([]ggui.Widget{header}, under...)...).Stretch()
 }
 
-// page lays out a scrolling page with a gutter.
-func page(children ...ggui.Widget) ggui.Widget {
+// page lays out a scrolling page with the space a page has at its sides.
+func page(children ...ggui.Widget) ggui.Widget { return pageScroll(18, children...) }
+
+// pageScroll is the scrolling column of a page, top under what is over it.
+// It is as wide as the flat pages are: the page, less its sides.
+func pageScroll(top float64, children ...ggui.Widget) ggui.Widget {
 	body := widget.Column(children...).Gap(16).Stretch()
-	return widget.Scroll(widget.Padding(widget.Align(widget.Box(body).MaxWidth(1180)).Top(), 18, pageSide, 24, pageSide))
+	return widget.Scroll(widget.Padding(body, top, pageSide, 24, pageSide))
+}
+
+// partedPage is a page in parts: its head and the tabs that choose a part
+// stay where they are, and the part scrolls under them.
+func partedPage(head, tabs, part ggui.Widget) ggui.Widget {
+	strip := widget.Column(
+		widget.Box(widget.Row(headTabs(tabs), widget.Spacer()).Align(widget.AlignCenter)).Height(40),
+		hairline(),
+	).Stretch()
+	return widget.Column(
+		widget.Padding(widget.Column(head, strip).Gap(10).Stretch(), 18, pageSide, 0, pageSide),
+		widget.Expanded(part),
+	).Stretch()
 }
 
 // kv is a label and its value in a details list.

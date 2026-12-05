@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,5 +218,63 @@ func TestTheClusterViewSaysWhatIsWrong(t *testing.T) {
 	p.Frame()
 	if shows("Needs attention") {
 		t.Errorf("a cluster that is well:\n%s", p.Semantics())
+	}
+}
+
+// A cluster whose load balancer and Traefik run without the node's ports
+// 80 and 443 published says so, and one step publishes them on a free pair
+// and offers the restart that takes.
+func TestReachWeb(t *testing.T) {
+	m, p, k3s := kubeModel(t, true)
+	shows := func(text string) bool {
+		for _, n := range p.Semantics().All() {
+			if n.Name == text {
+				return true
+			}
+		}
+		return false
+	}
+	// As a cluster made before the ports were the recipe's: both run,
+	// neither port is published.
+	bare := k3s.Clone()
+	bare.Command = strings.Replace(bare.Command, "--disable=traefik,servicelb ", "", 1)
+	if !recipes.TraefikOf(bare) || !recipes.ServiceLBOf(bare) {
+		t.Fatalf("command %q", bare.Command)
+	}
+	up := func() { m.States.Set(map[string]sandbox.State{k3s.ID: {Status: sandbox.Running}}) }
+	m.saveSpecs([]sandbox.Spec{bare})
+	up()
+	m.Go(PageKubernetes)
+	p.Frame()
+	if !shows("Traefik and the load balancer run, but the node's ports 80 and 443 are not published") {
+		t.Fatalf("the cluster's HTTP fact:\n%s", p.Semantics())
+	}
+	p.Tap("Publish ports")
+	p.Frame()
+	spec, _ := m.spec(k3s.ID)
+	if h, s := recipes.WebPorts(spec); h != recipes.ServiceLBHTTPPort || s != recipes.ServiceLBHTTPSPort {
+		t.Errorf("published %d and %d", h, s)
+	}
+	if got := ggui.Peek(m.ConfirmTitle); got != "Restart the cluster?" || !ggui.Peek(m.ConfirmOpen) {
+		t.Errorf("a running cluster should be offered a restart, got %q", got)
+	}
+	m.ConfirmOpen.Set(false)
+	p.Frame()
+	if !shows("127.0.0.1:8080 · :8443") || shows("Publish ports") {
+		t.Errorf("the cluster's HTTP fact once published:\n%s", p.Semantics())
+	}
+
+	// With both off, the one step turns them on with the ports.
+	m.saveSpecs([]sandbox.Spec{k3s})
+	up()
+	p.Frame()
+	if !shows("the load balancer and Traefik are off") {
+		t.Fatalf("the cluster's HTTP fact with both off:\n%s", p.Semantics())
+	}
+	p.Tap("Turn on")
+	p.Frame()
+	spec, _ = m.spec(k3s.ID)
+	if h, _ := recipes.WebPorts(spec); !recipes.TraefikOf(spec) || !recipes.ServiceLBOf(spec) || h == 0 {
+		t.Errorf("Turn on: command %q, ports %v", spec.Command, spec.Ports)
 	}
 }

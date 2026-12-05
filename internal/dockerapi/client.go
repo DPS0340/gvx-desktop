@@ -910,6 +910,101 @@ func (c *Client) PruneNetworks(ctx context.Context) ([]string, error) {
 	return raw.NetworksDeleted, err
 }
 
+// NetworkCreate is what a network is made with: its name, and where asked
+// for, no way out and a subnet of the caller's choosing.
+type NetworkCreate struct {
+	Name     string
+	Internal bool
+	Subnet   string // "" for one of the engine's choosing
+	Gateway  string // "" for the subnet's first address
+	Labels   map[string]string
+}
+
+// CreateNetwork makes a bridge network and returns its ID.
+func (c *Client) CreateNetwork(ctx context.Context, n NetworkCreate) (string, error) {
+	type ipamConfig struct {
+		Subnet  string `json:"Subnet,omitempty"`
+		Gateway string `json:"Gateway,omitempty"`
+	}
+	req := struct {
+		Name     string            `json:"Name"`
+		Driver   string            `json:"Driver"`
+		Internal bool              `json:"Internal"`
+		Labels   map[string]string `json:"Labels,omitempty"`
+		IPAM     *struct {
+			Config []ipamConfig `json:"Config"`
+		} `json:"IPAM,omitempty"`
+	}{Name: n.Name, Driver: "bridge", Internal: n.Internal, Labels: n.Labels}
+	if n.Subnet != "" {
+		req.IPAM = &struct {
+			Config []ipamConfig `json:"Config"`
+		}{Config: []ipamConfig{{Subnet: n.Subnet, Gateway: n.Gateway}}}
+	}
+	var out struct {
+		ID string `json:"Id"`
+	}
+	err := c.post(ctx, "/networks/create", req, &out)
+	return out.ID, err
+}
+
+// ConnectNetwork puts a container on a network, where the others reach it
+// by its name and by aliases too.
+func (c *Client) ConnectNetwork(ctx context.Context, network, container string, aliases []string) error {
+	req := struct {
+		Container      string `json:"Container"`
+		EndpointConfig *struct {
+			Aliases []string `json:"Aliases"`
+		} `json:"EndpointConfig,omitempty"`
+	}{Container: container}
+	if len(aliases) > 0 {
+		req.EndpointConfig = &struct {
+			Aliases []string `json:"Aliases"`
+		}{Aliases: aliases}
+	}
+	return c.post(ctx, "/networks/"+url.PathEscape(network)+"/connect", req, nil)
+}
+
+// DisconnectNetwork takes a container off a network.
+func (c *Client) DisconnectNetwork(ctx context.Context, network, container string) error {
+	req := struct {
+		Container string `json:"Container"`
+	}{Container: container}
+	return c.post(ctx, "/networks/"+url.PathEscape(network)+"/disconnect", req, nil)
+}
+
+// post sends in as the JSON body of a POST and decodes the answer into
+// out, where there is one to read.
+func (c *Client) post(ctx context.Context, path string, in, out any) error {
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	reqCtx, cancel := c.withDefaultTimeout(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.base+path, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode >= 300 {
+		var e apiError
+		if json.Unmarshal(body, &e) == nil && e.Message != "" {
+			return fmt.Errorf("%s", e.Message)
+		}
+		return fmt.Errorf("POST %s: %s", path, res.Status)
+	}
+	if out == nil || len(bytes.TrimSpace(body)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(body, out)
+}
+
 // SaveImage streams ref as docker save writes it: a tar of the image's
 // layers, config and manifest, tagged with ref. The caller closes it.
 func (c *Client) SaveImage(ctx context.Context, ref string) (io.ReadCloser, error) {

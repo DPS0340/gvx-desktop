@@ -287,6 +287,7 @@ func TestLabsAndSettingsV021Notes(t *testing.T) {
 	// Docker page: v0.20 vs v0.21 capabilities note.
 	const v21SandboxNote = "Supports docker run, exec, cp, pause, top, update, stats (with BLOCK I/O), diff, export, commit, build (BuildKit and Compose), push, offline save, networks, and host Unix socket bind mounts (including /var/run/docker.sock)."
 	m.RungvFeatures.Set(rungv.Features{Control: true})
+	m.NotesOpen.Set([]string{"Capabilities"})
 	m.Go(PageDocker)
 	p.Frame()
 	if shows(v21SandboxNote) {
@@ -301,7 +302,7 @@ func TestLabsAndSettingsV021Notes(t *testing.T) {
 	// Settings page (#231/#232): Docker settings expose LAN port publishing
 	// and SSH agent forwarding switches, and nothing of folders shared with
 	// an engine's sandbox.
-	m.Go(PageSettings)
+	m.GoSettings(SettingsDocker)
 	p.Frame()
 	if !shows("Publish container ports on local network (0.0.0.0)") {
 		t.Errorf("Settings missing LAN port publishing switch")

@@ -315,10 +315,13 @@ func TestTheSandboxesTableGroupsSources(t *testing.T) {
 		}
 		return false
 	}
-	// A Compose project is no row of its own: its containers say theirs in
-	// the Source column, under Docker's head, which counts them all.
-	if shows("Compose project shop") || !shows("shop-web-1") || !shows("Compose · shop") || !shows("docker run") ||
-		!shows("4") || !shows("3.2%") || !shows("48.0 MiB") {
+	// A Compose project has a row of its own under Docker's head, which
+	// counts every container: the project's follow its row, each saying
+	// its service in the Source column, and the row says what they come
+	// to together.
+	if !shows("Compose project shop") || !shows("Compose project blog") || !shows("shop-web-1") || !shows("docker run") ||
+		!shows("web") || !shows("Compose") || shows("Compose · shop") ||
+		!shows("4") || !shows("3.2%") || !shows("48.0 MiB") || !shows("1 of 2 running") {
 		t.Fatalf("the table:\n%s", p.Semantics())
 	}
 	if !shows("Fold Docker") {
@@ -332,6 +335,36 @@ func TestTheSandboxesTableGroupsSources(t *testing.T) {
 		}
 		return false
 	}
+	// A project folds its containers away under its row, by its arrow or
+	// a tap on the row, which opens nothing; the other project's stay.
+	p.Tap("Fold shop")
+	p.Frame()
+	p.Frame()
+	if row("shop-web-1") || row("shop-redis-1") || !row("blog-db-1") || !row("Compose project shop") || !shows("Unfold shop") {
+		t.Errorf("shop folded:\n%s", p.Semantics())
+	}
+	if f, ok := p.FindRole(ggui.RoleRow, "Compose project shop"); !ok {
+		t.Fatalf("no project row:\n%s", p.Semantics())
+	} else {
+		p.Click(f.Center())
+	}
+	p.Frame()
+	p.Frame()
+	if !row("shop-web-1") || ggui.Peek(m.SheetOpen) {
+		t.Errorf("a tap on the project should unfold it and open nothing:\n%s", p.Semantics())
+	}
+	// A search shows what it finds, whatever is folded.
+	m.ToggleSource("compose:shop")
+	m.Query.Set("redis")
+	p.Frame()
+	p.Frame()
+	if !row("shop-redis-1") || row("shop-web-1") || !row("Compose project shop") || row("Compose project blog") {
+		t.Errorf("searched:\n%s", p.Semantics())
+	}
+	m.Query.Set("")
+	m.ToggleSource("compose:shop")
+	p.Frame()
+	p.Frame()
 	m.ToggleSource(ScopeDocker)
 	p.Frame()
 	p.Frame()
@@ -366,11 +399,12 @@ func TestTheSandboxesTableGroupsSources(t *testing.T) {
 		t.Errorf("unfolded:\n%s", p.Semantics())
 	}
 
-	// The flat list has no heads, and says the source in full.
+	// The flat list has no heads, and says the source in full: a project
+	// keeps its row there, and its containers under it.
 	m.GroupSources.Set(false)
 	p.Frame()
 	p.Frame()
-	if row("Docker") || !shows("Docker · shop") || !row("migrate") {
+	if row("Docker") || !shows("Docker · Compose") || !row("migrate") || !row("Compose project shop") || !row("shop-web-1") {
 		t.Errorf("flat:\n%s", p.Semantics())
 	}
 

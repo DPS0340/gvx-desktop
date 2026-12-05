@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"io"
+	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ironpark/ggui"
@@ -35,7 +39,8 @@ func TestSortFilterAndChooseNetworks(t *testing.T) {
 	for _, n := range sortNetworks(nets) {
 		names = append(names, n.Name)
 	}
-	if !slices.Equal(names, []string{"bridge", "none", "scratch", "shop_default"}) {
+	// One's own first, by name, and the built-in ones after them.
+	if !slices.Equal(names, []string{"scratch", "shop_default", "bridge", "none"}) {
 		t.Errorf("sorted %v", names)
 	}
 	for q, want := range map[string]int{"": 4, "shop": 1, "10.89.1": 1, "NULL": 1, "bb1": 1, "nothing": 0} {
@@ -46,8 +51,61 @@ func TestSortFilterAndChooseNetworks(t *testing.T) {
 	if chosenNetwork(nets, "shop_default").ID != "bb11" || chosenNetwork(nets, "bb11").Name != "shop_default" {
 		t.Error("chosen by name or ID")
 	}
-	if got := chosenNetwork(nets, "gone").Name; got != "bridge" {
-		t.Errorf("chosen without a match = %s, want the first", got)
+	// None is chosen until one is, and one that is gone is not.
+	if got := chosenNetwork(nets, "gone").Name + chosenNetwork(nets, "").Name; got != "" {
+		t.Errorf("chosen without a match = %s, want none", got)
+	}
+	if got := len(scopeNetworks(nets, NetworkScopeInUse)); got != 1 {
+		t.Errorf("in use: %d", got)
+	}
+	// Unused are the ones a prune removes: the built-in ones are not.
+	if got := scopeNetworks(nets, NetworkScopeUnused); len(got) != 1 || got[0].Name != "scratch" {
+		t.Errorf("unused: %v", got)
+	}
+}
+
+func TestNetworkForm(t *testing.T) {
+	nets := testNetworks()
+	for _, c := range []struct {
+		name, subnet, gateway string
+		ok, problem           bool
+	}{
+		{"", "", "", false, false}, // nothing to make, and nothing wrong yet
+		{"backend", "", "", true, false},
+		{"backend", "10.89.5.0/24", "10.89.5.1", true, false},
+		{"-bad", "", "", false, true},
+		{"has space", "", "", false, true},
+		{"scratch", "", "", false, true},                      // taken
+		{"backend", "10.89.5.0", "", false, true},             // no prefix length
+		{"backend", "fd00::/64", "", false, true},             // not IPv4
+		{"backend", "10.89.1.128/25", "", false, true},        // overlaps shop_default
+		{"backend", "", "10.89.5.1", false, true},             // a gateway with no subnet
+		{"backend", "10.89.5.0/24", "10.89.6.1", false, true}, // a gateway outside it
+		{"backend", "10.89.5.0/24", "not an address", false, true},
+	} {
+		ok, problem := networkForm(c.name, c.subnet, c.gateway, nets)
+		if ok != c.ok || (problem != "") != c.problem {
+			t.Errorf("networkForm(%q, %q, %q) = %v, %q", c.name, c.subnet, c.gateway, ok, problem)
+		}
+	}
+}
+
+func TestNetworkCandidates(t *testing.T) {
+	shop := testNetworks()[1]
+	web := dockerapi.Container{ID: "c1", Names: []string{"/shop-web-1"}}
+	late := dockerapi.Container{ID: "c9", Names: []string{"/late"}}
+	late.NetworkSettings.Networks = map[string]dockerapi.Endpoint{"shop_default": {}}
+	ctrs := []dockerapi.Container{{ID: "c7", Names: []string{"/worker"}}, web, late, {ID: "c5", Names: []string{"/api"}}}
+	var names []string
+	for _, c := range networkCandidates(shop, ctrs) {
+		names = append(names, c.Name())
+	}
+	// Those on it are left out, by the network's word or the container's.
+	if !slices.Equal(names, []string{"api", "worker"}) {
+		t.Errorf("candidates %v", names)
+	}
+	if got := networkCandidates(testNetworks()[2], ctrs); got != nil {
+		t.Errorf("none takes no container: %v", got)
 	}
 }
 
@@ -119,6 +177,51 @@ func TestNetworksPage(t *testing.T) {
 			t.Errorf("no %q on the page:\n%s", want, p.Semantics())
 		}
 	}
+	// Its other tab says what it is.
+	m.NetworkTab.Set(1)
+	p.Frame()
+	for _, want := range []string{"Compose project", "10.89.1.1", "docker network inspect shop_default"} {
+		if !semShows(p, want) {
+			t.Errorf("no %q in the details:\n%s", want, p.Semantics())
+		}
+	}
+	// The details go as they are closed, and with the network.
+	m.CloseNetwork()
+	p.Frame()
+	if semShows(p, "docker network inspect shop_default") || !semShows(p, "shop_default") {
+		t.Errorf("closed, the details should be down and the list stay:\n%s", p.Semantics())
+	}
+	m.SelectNetwork("scratch")
+	p.Frame()
+	if ggui.Peek(m.Network).Name != "scratch" {
+		t.Fatalf("chosen %q", ggui.Peek(m.Network).Name)
+	}
+	m.DockerNetworks.Set(Listing[dockerapi.Network]{Loaded: true, Items: testNetworks()[1:]})
+	p.Frame()
+	if ggui.Peek(m.Network).ID != "" {
+		t.Errorf("a network that is gone should take its details with it")
+	}
+	m.DockerNetworks.Set(Listing[dockerapi.Network]{Loaded: true, Items: testNetworks()})
+
+	// The scopes count and narrow the list.
+	m.NetworkScope.Set(NetworkScopeInUse)
+	p.Frame()
+	if _, ok := p.Semantics().Find(ggui.RoleRow, "scratch"); ok {
+		t.Errorf("In use should leave scratch out:\n%s", p.Semantics())
+	}
+	if _, ok := p.Semantics().Find(ggui.RoleRow, "shop_default"); !ok {
+		t.Errorf("In use should list shop_default:\n%s", p.Semantics())
+	}
+	m.NetworkQuery.Set("nothing-like-this")
+	p.Frame()
+	if !semShows(p, "No networks match the current filter.") {
+		t.Fatalf("no word of the empty filter:\n%s", p.Semantics())
+	}
+	p.Tap("Clear filter")
+	p.Frame()
+	if ggui.Peek(m.NetworkQuery) != "" || ggui.Peek(m.NetworkScope) != NetworkScopeAll {
+		t.Errorf("Clear filter left %q, %q", ggui.Peek(m.NetworkQuery), ggui.Peek(m.NetworkScope))
+	}
 
 	// The container's Connect tab lists the network, and leads back to it.
 	m.SelectContainer("c1")
@@ -142,4 +245,141 @@ func semShows(p *ggui.Probe, text string) bool {
 		}
 	}
 	return false
+}
+
+// A network is made from the form, a container is put on it and taken off
+// it, each by the engine's own call.
+func TestNetworkCreateConnectDisconnect(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	m, p := bulkTestModel(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/networks/") {
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			calls = append(calls, r.URL.Path+" "+string(body))
+			mu.Unlock()
+			if r.URL.Path == "/networks/create" {
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"Id":"ff55","Warning":""}`))
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	})
+	called := func(n int) func() bool {
+		return func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(calls) >= n
+		}
+	}
+	last := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls[len(calls)-1]
+	}
+	m.DockerNetworks.Set(Listing[dockerapi.Network]{Loaded: true, Items: testNetworks()})
+
+	// A form with something wrong makes nothing.
+	m.OpenNetworkDialog()
+	m.NetworkName.Set("scratch")
+	m.CreateNetwork()
+	p.Frame()
+	if called(1)() || !ggui.Peek(m.NetworkOpen) {
+		t.Fatalf("a taken name was sent: %v", calls)
+	}
+
+	m.NetworkName.Set("backend")
+	m.NetworkSubnet.Set("10.89.5.0/24")
+	m.NetworkInternal.Set(true)
+	m.CreateNetwork()
+	waitUntil(t, p, "the network made", called(1))
+	if got := last(); got != `/networks/create {"Name":"backend","Driver":"bridge","Internal":true,"IPAM":{"Config":[{"Subnet":"10.89.5.0/24"}]}}` {
+		t.Errorf("create sent %s", got)
+	}
+	waitUntil(t, p, "the dialog closed", func() bool { return !ggui.Peek(m.NetworkOpen) })
+	if got := ggui.Peek(m.SelectedNetwork); got != "backend" {
+		t.Errorf("the new network should be the open one, got %q", got)
+	}
+
+	shop := testNetworks()[1]
+	m.ConnectNetwork(shop, dockerapi.Container{ID: "c7", Names: []string{"/worker"}})
+	waitUntil(t, p, "the container connected", called(2))
+	if got := last(); got != `/networks/bb11/connect {"Container":"c7"}` {
+		t.Errorf("connect sent %s", got)
+	}
+
+	// One call to a network at a time: the next waits for this one's end.
+	waitUntil(t, p, "the connect done", func() bool { return !ggui.Peek(m.BusyOps)["net:bb11"] })
+
+	// Taking one off asks first.
+	m.AskDisconnectNetwork(shop, NetworkMember{ID: "c1", Name: "shop-web-1"})
+	if !ggui.Peek(m.ConfirmOpen) || ggui.Peek(m.ConfirmTitle) != "Disconnect shop-web-1 from shop_default?" {
+		t.Fatalf("confirm = open:%v title:%q", ggui.Peek(m.ConfirmOpen), ggui.Peek(m.ConfirmTitle))
+	}
+	if called(3)() {
+		t.Fatal("disconnected before the answer")
+	}
+	m.ConfirmOpen.Set(false)
+	m.RunConfirmed()
+	waitUntil(t, p, "the container disconnected", called(3))
+	if got := last(); got != `/networks/bb11/disconnect {"Container":"c1"}` {
+		t.Errorf("disconnect sent %s", got)
+	}
+}
+
+// The details sheet stands where its grip is dragged to: at any height
+// between its head and the page, at its head alone near the page's foot,
+// and over all of the page near its top.
+func TestTheSheetStandsWhereItIsDragged(t *testing.T) {
+	m, p := bulkTestModel(t, nil, nil)
+	m.DockerNetworks.Set(Listing[dockerapi.Network]{Loaded: true, Items: testNetworks()})
+	m.ShowNetwork("scratch")
+	frames(p)
+	drag := func(up float64) {
+		t.Helper()
+		g, ok := p.Semantics().Find(ggui.RoleButton, "Resize the details")
+		if !ok {
+			t.Fatalf("no grip:\n%s", p.Semantics())
+		}
+		at := ggui.Pt(g.Rect.Origin.X+g.Rect.Size.W/2, g.Rect.Origin.Y+g.Rect.Size.H/2)
+		p.Press(at)
+		p.DragOver(ggui.Pt(at.X, at.Y-up/2))
+		p.DragOver(ggui.Pt(at.X, at.Y-up))
+		p.Release(ggui.Pt(at.X, at.Y-up))
+		frames(p)
+	}
+	near := func(got, want float64) bool { return got > want-4 && got < want+4 }
+	if got := ggui.Peek(m.SheetHeight); got != sheetHalfH || ggui.Peek(m.SheetSize) != SheetHalf {
+		t.Fatalf("the sheet opens at %v, size %d", got, ggui.Peek(m.SheetSize))
+	}
+	// Anywhere between, it stays as tall as it was left.
+	drag(120)
+	if got := ggui.Peek(m.SheetHeight); !near(got, sheetHalfH+120) || ggui.Peek(m.SheetSize) != SheetHalf {
+		t.Errorf("dragged 120 up: height %v, size %d", got, ggui.Peek(m.SheetSize))
+	}
+	drag(-200)
+	if got := ggui.Peek(m.SheetHeight); !near(got, sheetHalfH-80) || ggui.Peek(m.SheetSize) != SheetHalf {
+		t.Errorf("dragged 200 down: height %v, size %d", got, ggui.Peek(m.SheetSize))
+	}
+	// Short of what it shows anything at, it is no shorter.
+	drag(-120)
+	if got := ggui.Peek(m.SheetHeight); got != sheetMidMin || ggui.Peek(m.SheetSize) != SheetHalf {
+		t.Errorf("dragged short: height %v, size %d", got, ggui.Peek(m.SheetSize))
+	}
+	// Near the page's top it takes the page, and keeps the height to come
+	// back to.
+	drag(2000)
+	if ggui.Peek(m.SheetSize) != SheetFull || ggui.Peek(m.SheetHeight) != sheetMidMin {
+		t.Errorf("dragged to the top: height %v, size %d", ggui.Peek(m.SheetHeight), ggui.Peek(m.SheetSize))
+	}
+	// Near its foot, its head alone; a row opened then stands it up again.
+	drag(-2000)
+	if ggui.Peek(m.SheetSize) != SheetPeek {
+		t.Errorf("dragged to the foot: size %d", ggui.Peek(m.SheetSize))
+	}
+	m.SelectNetwork("shop_default")
+	if ggui.Peek(m.SheetSize) != SheetHalf {
+		t.Errorf("a row opened should stand the sheet up, size %d", ggui.Peek(m.SheetSize))
+	}
 }

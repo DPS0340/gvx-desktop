@@ -114,7 +114,8 @@ func dashboardPage(m *Model) ggui.Widget {
 		ggui.If(m.OverviewEdit, func() ggui.Widget { return widget.Box(tileChips(m)).Pad(16, 0, 0, 0) }),
 		widget.Box(tiles).Pad(16, 0, 0, 0),
 	).Stretch()
-	return widget.Scroll(widget.Padding(widget.Align(widget.Box(body).MaxWidth(1180)).Top(), 18, pageSide, 24, pageSide))
+	// The page has the panel's whole width, as the lists' pages have.
+	return widget.Scroll(widget.Padding(body, 18, pageSide, 24, pageSide))
 }
 
 // tileRows breaks tiles into the page's rows: a row takes tiles until
@@ -663,7 +664,7 @@ func sourcesTile(m *Model, live bool) tileBody {
 	}
 	counts := ggui.Derived(func() []count {
 		q := m.unitsQuery()
-		q.Scope, q.Query, q.Status = ScopeAll, "", ""
+		q.Scope, q.Query, q.Status, q.Projects = ScopeAll, "", "", false
 		_, by := listUnits(q)
 		var out []count
 		for _, scope := range scopes {

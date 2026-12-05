@@ -53,6 +53,7 @@ const (
 	unitContainer                 // a container of the Docker Engine
 	unitPod                       // a pod of the cluster
 	unitHead                      // the head of a source's rows
+	unitProject                   // a Compose project, which its containers follow
 )
 
 // unit is a row of the Sandboxes page: something that runs, whatever
@@ -79,6 +80,12 @@ type unit struct {
 	// Grouped says the rows are under their sources' heads, which the
 	// Source column then leaves out.
 	Grouped bool
+	// A Compose project's: its name, and every container of it, whatever
+	// the filter leaves of them. A container under its project's row says
+	// so with InProject, and is set in under it.
+	Project   string
+	Members   []dockerapi.Container
+	InProject bool
 }
 
 // The keys of the rows: no sandbox's ID, container's ID or pod's key has
@@ -88,6 +95,7 @@ const (
 	unitContainerPrefix = "ctr:"
 	unitPodPrefix       = "pod:"
 	unitHeadPrefix      = "source:"
+	unitProjectPrefix   = "compose:"
 )
 
 // key is what the table keys the row by.
@@ -99,6 +107,8 @@ func (u unit) key() string {
 		return unitPodPrefix + u.P.Key()
 	case unitHead:
 		return unitHeadPrefix + u.Scope
+	case unitProject:
+		return unitProjectPrefix + u.Project
 	}
 	return unitSandboxPrefix + u.Row.Spec.ID
 }
@@ -112,6 +122,8 @@ func (u unit) name() string {
 		return u.P.Name()
 	case unitHead:
 		return scopeTitle(u.Scope)
+	case unitProject:
+		return u.Project
 	}
 	return u.Row.Spec.Name
 }
@@ -130,7 +142,7 @@ func (u unit) image() string {
 			img += " +" + itoa(n)
 		}
 		return img
-	case unitHead:
+	case unitHead, unitProject:
 		return ""
 	}
 	return u.Row.Spec.Image
@@ -145,6 +157,9 @@ func (u unit) running() bool {
 		return u.P.Status.Phase == "Running"
 	case unitHead:
 		return u.Running > 0
+	case unitProject:
+		running, _ := projectCounts(u.Members)
+		return running > 0
 	}
 	return u.Row.State.Status.Active()
 }
@@ -157,9 +172,20 @@ func (u unit) source() string {
 	switch u.Kind {
 	case unitHead:
 		return ""
+	case unitProject:
+		if u.Grouped {
+			return "Compose"
+		}
+		return "Docker · Compose"
 	case unitContainer:
 		p := u.C.Project()
 		switch {
+		case u.InProject:
+			// Under its project's row, what it is of the project.
+			if svc := u.C.Service(); svc != "" {
+				return svc
+			}
+			return "Compose"
 		case u.Grouped && p != "":
 			return "Compose · " + p
 		case u.Grouped:
@@ -249,6 +275,10 @@ type unitsQuery struct {
 	Status     string          // "running" or "stopped" to list those alone
 	Grouped    bool            // head each source's rows
 	Folded     map[string]bool // the sources whose rows are hidden
+	// Projects gives each Compose project a row of its own, which its
+	// containers follow unless it is folded: Folded holds it by the
+	// project's key.
+	Projects bool
 	// PodRows lists the pods, each under its node. Without it they are
 	// counted for their nodes alone, as on the Sandboxes page, whose pods
 	// are the Kubernetes page's.
@@ -299,6 +329,8 @@ func podNode(p kubeapi.Pod, server string, agents map[string]string) string {
 	return server
 }
 
+// unitEntry is a row with the rows it holds: a node's pods, a Compose
+// project's containers.
 type unitEntry struct {
 	root unit
 	pods []unit
@@ -391,20 +423,44 @@ func listUnits(q unitsQuery) ([]unit, map[string]unitCounts) {
 	}
 
 	projects := map[string][]unitEntry{}
+	members := map[string][]dockerapi.Container{}
 	for _, c := range q.Containers {
 		u := unit{Kind: unitContainer, Scope: ScopeDocker, C: c, Grouped: q.Grouped}
 		count(u)
+		p := c.Project()
+		if p != "" {
+			members[p] = append(members[p], c)
+		}
 		if !q.matches(u) {
 			continue
 		}
-		if p := c.Project(); p != "" {
+		if p != "" {
 			projects[p] = append(projects[p], unitEntry{root: u})
 			continue
 		}
 		by[ScopeDocker] = append(by[ScopeDocker], unitEntry{root: u})
 	}
 	for _, p := range slices.Sorted(maps.Keys(projects)) {
-		by[ScopeDocker] = append(by[ScopeDocker], projects[p]...)
+		if !q.Projects {
+			by[ScopeDocker] = append(by[ScopeDocker], projects[p]...)
+			continue
+		}
+		// The project's row shows while the filter leaves any of its
+		// containers, and counts them all.
+		head := unit{Kind: unitProject, Scope: ScopeDocker, Project: p, Members: members[p], Grouped: q.Grouped}
+		head.Running, head.Total = projectCounts(members[p])
+		head.Folded = q.Folded[head.key()] && !searching
+		entry := unitEntry{root: head}
+		if !head.Folded {
+			for _, e := range projects[p] {
+				e.root.Depth, e.root.InProject = 1, true
+				entry.pods = append(entry.pods, e.root)
+			}
+			if q.Sort.Key != UnitSortNone && len(entry.pods) > 1 {
+				sortUnits(entry.pods, q)
+			}
+		}
+		by[ScopeDocker] = append(by[ScopeDocker], entry)
 	}
 	by[ScopeSystem] = append(by[ScopeSystem], systemPods...)
 
@@ -533,6 +589,15 @@ func compareUnits(a, b unit, q unitsQuery) int {
 
 func unitStatusSortKey(u unit) (int, string) {
 	switch u.Kind {
+	case unitProject:
+		// As its containers stand together: all up, some, or none.
+		switch running, total := projectCounts(u.Members); {
+		case running == total && total > 0:
+			return 0, "running"
+		case running > 0:
+			return 1, "partly running"
+		}
+		return 4, "stopped"
 	case unitContainer:
 		st := strings.ToLower(u.C.State)
 		switch st {
@@ -585,6 +650,8 @@ func unitStatusSortKey(u unit) (int, string) {
 
 func unitPortSortKey(u unit) (int, string, bool) {
 	switch u.Kind {
+	case unitProject:
+		return 0, "", false
 	case unitContainer:
 		ports := containerPorts(u.C)
 		if len(ports) == 0 {
@@ -661,6 +728,9 @@ func parsePortNumber(s string) int {
 
 func unitCPUValue(u unit, q unitsQuery) (float64, bool) {
 	switch u.Kind {
+	case unitProject:
+		v, ok := projectUsage(u.Members, q.ContainerUsage)
+		return v.CPU, ok && v.HasCPU
 	case unitContainer:
 		v, ok := q.ContainerUsage[u.C.ID]
 		return v.CPU, ok && v.HasCPU
@@ -674,6 +744,9 @@ func unitCPUValue(u unit, q unitsQuery) (float64, bool) {
 
 func unitMemoryValue(u unit, q unitsQuery) (int64, bool) {
 	switch u.Kind {
+	case unitProject:
+		v, ok := projectUsage(u.Members, q.ContainerUsage)
+		return v.Memory, ok
 	case unitContainer:
 		v, ok := q.ContainerUsage[u.C.ID]
 		return v.Memory, ok
@@ -691,6 +764,16 @@ func unitUptimeDuration(u unit, q unitsQuery) (time.Duration, bool) {
 		now = time.Now()
 	}
 	switch u.Kind {
+	case unitProject:
+		// As long as the one of its containers that has run longest.
+		var most time.Duration
+		ok := false
+		for _, c := range u.Members {
+			if d, up := dockerUptimeDuration(c); up {
+				most, ok = max(most, d), true
+			}
+		}
+		return most, ok
 	case unitContainer:
 		return dockerUptimeDuration(u.C)
 	case unitPod:
@@ -761,6 +844,8 @@ func (m *Model) unitsQuery() unitsQuery {
 		Grouped: m.GroupSources.Get(),
 		Folded:  m.SourceFolded.Get(),
 		Sort:    sort,
+		// A project's containers are under its row.
+		Projects: true,
 	}
 	if m.ContainersOpen.Get() {
 		q.Containers = m.DockerContainers.Get().Items
@@ -803,6 +888,9 @@ func (m *Model) OpenUnit(key string) {
 	switch {
 	case strings.HasPrefix(key, unitHeadPrefix):
 		m.ToggleSource(strings.TrimPrefix(key, unitHeadPrefix))
+	case strings.HasPrefix(key, unitProjectPrefix):
+		// A project folds under its row, as a source under its head.
+		m.ToggleSource(key)
 	case strings.HasPrefix(key, unitContainerPrefix):
 		m.SelectContainer(strings.TrimPrefix(key, unitContainerPrefix))
 		m.Go(PageContainers)

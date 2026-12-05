@@ -114,12 +114,69 @@ func TestHelmTabAndArtifactHubDialog(t *testing.T) {
 	if got := ggui.Peek(m.HelmValues); got != "architecture: standalone\n" {
 		t.Fatalf("HelmValues = %q", got)
 	}
+	// Picking a chart goes on to the second step: what it is installed
+	// as, with the chart that was picked told and no search.
+	p.Frame()
+	if ggui.Peek(m.HelmInstallStep) != HelmStepSettings {
+		t.Fatalf("picking a chart should go on to its settings")
+	}
+	if _, ok := p.Semantics().Find(ggui.RoleTextField, "Search Artifact Hub"); ok || !shows("Settings and install") {
+		t.Errorf("the second step should be the settings alone:\n%s", p.Semantics())
+	}
+	if _, ok := p.Semantics().Find(ggui.RoleButton, "Install"); !ok {
+		t.Errorf("the second step should install:\n%s", p.Semantics())
+	}
+	// Back is the first step again: the search, with what was found.
+	p.Tap("Back")
+	p.Frame()
+	if _, ok := p.Semantics().Find(ggui.RoleTextField, "Search Artifact Hub"); !ok || !shows("Verified publishers only") || !shows("1 chart") {
+		t.Errorf("the first step should search Artifact Hub:\n%s", p.Semantics())
+	}
+	if _, ok := p.Semantics().Find(ggui.RoleButton, "Install"); ok {
+		t.Errorf("the first step should not install yet:\n%s", p.Semantics())
+	}
+	// A chart may be named by hand: the settings open with none picked.
+	p.Tap("Name a chart myself")
+	p.Frame()
+	if ggui.Peek(m.HelmInstallStep) != HelmStepSettings || ggui.Peek(m.HelmSelected).Name != "" {
+		t.Errorf("naming a chart by hand should open the settings with none picked")
+	}
+	// Opening the dialog again starts at the first step.
+	m.OpenHelmInstall()
+	if ggui.Peek(m.HelmInstallStep) != HelmStepChart {
+		t.Errorf("the install dialog should open at choosing a chart")
+	}
 
 	// Open upgrade mode for an existing release.
 	m.OpenHelmUpgrade(ggui.Peek(m.HelmReleases).Items[0])
 	p.Frame()
 	if !ggui.Peek(m.HelmEditingExisting) || ggui.Peek(m.HelmReleaseName) != "cert-manager" {
 		t.Fatalf("OpenHelmUpgrade did not prefill existing release")
+	}
+	// A release there is has the form alone: no search, and Upgrade.
+	if _, ok := p.Semantics().Find(ggui.RoleTextField, "Search Artifact Hub"); ok || shows("Verified publishers only") {
+		t.Errorf("configuring a release should not search Artifact Hub:\n%s", p.Semantics())
+	}
+	if _, ok := p.Semantics().Find(ggui.RoleButton, "Upgrade"); !ok {
+		t.Errorf("configuring a release should offer Upgrade:\n%s", p.Semantics())
+	}
+	m.HelmInstallOpen.Set(false)
+	p.Frame()
+
+	// The tab counts what its view lists: with the System switch off, a
+	// cluster with k3s's own releases alone says there is none of the
+	// user's, and how many are behind the switch.
+	m.HelmReleases.Set(Listing[kubeapi.HelmRelease]{Loaded: true, Items: []kubeapi.HelmRelease{
+		{Name: "traefik", Namespace: "kube-system", ChartNamespace: "kube-system", Chart: "traefik", Status: "deployed", ManagedByK3s: true},
+	}})
+	p.Frame()
+	if shows("traefik") || !shows("No Helm releases yet") || !shows("1 system release hidden by the switch above.") {
+		t.Errorf("Helm with the system's release alone:\n%s", p.Semantics())
+	}
+	p.Tap("Show system")
+	p.Frame()
+	if !shows("traefik") || shows("No Helm releases yet") {
+		t.Errorf("Show system should list traefik:\n%s", p.Semantics())
 	}
 }
 

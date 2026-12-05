@@ -391,7 +391,7 @@ func (m *Model) AskDeleteSandboxes(ids []string, onDone func()) {
 			anyRunning = true
 		}
 		if spec.Recipe == recipes.Kubernetes {
-			for _, ag := range agentsOf(specsAll) {
+			for _, ag := range agentsOfServer(specsAll, spec) {
 				if !seen[ag] {
 					seen[ag] = true
 					gone = append(gone, ag)

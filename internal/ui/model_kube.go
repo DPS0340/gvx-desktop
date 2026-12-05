@@ -784,6 +784,7 @@ func (m *Model) setDetails(l clusterList, workloads, services, ingresses, resour
 			hr.Err = l.helmErr.Error()
 		}
 		m.HelmReleases.Set(hr)
+		m.openListedHelm()
 	}
 }
 
@@ -1171,12 +1172,10 @@ func (m *Model) SelectCluster(name string) {
 // OpenNewCluster opens the create-cluster / kind.yaml import dialog.
 func (m *Model) OpenNewCluster() {
 	set := ggui.Peek(m.Settings)
-	img := strings.TrimSpace(set.K3sImage)
-	if img == "" {
-		img = recipes.K3sImage
-	}
-	m.NewClusterName.Set("")
-	m.NewClusterImage.Set(img)
+	// A name that is free, so that Create is one tap away, and the version
+	// new clusters are made with.
+	m.NewClusterName.Set(suggestClusterName(ggui.Peek(m.Specs)))
+	m.NewClusterImage.Set(m.DefaultK3sImage())
 	m.NewClusterServiceLB.Set(!set.K3sNoServiceLB)
 	m.NewClusterTraefik.Set(!set.K3sNoTraefik)
 	m.NewClusterPorts.Set("")

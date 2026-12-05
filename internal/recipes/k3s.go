@@ -237,9 +237,9 @@ type K3sVersion struct {
 // K3sVersions are the offline fallback k3s releases used before the registry
 // tag list is loaded (and for mapping kind.yaml node images).
 var K3sVersions = []K3sVersion{
-	{Label: "v1.31 (default)", Image: K3sImage},
+	{Label: "v1.33 (default)", Image: K3sImage},
 	{Label: "v1.32", Image: "rancher/k3s:v1.32.3-k3s1"},
-	{Label: "v1.33", Image: "rancher/k3s:v1.33.1-k3s1"},
+	{Label: "v1.31", Image: "rancher/k3s:v1.31.4-k3s1"},
 }
 
 type k3sSemver struct {
@@ -304,6 +304,64 @@ func compareK3sTagDesc(aTag, bTag string) int {
 		return cmp.Compare(bRev, aRev)
 	}
 	return strings.Compare(aTag, bTag)
+}
+
+// K3sChange is how one k3s release stands to another, for a cluster that
+// is to go from the one to the other.
+type K3sChange int
+
+const (
+	K3sSame      K3sChange = iota // the same release
+	K3sPatch                      // newer, in the same minor version
+	K3sMinor                      // the next minor version
+	K3sSkip                       // newer by more than one minor version
+	K3sDowngrade                  // older
+	K3sUnknown                    // one of them is no release tag
+)
+
+// K3sChangeOf says how the image to stands to the image from. Kubernetes
+// keeps a cluster's data across an upgrade of one minor version at a time,
+// and not across a downgrade.
+func K3sChangeOf(from, to string) K3sChange {
+	from, to = NormalizeK3sImage(from), NormalizeK3sImage(to)
+	if from == to {
+		return K3sSame
+	}
+	fMaj, fMin, fPat, fRev, fOK := ParseK3sVersion(K3sTagOf(from))
+	tMaj, tMin, tPat, tRev, tOK := ParseK3sVersion(K3sTagOf(to))
+	if !fOK || !tOK {
+		return K3sUnknown
+	}
+	switch {
+	case tMaj != fMaj:
+		if tMaj > fMaj {
+			return K3sSkip
+		}
+		return K3sDowngrade
+	case tMin == fMin:
+		if tPat > fPat || tPat == fPat && tRev > fRev {
+			return K3sPatch
+		}
+		if tPat == fPat && tRev == fRev {
+			return K3sSame
+		}
+		return K3sDowngrade
+	case tMin == fMin+1:
+		return K3sMinor
+	case tMin > fMin:
+		return K3sSkip
+	}
+	return K3sDowngrade
+}
+
+// K3sMinorOf is the minor version of a k3s image, as "1.32", or "" for
+// one that is no release tag.
+func K3sMinorOf(image string) string {
+	maj, min, _, _, ok := ParseK3sVersion(K3sTagOf(NormalizeK3sImage(image)))
+	if !ok {
+		return ""
+	}
+	return strconv.Itoa(maj) + "." + strconv.Itoa(min)
 }
 
 // K3sTagOf returns the tag portion of a rancher/k3s image reference, or the

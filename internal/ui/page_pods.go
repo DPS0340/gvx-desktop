@@ -141,7 +141,8 @@ func kubeViewSummary(m *Model, v int) string {
 // clusterSpec is the spec of the cluster's sandbox, whose ports say which
 // NodePorts reach this computer.
 func (m *Model) clusterSpec() sandbox.Spec {
-	r, _ := m.RecipeSandbox(m.Rows.Get(), recipes.Kubernetes)
+	m.ActiveCluster.Get()
+	r, _ := m.activeClusterRow(m.Rows.Get())
 	return r.Spec
 }
 
@@ -414,7 +415,7 @@ func podYAMLView(m *Model) ggui.Widget {
 			return ui.Alert(tr("Could not load YAML"), st.Err).Destructive().Icon(icons.Alert)
 		}
 		return widget.Box(widget.Scroll(
-			widget.Box(ui.Mono(st.Text).Size(12).Selectable()).Pad(8, 10),
+			widget.Box(yamlText(st.Text)).Pad(8, 10),
 		)).Radius(8).Fill(uitheme.Muted).Border(1, colorBorder)
 	})
 	return widget.Box(widget.Column(toolbar, widget.Expanded(body)).Gap(8).Stretch()).Pad(10, 0, 8, 0)

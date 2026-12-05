@@ -2,7 +2,6 @@ package ui
 
 import (
 	"cmp"
-	"fmt"
 	"image/color"
 	"slices"
 	"strconv"
@@ -1347,34 +1346,36 @@ func shortDate(s string) string {
 
 // ---- Snapshots ----------------------------------------------------------
 
+// snapshotsPage lists the checkpoints of every sandbox, as the other
+// resources' pages list theirs: the page's title over the whole width, a
+// line that says where snapshots come from, and the list, or in its place
+// the one thing to do while there is none.
 func snapshotsPage(m *Model) ggui.Widget {
-	summary := ui.CaptionOf(ggui.Map(m.Snapshots, func(s []sandbox.Snapshot) string {
+	summary := ggui.Map(m.Snapshots, func(s []sandbox.Snapshot) string {
 		var total int64
 		for _, x := range s {
 			total += x.Size
 		}
-		return fmt.Sprintf(tr("%d snapshots · %s. Checkpoint a running sandbox and resume it later, in milliseconds."), len(s), formatBytes(total))
-	}))
-	enabled := ggui.Map(m.Specs, func(specs []sandbox.Spec) []sandbox.Spec {
-		var out []sandbox.Spec
+		if total == 0 {
+			return ""
+		}
+		return formatBytes(total)
+	})
+	enabled := ggui.Map(m.Specs, func(specs []sandbox.Spec) []string {
+		var out []string
 		for _, s := range specs {
 			if s.Checkpoint {
-				out = append(out, s)
+				out = append(out, s.Name)
 			}
 		}
 		return out
-	}).WithEqual(nil)
-	hint := ggui.View(enabled, func(specs []sandbox.Spec) ggui.Widget {
-		if len(specs) > 0 {
-			names := make([]string, len(specs))
-			for i, s := range specs {
-				names[i] = s.Name
-			}
-			return ui.Caption(tr("Snapshots are on for: %s. Take one from the sandbox's Snapshots tab.", strings.Join(names, ", ")))
+	}).WithEqual(slices.Equal[[]string])
+	hint := ui.CaptionOf(ggui.Map(enabled, func(names []string) string {
+		if len(names) > 0 {
+			return tr("Snapshots are on for: %s. Take one from the sandbox's Snapshots tab.", strings.Join(names, ", "))
 		}
-		return ui.Alert(tr("No sandbox has snapshots turned on"),
-			tr("Turn on \"Allow snapshots\" in a sandbox's settings: gvx opens the bundle directory and a control socket before the guest starts.")).Icon(icons.Info)
-	})
+		return tr("Checkpoint a running sandbox and resume it later, in milliseconds.")
+	})).Size(13).NoWrap().Ellipsis()
 	visible := ggui.Derived(func() []sandbox.Snapshot {
 		all := m.Snapshots.Get()
 		specs := m.Specs.Get()
@@ -1402,23 +1403,37 @@ func snapshotsPage(m *Model) ggui.Widget {
 		}
 		return tr("No snapshots yet.")
 	})
-	snapState := ggui.Combine(m.SnapshotsLoaded, m.Snapshots, func(loaded bool, s []sandbox.Snapshot) int {
-		if !loaded && len(s) == 0 {
-			return 0
+	// Whether there is anything to list, and whether a sandbox could make
+	// one as it is.
+	type snapState struct {
+		stage int // 0: reading, 1: none, 2: the list
+		on    bool
+	}
+	state := ggui.Derived(func() snapState {
+		s := m.Snapshots.Get()
+		st := snapState{stage: 2, on: len(enabled.Get()) > 0}
+		switch {
+		case !m.SnapshotsLoaded.Get() && len(s) == 0:
+			st.stage = 0
+		case len(s) == 0:
+			st.stage = 1
 		}
-		if len(s) == 0 {
-			return 1
-		}
-		return 2
+		return st
 	})
-	body := ggui.View(snapState, func(st int) ggui.Widget {
-		switch st {
+	body := ggui.View(state, func(st snapState) ggui.Widget {
+		switch st.stage {
 		case 0:
-			return widget.Row(ui.Spinner(), ui.Caption(tr("Reading snapshots…"))).Gap(8)
+			return widget.Center(widget.Row(ui.Spinner(), ui.Caption(tr("Reading snapshots…"))).Gap(8))
 		case 1:
-			return ui.EmptyState(tr("No snapshots yet"), tr("Checkpoint a running sandbox from its Snapshots tab to resume it later in milliseconds.")).
+			// What stands between the user and a first snapshot is said
+			// once, here, with the way to it.
+			text := tr("Checkpoint a running sandbox from its Snapshots tab to resume it later in milliseconds.")
+			if !st.on {
+				text = tr("No sandbox has snapshots turned on yet. Turn on \"Allow snapshots\" in a sandbox's settings, then take one from its Snapshots tab.")
+			}
+			return widget.Center(ui.EmptyState(tr("No snapshots yet"), text).
 				Media(glyph(lucide.Camera, 32).Color(colorGray)).
-				Action(ui.Button(tr("Open Sandboxes"), func() { m.Go(PageSandboxes) }).Outline()).Outline()
+				Action(ui.Button(tr("Open Sandboxes"), func() { m.Go(PageSandboxes) }).Outline().Icon(glyph(lucide.Box, 14))))
 		}
 		checked := newBulkSelection()
 		snapKey := func(s sandbox.Snapshot) string { return s.Dir }
@@ -1458,18 +1473,21 @@ func snapshotsPage(m *Model) ggui.Widget {
 			m.AskDeleteSnapshots(ggui.Peek(checkedItems), func() { clearSelection(checked) })
 		}).Destructive().Size(ui.ButtonExtraSmall).Icon(glyph(lucide.Trash, 13))
 		toolbar := bulkToolbar(filterRow, checkedCount, func() { clearSelection(checked) }, bulkDelete)
-		return widget.Column(
+		return widget.Scroll(widget.Box(widget.Column(
 			ui.Card(toolbar).Pad(6, 10),
 			snapshotListWithSelection(m, visible, true, emptyText, checked),
-		).Gap(12).Stretch()
+		).Gap(12).Stretch()).Pad(14, pageSide, 24, pageSide))
 	})
-	return page(
-		pageHeader(tr("Snapshots"), summary,
-			tip(iconButton(lucide.RefreshCw, tr("Refresh snapshots"), m.LoadSnapshots), tr("Refresh")),
+	head := widget.Column(
+		pageTitleBar(tr("Snapshots"), summary,
+			storageActionGroup(tip(iconButton(lucide.RefreshCw, tr("Refresh snapshots"), m.LoadSnapshots), tr("Refresh"))),
 		),
-		hint,
-		body,
-	)
+		widget.Box(widget.Column(
+			widget.Box(widget.Row(widget.Expanded(hint)).Align(widget.AlignCenter)).Height(40),
+			hairline(),
+		).Stretch()).Pad(4, pageSide, 0, pageSide),
+	).Stretch()
+	return widget.Column(head, widget.Expanded(body)).Stretch()
 }
 
 // imageAge says how long ago an image was made, in the app's language;

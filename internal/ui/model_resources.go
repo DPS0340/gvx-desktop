@@ -597,6 +597,16 @@ func (m *Model) WebPorts() (http, https int) {
 // changeCluster saves the cluster's sandbox as change makes it, where that
 // is another than it is, and says a running one takes it at its restart.
 func (m *Model) changeCluster(change func(sandbox.Spec) sandbox.Spec) {
+	if changed, running := m.changeClusterSpec(change); changed && running {
+		m.Toasts.Push(ui.Toast(tr("Restart the cluster to apply the change"),
+			tr("It keeps running as it started until then.")).Duration(8 * time.Second))
+	}
+}
+
+// changeClusterSpec saves the cluster's sandbox as change makes it, and
+// reports whether that was another than it is, and whether the cluster
+// runs, which then keeps what it started with until it is restarted.
+func (m *Model) changeClusterSpec(change func(sandbox.Spec) sandbox.Spec) (changed, running bool) {
 	specs := slices.Clone(ggui.Peek(m.Specs))
 	for i, spec := range specs {
 		if spec.Recipe != recipes.Kubernetes {
@@ -604,59 +614,61 @@ func (m *Model) changeCluster(change func(sandbox.Spec) sandbox.Spec) {
 		}
 		next := change(spec)
 		if next.Command == spec.Command && slices.Equal(next.Ports, spec.Ports) {
-			return
+			return false, false
 		}
+		running = ggui.Peek(m.States)[spec.ID].Status.Active()
 		specs[i] = next
 		m.saveSpecs(specs)
-		if m.sup.State(spec.ID).Status.Active() {
-			m.Toasts.Push(ui.Toast(tr("Restart the cluster to apply the change"),
-				tr("It keeps running as it started until then.")).Duration(8 * time.Second))
+		return true, running
+	}
+	return false, false
+}
+
+// ReachWeb makes the cluster's HTTP and HTTPS reach this computer: the
+// node's ports 80 and 443 published on a pair of ports that is free, with
+// the load balancer on, and Traefik too where traefik asks for it. A
+// cluster that runs takes it at a restart, which is offered.
+func (m *Model) ReachWeb(traefik bool) {
+	changed, running := m.changeClusterSpec(func(spec sandbox.Spec) sandbox.Spec {
+		spec = recipes.WithServiceLB(spec, true)
+		if traefik || recipes.TraefikOf(spec) {
+			spec = recipes.WithTraefik(spec, true)
 		}
-		return
+		return m.onFreeWebPorts(spec)
+	})
+	if changed && running {
+		m.Offer(tr("Restart the cluster?"),
+			tr("The change takes effect when the cluster restarts: its nodes stop and start again, and its pods with them."),
+			tr("Restart"), m.RestartCluster)
 	}
 }
 
-// K3sImage returns the configured rancher/k3s image for the cluster.
+// K3sImage is the rancher/k3s image of the cluster the Kubernetes page
+// shows, or with none the one a new cluster is made with.
 func (m *Model) K3sImage() string {
-	if row, ok := m.RecipeSandbox(ggui.Peek(m.Rows), recipes.Kubernetes); ok && row.Spec.Image != "" {
+	if row, ok := m.activeClusterRow(ggui.Peek(m.Rows)); ok && row.Spec.Image != "" {
 		return row.Spec.Image
 	}
+	return m.DefaultK3sImage()
+}
+
+// DefaultK3sImage is the rancher/k3s image a new cluster is made with:
+// the one the settings name, or the recipe's.
+func (m *Model) DefaultK3sImage() string {
 	if img := strings.TrimSpace(ggui.Peek(m.Settings).K3sImage); img != "" {
 		return img
 	}
 	return recipes.K3sImage
 }
 
-// SetK3sImage changes the rancher/k3s image for future and existing cluster nodes.
-func (m *Model) SetK3sImage(img string) {
+// SetDefaultK3sImage changes the image new clusters are made with. A
+// cluster that is made keeps its own: ChangeClusterVersion changes that.
+func (m *Model) SetDefaultK3sImage(img string) {
 	img = recipes.NormalizeK3sImage(img)
 	if img == "" {
 		img = recipes.K3sImage
 	}
 	m.UpdateSettings(func(s *store.Settings) { s.K3sImage = img })
-	specs := slices.Clone(ggui.Peek(m.Specs))
-	changed := false
-	active := false
-	for i, spec := range specs {
-		if !recipes.IsKubernetesNode(spec) {
-			continue
-		}
-		if spec.Image == img {
-			continue
-		}
-		specs[i] = recipes.WithK3sImage(spec, img)
-		changed = true
-		if m.sup.State(spec.ID).Status.Active() {
-			active = true
-		}
-	}
-	if changed {
-		m.saveSpecs(specs)
-		if active {
-			m.Toasts.Push(ui.Toast(tr("Restart the cluster to apply the change"),
-				tr("It keeps running as it started until then.")).Duration(8 * time.Second))
-		}
-	}
 }
 
 // LoadK3sVersions fetches the available rancher/k3s release tags for this
@@ -688,67 +700,6 @@ func (m *Model) LoadK3sVersions(force bool) {
 			m.K3sVersions.Set(versions)
 			m.k3sVersionsLoaded = true
 		}
-	})
-}
-
-// AskResetCluster confirms and resets the Kubernetes cluster to a clean state
-// by stopping all nodes, deleting their k3s volumes, and starting fresh.
-func (m *Model) AskResetCluster() {
-	rows := ggui.Peek(m.Rows)
-	server, ok := m.RecipeSandbox(rows, recipes.Kubernetes)
-	if !ok {
-		return
-	}
-	m.Confirm(
-		tr("Reset Kubernetes cluster?"),
-		tr("Stops the cluster and removes all cluster data, workloads, and volumes (k3s), then starts a clean cluster."),
-		tr("Reset cluster"),
-		func() { m.resetCluster(server.Spec.ID) },
-	)
-}
-
-func (m *Model) resetCluster(serverID string) {
-	if m.Offline {
-		m.toastOK(tr("Cluster reset"), "")
-		return
-	}
-	specs := ggui.Peek(m.Specs)
-	var nodeIDs []string
-	var vols []string
-	for _, s := range specs {
-		if recipes.IsKubernetesNode(s) {
-			nodeIDs = append(nodeIDs, s.ID)
-			for _, mt := range s.Mounts {
-				if mt.Type == sandbox.MountVolume && mt.Target == "/var/lib/rancher" && mt.Source != "" {
-					vols = append(vols, mt.Source)
-				}
-			}
-		}
-	}
-	timeout := time.Duration(ggui.Peek(m.Settings).StopTimeout) * time.Second
-	client := m.Client()
-	toast := m.Toasts.Push(ui.Toast(tr("Resetting cluster…"), tr("Stopping nodes and clearing cluster state…")).Loading())
-	m.async(func(ctx context.Context) error {
-		for _, id := range nodeIDs {
-			if m.sup.State(id).Status.Active() {
-				_ = m.sup.Stop(id, timeout)
-			}
-		}
-		for _, vol := range vols {
-			_ = client.RemoveVolume(ctx, vol)
-		}
-		return nil
-	}, func(err error) {
-		if err != nil {
-			m.Toasts.Update(toast, ui.Toast(tr("Could not reset cluster"), err.Error()).Error())
-			return
-		}
-		m.clearCluster()
-		m.Toasts.Update(toast, ui.Toast(tr("Cluster reset"), tr("Starting a clean Kubernetes cluster…")).Success())
-		// The server alone: its agents join once it has its new token.
-		m.startSandbox(serverID, false)
-		m.rejoinAgents(serverID)
-		m.LoadVolumes()
 	})
 }
 

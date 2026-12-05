@@ -35,7 +35,7 @@ func yamlViewDialog(m *Model) ggui.Widget {
 			return ui.Alert(tr("Could not load YAML"), s.err).Destructive().Icon(icons.Alert)
 		}
 		return widget.Box(widget.Scroll(
-			widget.Box(ui.Mono(s.text).Size(12).Selectable()).Pad(10, 12),
+			widget.Box(yamlText(s.text)).Pad(10, 12),
 		)).Height(420).Radius(8).Fill(uitheme.Muted).Border(1, colorBorder)
 	})
 	return ui.Dialog(m.YAMLViewOpen, widget.Column(
@@ -63,6 +63,10 @@ func applyYAMLDialog(m *Model) ggui.Widget {
 	disabled := ggui.Combine(m.ApplyYAMLText, m.ApplyYAMLBusy, func(text string, busy bool) bool {
 		return busy || strings.TrimSpace(text) == ""
 	})
+	// An object's namespace is one of the cluster's, as its views list them.
+	namespaces := func() []string {
+		return kubeNamespaces(ggui.Peek(m.Pods).Items, ggui.Peek(m.Workloads).Items, ggui.Peek(m.Services).Items, true)
+	}
 	return ui.Dialog(m.ApplyYAMLOpen, widget.Column(
 		widget.Row(
 			widget.Expanded(widget.Column(
@@ -71,9 +75,9 @@ func applyYAMLDialog(m *Model) ggui.Widget {
 			).Gap(3).Stretch()),
 			ui.Button(tr("Choose file…"), func() { browseFile(m, pathSink, nil) }).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.FolderOpen, 14)),
 		).Gap(12).Align(widget.AlignCenter),
-		ui.TextField(m.ApplyYAMLText).Multiline().Lines(14).
-			Placeholder("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\n  namespace: default\ndata:\n  key: value").
-			Name(tr("YAML manifest")),
+		yamlEditor(m.ApplyYAMLText, 18,
+			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\n  namespace: default\ndata:\n  key: value",
+			tr("YAML manifest"), kubeYAMLChoices(namespaces), nil),
 		errBox,
 	).Gap(12).Stretch()).Width(660).Name(tr("Apply YAML")).Footer(
 		ui.Button(tr("Cancel"), func() { m.ApplyYAMLOpen.Set(false) }).Outline(),
@@ -191,6 +195,91 @@ func k3sVersionPicker(m *Model, sel ggui.Binding[string], minWidth float64) ggui
 	})
 }
 
+// clusterVersionDialog changes the Kubernetes version of the cluster the
+// page shows: the version to go to, what going there does to the cluster,
+// and whether it starts clean.
+func clusterVersionDialog(m *Model) ggui.Widget {
+	plan := ggui.Derived(m.clusterVersionPlan)
+	sel := ggui.Bind(m.ClusterVersionImage.Get, m.PickClusterVersion)
+	head := ggui.View(plan, func(p ClusterVersionPlan) ggui.Widget {
+		runs := tr("Cluster %s is on %s.", p.Cluster, recipes.K3sTagOf(p.From))
+		if p.Running {
+			runs = tr("Cluster %s runs %s.", p.Cluster, recipes.K3sTagOf(p.From))
+		}
+		return widget.Column(
+			ui.Heading(tr("Change Kubernetes version")).Size(16),
+			ui.Caption(runs).Size(12.5),
+		).Gap(3).Stretch()
+	})
+	// What the change does, and for a step Kubernetes does not take the
+	// step it does.
+	note := ggui.View(ggui.Combine(plan, m.K3sVersions, func(p ClusterVersionPlan, vs []recipes.K3sVersion) struct {
+		p    ClusterVersionPlan
+		next string
+	} {
+		return struct {
+			p    ClusterVersionPlan
+			next string
+		}{p, nextMinorImage(vs, p.From)}
+	}).WithEqual(nil), func(s struct {
+		p    ClusterVersionPlan
+		next string
+	}) ggui.Widget {
+		to := recipes.K3sTagOf(s.p.To)
+		switch s.p.Change {
+		case recipes.K3sSame:
+			return ui.Alert(tr("The cluster is on this version"), tr("Pick another one, or start the cluster clean on this one.")).Icon(icons.Info)
+		case recipes.K3sPatch, recipes.K3sMinor:
+			return ui.Alert(tr("Upgrades in place"),
+				tr("The nodes restart on %s, and what is in the cluster stays: its workloads, its volumes and its settings.", to)).Icon(icons.Info)
+		case recipes.K3sSkip:
+			a := ui.Alert(tr("This skips a minor version"),
+				tr("Kubernetes upgrades one minor version at a time: %s to %s is more than that. It often works for a development cluster, but is not supported: take the next minor version first, or start clean.",
+					recipes.K3sMinorOf(s.p.From), recipes.K3sMinorOf(s.p.To))).Icon(icons.Alert)
+			if next := s.next; next != "" {
+				a = a.Action(ui.Button(tr("Use %s", recipes.K3sTagOf(next)), func() { m.PickClusterVersion(next) }).Outline().Size(ui.ButtonExtraSmall))
+			}
+			return a
+		case recipes.K3sDowngrade:
+			return ui.Alert(tr("This is an older version"),
+				tr("Kubernetes does not read the data of a newer version: the cluster may not come up on %s with what it keeps. Start it clean.", to)).Destructive().Icon(icons.Alert)
+		}
+		return ui.Alert(tr("Not a release this app knows"), tr("Nothing is known of how %s stands to the version the cluster is on.", to)).Icon(icons.Info)
+	})
+	clean := widget.Row(
+		ui.Switch(m.ClusterVersionReset, "").Name(tr("Start clean")),
+		widget.Expanded(widget.Column(
+			widget.Text(tr("Start clean")).Size(13),
+			ui.Caption(tr("Deletes what the cluster keeps, its workloads and volumes, as Reset does. Its nodes, ports and settings stay.")).Size(12),
+		).Gap(2).Stretch()),
+	).Gap(12).Align(widget.AlignCenter)
+	apply := ggui.View(ggui.Combine(plan, m.ClusterVersionReset, func(p ClusterVersionPlan, reset bool) [3]bool {
+		return [3]bool{p.Change == recipes.K3sSame && !reset, reset, p.Running}
+	}), func(s [3]bool) ggui.Widget {
+		label := tr("Change version")
+		switch {
+		case s[1]:
+			label = tr("Change and start clean")
+		case s[2]:
+			label = tr("Change and restart")
+		}
+		b := ui.Button(label, m.SubmitClusterVersion).Disabled(s[0])
+		if s[1] {
+			b = b.Destructive()
+		}
+		return b
+	})
+	return ui.Dialog(m.ClusterVersionOpen, widget.Column(
+		head,
+		ui.Field(tr("Kubernetes version"), k3sVersionPicker(m, sel, 260)),
+		note,
+		clean,
+	).Gap(14).Stretch()).Width(520).Name(tr("Change Kubernetes version")).Footer(
+		ui.Button(tr("Cancel"), func() { m.ClusterVersionOpen.Set(false) }).Outline(),
+		apply,
+	)
+}
+
 // newClusterDialog creates a new k3s cluster (optionally populated from a Kind YAML file).
 func newClusterDialog(m *Model) ggui.Widget {
 	kindPath := ggui.Bind(func() string { return "" }, func(p string) { m.ImportKindYAMLFile(p) })
@@ -207,6 +296,31 @@ func newClusterDialog(m *Model) ggui.Widget {
 		return ui.Alert(tr("Could not create cluster"), err).Destructive().Icon(icons.Alert)
 	})
 	disabled := ggui.Map(m.NewClusterName, func(s string) bool { return recipes.SanitizeClusterName(s) == "" })
+	// What a new cluster is reached at, said before it is made: its
+	// kubectl context, and that it starts beside the others.
+	reach := ui.CaptionOf(ggui.Map(m.NewClusterName, func(s string) string {
+		name := recipes.SanitizeClusterName(s)
+		if name == "" {
+			return tr("Lowercase letters, digits and dashes.")
+		}
+		return tr("kubectl reaches it as the context %s. It starts beside the clusters there are, on ports of its own.", recipes.ClusterContextName(name))
+	})).Size(12)
+	// More ports and folders are for the few clusters that need them, and
+	// show once asked for, or when a kind.yaml brought some.
+	more := ggui.State(false)
+	extra := ggui.View(ggui.Derived(func() bool {
+		return more.Get() || strings.TrimSpace(m.NewClusterPorts.Get()) != "" || strings.TrimSpace(m.NewClusterMounts.Get()) != ""
+	}), func(open bool) ggui.Widget {
+		if !open {
+			return widget.Row(ui.Button(tr("More ports and folders…"), func() { more.Set(true) }).Ghost().Size(ui.ButtonSmall).Icon(glyph(lucide.ChevronRight, 14)))
+		}
+		return widget.Column(
+			ui.Field(tr("Extra port mappings"), ui.TextField(m.NewClusterPorts).Multiline().Lines(2).
+				Placeholder("127.0.0.1:8081:80\n127.0.0.1:8444:443").Name(tr("Extra port mappings"))),
+			ui.Field(tr("Extra bind mounts"), ui.TextField(m.NewClusterMounts).Multiline().Lines(2).
+				Placeholder("/path/on/host:/workspace:ro").Name(tr("Extra bind mounts"))),
+		).Gap(12).Stretch()
+	})
 	return ui.Dialog(m.NewClusterOpen, widget.Column(
 		widget.Row(
 			widget.Expanded(widget.Column(
@@ -215,16 +329,16 @@ func newClusterDialog(m *Model) ggui.Widget {
 			).Gap(3).Stretch()),
 			ui.Button(tr("Import kind.yaml…"), func() { browseFile(m, kindPath, nil) }).Outline().Size(ui.ButtonSmall).Icon(glyph(lucide.FolderOpen, 14)),
 		).Gap(12).Align(widget.AlignCenter),
-		ui.Field(tr("Cluster name"), ui.TextField(m.NewClusterName).Placeholder("staging").Name(tr("Cluster name"))),
+		widget.Column(
+			ui.Field(tr("Cluster name"), ui.TextField(m.NewClusterName).Placeholder("staging").Name(tr("Cluster name"))),
+			reach,
+		).Gap(5).Stretch(),
 		ui.Field(tr("Kubernetes version"), k3sVersionPicker(m, m.NewClusterImage, 260)),
 		widget.Row(
 			ui.Switch(m.NewClusterServiceLB, tr("Service load balancer")).Small(),
 			ui.Switch(m.NewClusterTraefik, tr("Traefik ingress")).Small(),
 		).Gap(20).Align(widget.AlignCenter),
-		ui.Field(tr("Extra port mappings"), ui.TextField(m.NewClusterPorts).Multiline().Lines(2).
-			Placeholder("127.0.0.1:8081:80\n127.0.0.1:8444:443").Name(tr("Extra port mappings"))),
-		ui.Field(tr("Extra bind mounts"), ui.TextField(m.NewClusterMounts).Multiline().Lines(2).
-			Placeholder("/path/on/host:/workspace:ro").Name(tr("Extra bind mounts"))),
+		extra,
 		warnings,
 		errBox,
 	).Gap(12).Stretch()).Width(560).Name(tr("New Kubernetes cluster")).Footer(

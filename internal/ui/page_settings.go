@@ -112,8 +112,7 @@ func settingsPage(m *Model) ggui.Widget {
 	}, m.SetChannel)
 	noTray := ggui.Map(m.Settings, func(s storeSettings) bool { return s.NoTray })
 
-	groups := []ggui.Widget{
-		headed(pageHeader(tr("Settings"), ui.Caption(tr("Where rungvx lives and how the app treats running sandboxes."))), engineAlertFor(m, true)),
+	general := []ggui.Widget{
 		settingsGroup(lucide.Palette, tr("General"),
 			settingRow(tr("Appearance"), tr("Light, dark, or as the system is."),
 				ui.ToggleGroup[string](theme).Options([]string{"system", "light", "dark"}).Format(themeName).Icon(themeIcon).Outline().Spacing(0).Name(tr("Appearance"))),
@@ -129,7 +128,7 @@ func settingsPage(m *Model) ggui.Widget {
 	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		trayTitle := tr("Show GVX Desktop in the %s", trayPlace())
-		groups = append(groups, settingsGroup(lucide.PanelTop, tr("Tray"),
+		general = append(general, settingsGroup(lucide.PanelTop, tr("Tray"),
 			settingRow(trayTitle,
 				tr("An icon with the sandboxes and what they are doing, to start and stop them without the window."),
 				ui.Switch(tray, "").Name(trayTitle)),
@@ -138,7 +137,7 @@ func settingsPage(m *Model) ggui.Widget {
 				ui.Switch(hideOnClose, "").Name(tr("Keep running when the window closes")).BindDisabled(noTray)),
 		))
 	}
-	groups = append(groups,
+	general = append(general,
 		settingsGroup(lucide.Box, tr("Sandboxes"),
 			settingRow(tr("Stop running sandboxes on quit without asking"),
 				tr("gvx has no daemon: sandboxes run as long as this app does."),
@@ -147,12 +146,9 @@ func settingsPage(m *Model) ggui.Widget {
 				tr("How long a sandbox gets to exit after an interrupt before it is killed."),
 				widget.Box(ui.NumberInput(timeout).Range(1, 300).Step(1).Precision(0).Name(tr("Stop timeout"))).Width(120)),
 		),
-		dockerSettings(m),
-		kubeSettings(m),
-		localRegistrySettings(m),
-		rungvSettings(m, path, cache, volume),
-		appUpdateSettings(m),
-		settingsGroup(lucide.Download, tr("rungvx updates"),
+	)
+	rungvxUpdates := func() ggui.Widget {
+		return settingsGroup(lucide.Download, tr("rungvx updates"),
 			widget.Column(
 				settingRow(tr("Channel"),
 					tr("Releases are gvx's published builds. From source clones a git repository and builds rungvx on this computer, which needs git and Go."),
@@ -166,10 +162,49 @@ func settingsPage(m *Model) ggui.Widget {
 			settingRow(tr("Look for a newer rungvx when the app starts"),
 				tr("Asks GitHub for the newest release of gvx. Nothing is installed until you say so."),
 				ui.Switch(checkUpdates, "").Name(tr("Look for a newer rungvx when the app starts"))),
-		),
-		aboutCard(m),
-	)
-	return page(groups...)
+		)
+	}
+	// A part is built when it is shown: what it holds follows the model, so
+	// nothing is lost between two showings.
+	part := func(tab int) []ggui.Widget {
+		switch tab {
+		case SettingsDocker:
+			return []ggui.Widget{dockerSettings(m)}
+		case SettingsKubernetes:
+			return []ggui.Widget{kubeSettings(m), localRegistrySettings(m)}
+		case SettingsRuntime:
+			return []ggui.Widget{rungvSettings(m, path, cache, volume), rungvxUpdates()}
+		case SettingsAbout:
+			return []ggui.Widget{appUpdateSettings(m), aboutCard(m)}
+		}
+		return general
+	}
+	tabs := ui.Tabs(m.SettingsTab,
+		headTab(tr("General"), nil),
+		headTab("Docker", nil),
+		headTab("Kubernetes", nil),
+		headTab(tr("Runtime"), nil),
+		headTab(tr("App"), nil),
+	).Line().Name(tr("Settings"))
+	head := headed(pageHeader(tr("Settings"), ui.Caption(tr("How the app looks and starts, and what it runs sandboxes, containers and clusters with."))), engineAlertFor(m, true))
+	return partedPage(head, tabs, entering(m.SettingsTab, func(tab int) ggui.Widget {
+		return pageScroll(16, part(tab)...)
+	}))
+}
+
+// The parts of the Settings page, in the order of its tabs.
+const (
+	SettingsGeneral = iota
+	SettingsDocker
+	SettingsKubernetes
+	SettingsRuntime
+	SettingsAbout
+)
+
+// GoSettings opens the Settings page at one of its parts.
+func (m *Model) GoSettings(tab int) {
+	m.SettingsTab.Set(tab)
+	m.Go(PageSettings)
 }
 
 // rungvSettings configures the rungv binary path, layer cache, volume
@@ -1355,9 +1390,8 @@ func kubeSettings(m *Model) ggui.Widget {
 	}, m.SetTraefik)
 	k3sImg := ggui.Bind(func() string {
 		m.Settings.Get()
-		m.Rows.Get()
-		return m.K3sImage()
-	}, m.SetK3sImage)
+		return m.DefaultK3sImage()
+	}, m.SetDefaultK3sImage)
 	ggui.Effect(func() ggui.Cleanup {
 		m.LoadK3sVersions(false)
 		return nil
@@ -1366,8 +1400,8 @@ func kubeSettings(m *Model) ggui.Widget {
 	// cluster's sandbox publishes them, or as a new one would.
 	httpPort, httpsPort := m.WebPorts()
 	return settingsGroup(lucide.ShipWheel, "Kubernetes",
-		settingRow(tr("Kubernetes version"),
-			tr("The rancher/k3s release used for the cluster nodes. A running cluster upgrades when it is restarted."),
+		settingRow(tr("Kubernetes version for new clusters"),
+			tr("The rancher/k3s release a new cluster is made with. A cluster that exists keeps its own: change it on the Kubernetes page, under Version."),
 			k3sVersionPicker(m, k3sImg, 210)),
 		settingRow(tr("Service load balancer"),
 			tr("Runs k3s's ServiceLB, so a LoadBalancer service gets an address instead of staying pending. The node's ports 80 and 443 reach this computer at 127.0.0.1:%d and :%d. A running cluster changes when it is restarted.", httpPort, httpsPort)+

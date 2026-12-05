@@ -12,7 +12,6 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
-	"github.com/ironpark/gvx-desktop/internal/recipes"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
@@ -46,53 +45,39 @@ func servicesView(m *Model) ggui.Widget {
 }
 
 func servicesSection(m *Model) ggui.Widget {
-	type emptyState struct {
-		visible  int
-		total    int
-		filtered bool
-		system   bool
-	}
-	st := ggui.Derived(func() emptyState {
-		total := m.Services.Get().Items
-		sys := m.SystemPods.Get()
-		ns := m.KubeNamespace.Get()
-		q := m.ServiceQuery.Get()
-		vis := filterServices(namespaceServices(userServices(total, sys), ns), q)
-		return emptyState{
-			visible:  len(vis),
-			total:    len(total),
+	st := ggui.Derived(func() kubeEmptyState {
+		all := m.Services.Get().Items
+		ns, q := m.KubeNamespace.Get(), m.ServiceQuery.Get()
+		mine := userServices(all, m.SystemPods.Get())
+		return kubeEmptyState{
+			visible:  len(filterServices(namespaceServices(mine, ns), q)),
+			hidden:   len(all) - len(mine),
 			filtered: strings.TrimSpace(q) != "" || ns != "",
-			system:   sys,
 		}
 	})
-	note := ggui.View(st, func(s emptyState) ggui.Widget {
-		if s.visible > 0 {
-			return ggui.Empty()
+	note := kubeEmpty(m, st, func() {
+		m.ServiceQuery.Set("")
+		m.KubeNamespace.Set("")
+	}, func() kubeEmptyWords {
+		return kubeEmptyWords{
+			icon:    lucide.Waypoints,
+			title:   tr("No services yet"),
+			text:    tr("Give a workload a Service, and it shows here with the ports that reach this computer."),
+			action:  applyYAMLAction(m),
+			noMatch: tr("No services match the current filter."),
+			hidden: func(n int) string {
+				return trn(n, "%d system service hidden by the switch above.", "%d system services hidden by the switch above.")
+			},
 		}
-		if s.filtered {
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(tr("No services match the current filter.")).Size(13)),
-				ui.Button(tr("Clear filter"), func() {
-					m.ServiceQuery.Set("")
-					m.KubeNamespace.Set("")
-				}).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
-		}
-		if !s.system && s.total > 0 {
-			return widget.Padding(
-				ui.Caption(trn(s.total, "%d system service hidden by the switch above.", "%d system services hidden by the switch above.")).Size(13),
-				12, flatGutter,
-			)
-		}
-		return widget.Padding(ui.Caption(tr("No services in the cluster yet.")).Size(13), 12, flatGutter)
 	})
 	return widget.Column(servicesTable(m), note).Stretch()
 }
 
 // clusterSpecOf follows the spec of the cluster's sandbox.
 func clusterSpecOf(m *Model) ggui.Readable[sandbox.Spec] {
-	return ggui.Map(m.Rows, func(rows []Row) sandbox.Spec {
-		r, _ := m.RecipeSandbox(rows, recipes.Kubernetes)
+	return ggui.Derived(func() sandbox.Spec {
+		m.ActiveCluster.Get()
+		r, _ := m.activeClusterRow(m.Rows.Get())
 		return r.Spec
 	}).WithEqual(sandbox.Spec.Equal)
 }

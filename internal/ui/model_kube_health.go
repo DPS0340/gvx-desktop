@@ -131,7 +131,7 @@ func problemText(p ClusterProblem) (title, text string) {
 			tr("No node takes them: what they ask for is more than the nodes have, or their rules leave no node.")
 	case problemImage:
 		return trn(n, "%d pod cannot pull its image", "%d pods cannot pull their image"),
-			tr("An image built on this computer is not in the cluster until it is pushed to the local registry, as %s/name:tag.", recipes.RegistryLocal())
+			tr("An image built on this computer is not in the cluster until it is loaded into it, with Load into cluster on the Images page, or pushed to the local registry as %s/name:tag.", recipes.RegistryLocal())
 	}
 	return trn(n, "%d pod keeps failing", "%d pods keep failing"),
 		tr("Its logs, and the ones of the run before, say why.")
@@ -148,7 +148,7 @@ func (m *Model) RestartCluster() {
 	if !ok {
 		return
 	}
-	ids := agentsOf(ggui.Peek(m.Specs))
+	ids := agentsOfServer(ggui.Peek(m.Specs), server.Spec)
 	timeout := time.Duration(ggui.Peek(m.Settings).StopTimeout) * time.Second
 	m.async(func(context.Context) error {
 		var wg sync.WaitGroup

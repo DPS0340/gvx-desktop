@@ -17,42 +17,30 @@ import (
 // that is opened in the sheet under them.
 func podsView(m *Model) ggui.Widget {
 	visible := ggui.Derived(m.visiblePods).WithEqual(nil)
-	type emptyState struct {
-		visible, hidden int
-		filtered        bool
-	}
-	st := ggui.Derived(func() emptyState {
+	st := ggui.Derived(func() kubeEmptyState {
 		all := m.Pods.Get().Items
-		s := emptyState{
+		return kubeEmptyState{
 			visible:  len(visible.Get()),
+			hidden:   len(all) - len(userPods(all, m.SystemPods.Get())),
 			filtered: strings.TrimSpace(m.PodQuery.Get()) != "" || m.KubeNamespace.Get() != "" || m.PodNode.Get() != "" || m.PodOwner.Get() != (WorkloadRef{}),
 		}
-		if !m.SystemPods.Get() {
-			s.hidden = len(all) - len(userPods(all, false))
-		}
-		return s
 	})
-	note := ggui.View(st, func(s emptyState) ggui.Widget {
-		switch {
-		case s.visible > 0:
-			return ggui.Empty()
-		case s.filtered:
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(tr("No pods match the current filter.")).Size(13)),
-				ui.Button(tr("Clear filter"), func() {
-					m.PodQuery.Set("")
-					m.KubeNamespace.Set("")
-					m.PodNode.Set("")
-					m.PodOwner.Set(WorkloadRef{})
-				}).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
-		case s.hidden > 0:
-			return widget.Padding(widget.Row(
-				widget.Expanded(ui.Caption(trn(s.hidden, "%d system pod hidden by the switch above.", "%d system pods hidden by the switch above.")).Size(13)),
-				ui.Button(tr("Show system"), func() { m.SystemPods.Set(true) }).Outline().Size(ui.ButtonExtraSmall),
-			).Gap(8).Align(widget.AlignCenter), 10, flatGutter)
+	note := kubeEmpty(m, st, func() {
+		m.PodQuery.Set("")
+		m.KubeNamespace.Set("")
+		m.PodNode.Set("")
+		m.PodOwner.Set(WorkloadRef{})
+	}, func() kubeEmptyWords {
+		return kubeEmptyWords{
+			icon:    lucide.Hexagon,
+			title:   tr("No pods yet"),
+			text:    tr("Apply a workload, or install a chart, and its pods show here."),
+			action:  applyYAMLAction(m),
+			noMatch: tr("No pods match the current filter."),
+			hidden: func(n int) string {
+				return trn(n, "%d system pod hidden by the switch above.", "%d system pods hidden by the switch above.")
+			},
 		}
-		return widget.Padding(ui.Caption(tr("No pods in the cluster yet. Apply a workload, or install a chart, and its pods show here.")).Size(13), 12, flatGutter)
 	})
 	return widget.Column(podsTable(m, visible), note).Stretch()
 }
@@ -78,15 +66,15 @@ func podsTable(m *Model, rows ggui.Readable[[]kubeapi.Pod]) ggui.Widget {
 		})
 	}
 	cols := []flatCol[P]{
-		{title: tr("Name"), col: listCol{flex: 1.6}, cell: func(r ggui.Readable[P]) ggui.Widget {
+		{title: tr("Name"), col: listCol{flex: 2}, cell: func(r ggui.Readable[P]) ggui.Widget {
 			return ggui.View(ggui.Map(r, P.Name), func(name string) ggui.Widget {
 				return ui.OverflowTooltip(widget.Text(name).Size(13).Weight(ggui.WeightMedium).NoWrap().Ellipsis())
 			})
 		}},
-		{title: tr("Namespace"), col: listCol{width: 96}, cell: func(r ggui.Readable[P]) ggui.Widget {
+		{title: tr("Namespace"), col: listCol{flex: 0.7}, cell: func(r ggui.Readable[P]) ggui.Widget {
 			return quietText(ggui.Map(r, P.Namespace))
 		}},
-		{title: tr("Status"), col: listCol{width: 128}, cell: func(r ggui.Readable[P]) ggui.Widget {
+		{title: tr("Status"), col: listCol{flex: 1.5}, cell: func(r ggui.Readable[P]) ggui.Widget {
 			return ggui.View(ggui.Map(r, func(p P) P { return p }).WithEqual(P.Equal), podStatusLabel)
 		}},
 		{title: tr("Ready"), col: listCol{width: 48}, cell: func(r ggui.Readable[P]) ggui.Widget {
@@ -95,7 +83,15 @@ func podsTable(m *Model, rows ggui.Readable[[]kubeapi.Pod]) ggui.Widget {
 		{title: tr("Restarts"), col: listCol{width: 60}, cell: func(r ggui.Readable[P]) ggui.Widget {
 			return figure(ggui.Map(summary(r), func(s kubeapi.Summary) string { return itoa(s.Restarts) }))
 		}},
-		{title: tr("Node"), col: listCol{width: 88}, cell: func(r ggui.Readable[P]) ggui.Widget {
+		{title: tr("Age"), col: listCol{width: 72}, cell: func(r ggui.Readable[P]) ggui.Widget {
+			return quietText(ggui.Combine(r, m.Now, func(p P, now time.Time) string {
+				if p.Metadata.Created.IsZero() {
+					return "—"
+				}
+				return since(p.Metadata.Created, now)
+			}))
+		}},
+		{title: tr("Node"), col: listCol{flex: 0.7}, cell: func(r ggui.Readable[P]) ggui.Widget {
 			return quietText(ggui.Map(r, func(p P) string {
 				if p.Spec.Node == "" {
 					return "—"
@@ -108,14 +104,6 @@ func podsTable(m *Model, rows ggui.Readable[[]kubeapi.Pod]) ggui.Widget {
 		}},
 		{title: tr("Memory"), col: listCol{width: 76, right: true}, cell: func(r ggui.Readable[P]) ggui.Widget {
 			return figure(ggui.Map(usage(r), func(v usageView) string { return v.Mem }))
-		}},
-		{title: tr("Age"), col: listCol{width: 72}, cell: func(r ggui.Readable[P]) ggui.Widget {
-			return quietText(ggui.Combine(r, m.Now, func(p P, now time.Time) string {
-				if p.Metadata.Created.IsZero() {
-					return "—"
-				}
-				return since(p.Metadata.Created, now)
-			}))
 		}},
 	}
 	lc := make([]listCol, 0, len(cols)+1)

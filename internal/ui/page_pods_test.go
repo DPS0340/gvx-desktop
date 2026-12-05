@@ -281,23 +281,24 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 	}
 	m.SystemPods.Set(false)
 
-	// Workloads and Services also always render their normal table + System
-	// switch instead of a "Show system ..." empty-state button.
+	// Workloads and Services say the same of a list the switch emptied:
+	// that there is none of the user's, how many of the system's are
+	// behind the switch, and the ways on from there.
 	m.Workloads.Set(Listing[kubeapi.Workload]{Loaded: true, Items: []kubeapi.Workload{
 		{Kind: kubeapi.KindDeployment, Metadata: kubeapi.Meta{Namespace: "kube-system", Name: "coredns"}, Desired: 1, Ready: 1, UpToDate: 1},
 	}})
 	m.GoKube(KubeWorkloads)
 	p.Frame()
-	if shows("Show system workloads") || shows("No workloads of your own") {
-		t.Errorf("Workloads should show normal table with switch only:\n%s", p.Semantics())
+	if shows("coredns") || !shows("No workloads yet") || !shows("1 system workload hidden by the switch above.") {
+		t.Errorf("Workloads with the system's alone:\n%s", p.Semantics())
 	}
-	if !shows("System workloads") || shows("coredns") {
-		t.Errorf("Workloads should show System workloads switch and hide coredns:\n%s", p.Semantics())
+	if _, ok := p.Semantics().Find(ggui.RoleButton, "Show system"); !ok {
+		t.Errorf("Workloads should offer to show the system's:\n%s", p.Semantics())
 	}
 	m.SystemPods.Set(true)
 	p.Frame()
-	if !shows("coredns") {
-		t.Errorf("toggling System workloads on should show coredns:\n%s", p.Semantics())
+	if !shows("coredns") || shows("No workloads yet") {
+		t.Errorf("with the switch on Workloads should show coredns:\n%s", p.Semantics())
 	}
 	m.SystemPods.Set(false)
 
@@ -306,11 +307,14 @@ func TestThePodsItemFollowsTheCluster(t *testing.T) {
 	}})
 	m.GoKube(KubeServices)
 	p.Frame()
-	if shows("Show system services") || shows("No services of your own") {
-		t.Errorf("Services should show normal table with switch only:\n%s", p.Semantics())
+	if shows("kube-dns") || !shows("No services yet") || !shows("1 system service hidden by the switch above.") {
+		t.Errorf("Services with the system's alone:\n%s", p.Semantics())
 	}
-	if !shows("System services") || shows("kube-dns") {
-		t.Errorf("Services should show System services switch and hide kube-dns:\n%s", p.Semantics())
+	// A cluster with nothing in it says how something comes to be there.
+	m.Services.Set(Listing[kubeapi.Service]{Loaded: true})
+	p.Frame()
+	if !shows("Give a workload a Service, and it shows here with the ports that reach this computer.") || !shows("Apply YAML…") {
+		t.Errorf("Services of an empty cluster:\n%s", p.Semantics())
 	}
 	m.Go(PagePods)
 	p.Frame()

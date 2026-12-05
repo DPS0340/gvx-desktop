@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,8 +19,10 @@ import (
 
 	"github.com/ironpark/gvx-desktop-vm/vmhelper"
 	"github.com/ironpark/gvx-desktop/internal/appupdate"
+	"github.com/ironpark/gvx-desktop/internal/artifacthub"
 	"github.com/ironpark/gvx-desktop/internal/dockerapi"
 	"github.com/ironpark/gvx-desktop/internal/engine"
+	"github.com/ironpark/gvx-desktop/internal/ext"
 	"github.com/ironpark/gvx-desktop/internal/imagefs"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 	"github.com/ironpark/gvx-desktop/internal/recipes"
@@ -89,6 +92,8 @@ func renderAll(tmp, out, lang string) error {
 		}},
 		{"sandboxes", func(m *ui.Model) { m.Go(ui.PageSandboxes) }},
 		{"sandboxes-flat", func(m *ui.Model) { m.Go(ui.PageSandboxes); m.GroupSources.Set(false) }},
+		// A Compose project folded under its row.
+		{"sandboxes-project-folded", func(m *ui.Model) { m.Go(ui.PageSandboxes); m.ToggleSource("compose:shop") }},
 		{"sandboxes-logs", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], 0) }},
 		{"sandboxes-connect", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], 1) }},
 		{"sandboxes-config", func(m *ui.Model) { m.ShowSandbox(demoIDs[0], 2) }},
@@ -108,6 +113,16 @@ func renderAll(tmp, out, lang string) error {
 			m.ContainerDetail.Set(1)
 		}},
 		{"networks", func(m *ui.Model) { m.ShowNetwork("shop_default") }},
+		// The list alone, as the page opens.
+		{"networks-list", func(m *ui.Model) { m.Go(ui.PageNetworks) }},
+		{"networks-details", func(m *ui.Model) { m.ShowNetwork("shop_default"); m.NetworkTab.Set(1) }},
+		{"networks-unused", func(m *ui.Model) { m.Go(ui.PageNetworks); m.NetworkScope.Set(ui.NetworkScopeUnused) }},
+		{"networks-create", func(m *ui.Model) {
+			m.Go(ui.PageNetworks)
+			m.OpenNetworkDialog()
+			m.NetworkName.Set("backend")
+			m.NetworkSubnet.Set("10.89.1.0/24")
+		}},
 		// The default bridge in the sandbox engine, where containers do not
 		// reach each other.
 		{"networks-bridge-sandbox-engine", func(m *ui.Model) {
@@ -275,14 +290,69 @@ func renderAll(tmp, out, lang string) error {
 			m.Page.Set(ui.PageDocker)
 		}},
 		{"kubernetes", func(m *ui.Model) { m.Page.Set(ui.PageKubernetes); m.Forwards.Set(demoForwards()) }},
+		{"kubernetes-notes", func(m *ui.Model) {
+			m.Page.Set(ui.PageKubernetes)
+			m.NotesOpen.Set([]string{"NodePorts"})
+		}},
 		// A cluster of three nodes: the server and two agents, one of them
 		// still joining.
 		{"kubernetes-nodes", func(m *ui.Model) { demoNodes(m, now); m.Page.Set(ui.PageKubernetes) }},
+		// A cluster with nothing of the user's in it yet: each view says
+		// so the same way, with what the System switch keeps from it.
+		{"workloads-empty", func(m *ui.Model) { onlySystem(m); m.GoKube(ui.KubeWorkloads) }},
+		{"pods-empty", func(m *ui.Model) { onlySystem(m); m.ShowPods() }},
+		{"pods-filtered", func(m *ui.Model) { m.ShowPods(); m.PodQuery.Set("nothing-like-this") }},
+		{"helm", func(m *ui.Model) {
+			m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: demoHelm(now)})
+			m.Go(ui.PageHelm)
+		}},
+		{"helm-empty", func(m *ui.Model) {
+			m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: demoHelm(now)[1:]})
+			m.Go(ui.PageHelm)
+		}},
+		{"helm-install", func(m *ui.Model) {
+			m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: demoHelm(now)})
+			m.Go(ui.PageHelm)
+			m.HelmSearchResults.Set(demoCharts())
+			m.OpenHelmInstall()
+		}},
+		{"helm-install-picked", func(m *ui.Model) {
+			m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: demoHelm(now)})
+			m.Go(ui.PageHelm)
+			m.HelmSearchResults.Set(demoCharts())
+			m.OpenHelmInstall()
+			m.PickArtifactHubPackage(demoCharts()[1])
+		}},
+		{"helm-configure", func(m *ui.Model) {
+			m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: demoHelm(now)})
+			m.Go(ui.PageHelm)
+			m.OpenHelmUpgrade(demoHelm(now)[0])
+		}},
+		{"snapshots-empty", func(m *ui.Model) {
+			m.Snapshots.Set(nil)
+			m.SnapshotsLoaded.Set(true)
+			m.Page.Set(ui.PageSnapshots)
+		}},
 		{"settings", func(m *ui.Model) { m.Page.Set(ui.PageSettings) }},
 		// What is still experimental, under its own item above Settings.
 		{"labs-whole", func(m *ui.Model) { m.Page.Set(ui.PageLabs) }},
 		// The whole page, down to the recipes' settings.
 		{"settings-whole", func(m *ui.Model) { m.Page.Set(ui.PageSettings) }},
+		// The other parts of the settings, each under its tab.
+		{"settings-docker", func(m *ui.Model) { m.GoSettings(ui.SettingsDocker) }},
+		{"settings-kube", func(m *ui.Model) { m.GoSettings(ui.SettingsKubernetes) }},
+		{"settings-runtime", func(m *ui.Model) { m.GoSettings(ui.SettingsRuntime) }},
+		{"settings-app", func(m *ui.Model) { m.GoSettings(ui.SettingsAbout) }},
+		// Labs with its features on: each shows what it is doing under its switch.
+		{"labs-on-whole", func(m *ui.Model) {
+			m.LocalProxy.Set(ui.LocalProxyState{Enabled: true, Running: true, HTTPPort: 18080, HTTPSPort: 18443, CAPath: "/Users/me/Library/Application Support/gvx-desktop/localproxy/ca.crt"})
+			m.MCPServer.Set(ui.MCPServerState{Enabled: true, Running: true, Port: 18787, EndpointURL: "http://127.0.0.1:18787/mcp", CallCount: 4, LastTool: "create_sandbox"})
+			m.Page.Set(ui.PageLabs)
+		}},
+		// The extensions that are installed, and the dialog that installs one.
+		{"extensions-whole", func(m *ui.Model) { demoExtensions(m); m.Page.Set(ui.PageExtensions) }},
+		{"extensions-empty", func(m *ui.Model) { m.Page.Set(ui.PageExtensions) }},
+		{"extensions-install", func(m *ui.Model) { demoExtensions(m); m.Page.Set(ui.PageExtensions); m.OpenExtInstall() }},
 		// Labs with the builder ready.
 		{"labs-sandbox-engine", func(m *ui.Model) {
 			m.BuildxStatus.Set(ui.BuildxStatus{Checked: true, Ready: true, Selected: true})
@@ -369,6 +439,55 @@ func renderAll(tmp, out, lang string) error {
 			m.SearchTags.Set([]string{"stable-alpine", "mainline-alpine", "alpine", "1.31", "1.31-alpine", "stable", "latest", "bookworm"})
 		}},
 		{"palette", func(m *ui.Model) { m.PaletteOpen.Set(true) }},
+		{"yaml-view", func(m *ui.Model) {
+			m.GoKube(ui.KubeWorkloads)
+			m.YAMLViewTitle.Set("Deployment default/web")
+			m.YAMLViewText.Set(demoManifest)
+			m.YAMLViewOpen.Set(true)
+		}},
+		{"yaml-apply", func(m *ui.Model) {
+			m.GoKube(ui.KubeWorkloads)
+			m.OpenApplyYAML()
+			m.ApplyYAMLText.Set(demoManifest)
+		}},
+		{"yaml-apply-empty", func(m *ui.Model) { m.GoKube(ui.KubeWorkloads); m.OpenApplyYAML() }},
+		{"cluster-version", func(m *ui.Model) { demoClusterVersion(m, now, "") }},
+		{"cluster-version-minor", func(m *ui.Model) { demoClusterVersion(m, now, "rancher/k3s:v1.34.13-k3s1") }},
+		{"cluster-version-skip", func(m *ui.Model) { demoClusterVersion(m, now, "rancher/k3s:v1.36.7-k3s1") }},
+		{"cluster-version-older", func(m *ui.Model) { demoClusterVersion(m, now, "rancher/k3s:v1.31.4-k3s1") }},
+		{"cluster-new", func(m *ui.Model) { m.Page.Set(ui.PageKubernetes); demoK3sVersions(m); m.OpenNewCluster() }},
+		{"helm-detail", func(m *ui.Model) { demoHelmDetail(m, now, 0, ui.HelmTabOverview) }},
+		{"helm-detail-resources", func(m *ui.Model) { demoHelmDetail(m, now, 0, ui.HelmTabResources) }},
+		{"helm-detail-values", func(m *ui.Model) { demoHelmDetail(m, now, 0, ui.HelmTabValues) }},
+		{"helm-detail-notes", func(m *ui.Model) { demoHelmDetail(m, now, 0, ui.HelmTabNotes) }},
+		{"helm-detail-failing", func(m *ui.Model) { demoHelmDetail(m, now, 2, -1) }},
+		{"helm-detail-failing-overview", func(m *ui.Model) { demoHelmDetail(m, now, 2, ui.HelmTabOverview) }},
+		{"helm-detail-running", func(m *ui.Model) { demoHelmDetail(m, now, 3, -1) }},
+		// An install whose chart asks for a value: what it asks for, and
+		// the values with it added to fill in.
+		{"helm-detail-needs-value", func(m *ui.Model) { demoHelmNeedsValue(m, now) }},
+		{"helm-fix-values", func(m *ui.Model) {
+			demoHelmNeedsValue(m, now)
+			rel := demoHelmDetailRelease(m, 2)
+			m.FixHelmValues(rel, []string{"issuer.email"})
+		}},
+		// Installing a chart that would not render: what it needs, before
+		// anything is installed.
+		{"helm-install-refused", func(m *ui.Model) {
+			m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: demoHelm(now)})
+			m.Go(ui.PageHelm)
+			m.HelmSearchResults.Set(demoCharts())
+			m.OpenHelmInstall()
+			m.PickArtifactHubPackage(demoCharts()[1])
+			m.HelmCheckErr.Set("execution error at (platform-suite/charts/issuer/templates/configmap.yaml:21:8): You must provide an email to associate with your TLS certificates. Please set issuer.email")
+		}},
+		{"helm-install-by-hand", func(m *ui.Model) {
+			m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: demoHelm(now)})
+			m.Go(ui.PageHelm)
+			m.HelmSearchResults.Set(demoCharts())
+			m.OpenHelmInstall()
+			m.HelmSettingsStep()
+		}},
 	}
 	if only := os.Getenv("GVX_RENDER_ONLY"); only != "" {
 		// A comma-separated list of shots to render alone, for looking at
@@ -376,7 +495,12 @@ func renderAll(tmp, out, lang string) error {
 		names := strings.Split(only, ",")
 		shots = slices.DeleteFunc(shots, func(s shot) bool { return !slices.Contains(names, s.name) })
 	}
-	const w = 1280
+	// As wide as the shots have always been, or as GVX_RENDER_WIDTH says,
+	// for looking at how a page takes a wide window.
+	w := 1280
+	if n, err := strconv.Atoi(os.Getenv("GVX_RENDER_WIDTH")); err == nil && n >= 640 {
+		w = n
+	}
 	for _, dark := range []bool{false, true} {
 		mode := "light"
 		if dark {
@@ -508,7 +632,7 @@ func demoNodes(m *ui.Model, now time.Time) {
 			st = "True"
 		}
 		n.Status.Conditions = []kubeapi.Condition{{Type: "Ready", Status: st}}
-		n.Status.NodeInfo.KubeletVersion = "v1.31.4+k3s1"
+		n.Status.NodeInfo.KubeletVersion = "v1.33.1+k3s1"
 		return n
 	}
 	m.KubeNodes.Set([]kubeapi.Node{node("k3s", true, true), node(a1.Name, true, false)})
@@ -569,7 +693,7 @@ func demoState(m *ui.Model, now time.Time) {
 	m.Images.Set(ui.Listing[rungv.Image]{Loaded: true, Items: []rungv.Image{
 		{Repository: "nginx", Tag: "alpine", ID: "4a3c0f9e2b11", CreatedSince: "2 weeks ago", Size: "21.4MB"},
 		{Repository: "nats", Tag: "2-alpine", ID: "9b2e77d1c0aa", CreatedSince: "5 days ago", Size: "18.6MB"},
-		{Repository: "rancher/k3s", Tag: "v1.31.4-k3s1", ID: "e81f3a5c9d02", CreatedSince: "11 months ago", Size: "71.2MB"},
+		{Repository: "rancher/k3s", Tag: "v1.33.1-k3s1", ID: "e81f3a5c9d02", CreatedSince: "6 months ago", Size: "71.2MB"},
 		{Repository: "postgres", Tag: "17-alpine", ID: "1d0c9a8b7e66", CreatedSince: "3 weeks ago", Size: "104MB"},
 		{Repository: "alpine", Tag: "3.20", ID: "ab3fe4defd29", CreatedSince: "7 months ago", Size: "9.155MB"},
 	}})
@@ -658,6 +782,214 @@ func demoUsage(m *ui.Model) {
 
 // stopCluster stops the demo's k3s cluster, as its sandbox and the model
 // would tell it.
+// onlySystem leaves the demo cluster what k3s itself runs in it.
+func onlySystem(m *ui.Model) {
+	system := func(ns string) bool { return strings.HasPrefix(ns, "kube-") }
+	pods := ggui.Peek(m.Pods)
+	pods.Items = slices.DeleteFunc(slices.Clone(pods.Items), func(p kubeapi.Pod) bool { return !system(p.Namespace()) })
+	m.Pods.Set(pods)
+	wl := ggui.Peek(m.Workloads)
+	wl.Items = slices.DeleteFunc(slices.Clone(wl.Items), func(w kubeapi.Workload) bool { return !system(w.Namespace()) })
+	m.Workloads.Set(wl)
+	sv := ggui.Peek(m.Services)
+	sv.Items = slices.DeleteFunc(slices.Clone(sv.Items), func(s kubeapi.Service) bool { return !system(s.Namespace()) })
+	m.Services.Set(sv)
+}
+
+// demoHelm are the demo cluster's releases: one of the user's, and the
+// one k3s keeps for itself.
+func demoHelm(now time.Time) []kubeapi.HelmRelease {
+	return []kubeapi.HelmRelease{
+		{Name: "redis", Namespace: "shop", ChartNamespace: "kube-system", Repo: "", Chart: "oci://registry-1.docker.io/bitnamicharts/redis",
+			Version: "20.6.1", Status: "deployed", Revision: 2, ValuesContent: "architecture: standalone\nauth:\n  enabled: false\n", ManagedByK3s: true, Created: now.Add(-2 * time.Hour)},
+		{Name: "metrics-stack", Namespace: "kube-system", ChartNamespace: "kube-system", Repo: "https://charts.example.com", Chart: "metrics-stack",
+			Version: "1.4.0", Status: "deployed", Revision: 1, ManagedByK3s: true, Created: now.Add(-26 * time.Hour)},
+	}
+}
+
+// demoExtensions are three made-up extensions: one that runs, one that
+// asks for what it may do, and one that failed to start.
+func demoExtensions(m *ui.Model) {
+	m.Extensions.Set([]ext.ExtensionInfo{
+		{
+			ID: "ci-runner", Name: "CI Runner", Version: "0.3.0", Publisher: "example", Icon: "workflow",
+			Description: "Runs CI workflows on this computer in sandboxes of their own.",
+			State:       ext.StateRunning, Source: ext.SourceSpec{Kind: ext.SourceGit, Repo: "https://example.com/acme/ci-runner"},
+			Permissions:    []string{ext.PermDocker, ext.PermSandboxes, ext.PermSnapshots, ext.PermSecrets, ext.PermStorage, ext.PermUIPickFolder, ext.PermNetwork},
+			Granted:        []string{ext.PermDocker, ext.PermSandboxes, ext.PermSnapshots, ext.PermSecrets, ext.PermStorage, ext.PermUIPickFolder, ext.PermNetwork},
+			AllowedFolders: []string{"/Users/me/src/webapp"},
+			Views:          []ext.ViewInfo{{ID: "main", Title: "CI Runner"}},
+			Settings: []ext.SettingSummary{
+				{Key: "parallel", Type: ext.SettingNumber, Label: "Parallel jobs", Description: "How many jobs run at once.", Value: "2", Set: true},
+				{Key: "token", Type: ext.SettingSecret, Label: "Access token", Description: "Used to fetch private actions.", Set: true},
+			},
+			StorageUsed: 3 << 20, StorageQuota: 64 << 20,
+		},
+		{
+			ID: "db-browser", Name: "Database Browser", Version: "1.2.0", Publisher: "example", Icon: "database",
+			Description: "Browses the databases that run in sandboxes.",
+			State:       ext.StateWaiting, Source: ext.SourceSpec{Kind: ext.SourceImage, ImageRef: "registry.example.com/db-browser:1.2.0"},
+			Permissions: []string{ext.PermSandboxes, ext.PermStorage, ext.PermUIOpenURL},
+		},
+		{
+			ID: "notes", Name: "Notes", Version: "0.1.0", Publisher: "me", Icon: "notebook",
+			State: ext.StateFailed, Error: "start extension sandbox: exit status 1", Source: ext.SourceSpec{Kind: ext.SourceLocal, LocalPath: "/Users/me/src/notes"},
+			Permissions: []string{ext.PermStorage, ext.PermNetwork},
+			Granted:     []string{ext.PermStorage},
+			Denied:      []string{ext.PermNetwork},
+		},
+	})
+}
+
+// demoK3sVersions are the releases the version pickers offer in the demo.
+func demoK3sVersions(m *ui.Model) {
+	var vs []recipes.K3sVersion
+	for _, t := range []string{"v1.36.7-k3s1", "v1.35.11-k3s1", "v1.34.13-k3s1", "v1.33.1-k3s1", "v1.32.9-k3s1", "v1.31.4-k3s1"} {
+		vs = append(vs, recipes.K3sVersion{Label: t, Image: recipes.K3sImageRepo + ":" + t})
+	}
+	m.K3sVersions.Set(vs)
+}
+
+// demoClusterVersion opens the dialog that changes the cluster's version,
+// with the image to picked in it.
+func demoClusterVersion(m *ui.Model, now time.Time, to string) {
+	demoNodes(m, now)
+	demoK3sVersions(m)
+	m.Page.Set(ui.PageKubernetes)
+	m.OpenClusterVersion()
+	if to != "" {
+		m.PickClusterVersion(to)
+	}
+}
+
+// demoHelmDetail opens the details of one of the demo's releases, with two
+// more beside them whose installs are on: one that keeps failing on a
+// cluster too old for its chart, and one that runs. tab is the tab to
+// show, or -1 for the one the release opens on.
+// demoHelmDetailRelease is one of the releases demoHelmDetail lists.
+func demoHelmDetailRelease(m *ui.Model, which int) kubeapi.HelmRelease {
+	return ggui.Peek(m.HelmReleases).Items[which]
+}
+
+// demoHelmNeedsValue is a release whose chart will not render without a
+// value, as helm says it.
+func demoHelmNeedsValue(m *ui.Model, now time.Time) {
+	demoHelmDetail(m, now, 2, -1)
+	rel := demoHelmDetailRelease(m, 2)
+	text := []string{
+		"+ helm repo add platform https://charts.example.com",
+		`"platform" has been added to your repositories`,
+		"+ helm repo update --fail-on-repo-update-fail",
+		"Update Complete. ⎈Happy Helming!⎈",
+		"+ helm install --namespace default --version 10.6.3 platform platform/platform-suite --values /config/values-01_HelmChart.yaml",
+		"Error: INSTALLATION FAILED: execution error at (platform-suite/charts/issuer/templates/configmap.yaml:21:8): You must provide an email to associate with your TLS certificates. Please set issuer.email",
+	}
+	out := make([]sandbox.LogLine, len(text))
+	for i, t := range text {
+		out[i] = sandbox.LogLine{Seq: int64(i + 1), Time: now.Add(time.Duration(i-len(text)) * 400 * time.Millisecond), Text: t}
+	}
+	m.HelmLog.Set(ui.ContainerLogs{ID: rel.Key(), Loaded: true, Lines: out})
+}
+
+func demoHelmDetail(m *ui.Model, now time.Time, which, tab int) {
+	rels := append(demoHelm(now),
+		kubeapi.HelmRelease{Name: "platform", Namespace: "default", ChartNamespace: "kube-system", Repo: "https://charts.example.com", Chart: "platform-suite",
+			Version: "10.6.3", Status: "installing", JobName: "helm-install-platform", ManagedByK3s: true, Created: now.Add(-14 * time.Minute)},
+		kubeapi.HelmRelease{Name: "search", Namespace: "shop", ChartNamespace: "kube-system", Repo: "https://charts.example.com", Chart: "search",
+			Version: "3.2.0", Status: "installing", JobName: "helm-install-search", ManagedByK3s: true, Created: now.Add(-40 * time.Second)},
+	)
+	m.HelmReleases.Set(ui.Listing[kubeapi.HelmRelease]{Loaded: true, Items: rels})
+	job := func(name string, st kubeapi.ContainerStatus, phase string) kubeapi.Pod {
+		st.Name = "helm"
+		return kubeapi.Pod{
+			Metadata: kubeapi.Meta{Namespace: "kube-system", Name: name + "-x7k2p", Created: now.Add(-14 * time.Minute),
+				Owners: []kubeapi.OwnerRef{{Kind: kubeapi.KindJob, Name: name, Controller: true}}},
+			Spec:   kubeapi.PodSpec{Node: "k3s", Containers: []kubeapi.Container{{Name: "helm", Image: "rancher/klipper-helm:v0.9.3-build20241008"}}},
+			Status: kubeapi.PodStatus{Phase: phase, Containers: []kubeapi.ContainerStatus{st}},
+		}
+	}
+	pods := ggui.Peek(m.Pods)
+	pods.Loaded = true
+	pods.Items = append(slices.Clone(pods.Items),
+		job("helm-install-platform", kubeapi.ContainerStatus{Restarts: 6,
+			State: kubeapi.ContainerState{Waiting: &kubeapi.Waiting{Reason: "CrashLoopBackOff"}},
+			Last:  kubeapi.ContainerState{Terminated: &kubeapi.Terminated{ExitCode: 1, Reason: "Error"}}}, "Running"),
+		job("helm-install-search", kubeapi.ContainerStatus{State: kubeapi.ContainerState{Running: &kubeapi.Running{Started: now.Add(-30 * time.Second)}}}, "Running"),
+	)
+	m.Pods.Set(pods)
+	demoNodes(m, now)
+	rel := rels[which]
+	m.OpenHelmRelease(rel)
+	if tab >= 0 {
+		m.HelmTab.Set(tab)
+	}
+	lines := func(text ...string) []sandbox.LogLine {
+		out := make([]sandbox.LogLine, len(text))
+		for i, t := range text {
+			out[i] = sandbox.LogLine{Seq: int64(i + 1), Time: now.Add(time.Duration(i-len(text)) * 400 * time.Millisecond), Text: t}
+		}
+		return out
+	}
+	switch rel.Name {
+	case "redis":
+		m.HelmDetail.Set(ui.HelmDetailState{Key: rel.Key(), Loaded: true, Detail: kubeapi.HelmDetail{
+			Found: true, Name: "redis", Namespace: "shop", Revision: 2, Status: "deployed", Description: "Upgrade complete",
+			FirstDeployed: now.Add(-26 * time.Hour), LastDeployed: now.Add(-2 * time.Hour),
+			Chart: "redis", ChartVersion: "20.6.1", AppVersion: "7.4.1", ChartDescription: "An in-memory data store, used as a database, a cache and a message broker.",
+			Home: "https://charts.example.com/redis", KubeVersion: ">=1.25.0-0",
+			Dependencies: []kubeapi.HelmDependency{{Name: "common", Version: "2.x.x"}},
+			Values:       "architecture: standalone\nauth:\n  enabled: false\nmaster:\n  persistence:\n    size: 2Gi\n  resources:\n    limits:\n      memory: 256Mi\n",
+			Notes:        "CHART NAME: redis\nCHART VERSION: 20.6.1\nAPP VERSION: 7.4.1\n\n** Please be patient while the chart is being deployed **\n\nRedis can be accessed on the following DNS name from within your cluster:\n\n    redis-master.shop.svc.cluster.local\n\nTo connect to your Redis server:\n\n    kubectl run --namespace shop redis-client --rm --tty -i --image redis -- bash\n    redis-cli -h redis-master",
+			Resources: []kubeapi.HelmResource{
+				{Kind: "ConfigMap", Namespace: "shop", Name: "redis-configuration"}, {Kind: "ConfigMap", Namespace: "shop", Name: "redis-health"},
+				{Kind: "ConfigMap", Namespace: "shop", Name: "redis-scripts"}, {Kind: "NetworkPolicy", Namespace: "shop", Name: "redis"},
+				{Kind: "Service", Namespace: "shop", Name: "redis-headless"}, {Kind: "Service", Namespace: "shop", Name: "redis-master"},
+				{Kind: "ServiceAccount", Namespace: "shop", Name: "redis-master"}, {Kind: "StatefulSet", Namespace: "shop", Name: "redis-master"},
+			},
+			History: []kubeapi.HelmRevision{{Revision: 2, Status: "deployed"}, {Revision: 1, Status: "superseded"}},
+		}})
+	case "platform":
+		m.HelmDetail.Set(ui.HelmDetailState{Key: rel.Key(), Loaded: true, Detail: kubeapi.HelmDetail{Name: "platform", Namespace: "default"}})
+		m.HelmLog.Set(ui.ContainerLogs{ID: rel.Key(), Loaded: true, Lines: lines(
+			"+ helm repo add platform https://charts.example.com",
+			`"platform" has been added to your repositories`,
+			"+ helm repo update --fail-on-repo-update-fail",
+			"Hang tight while we grab the latest from your chart repositories...",
+			`...Successfully got an update from the "platform" chart repository`,
+			"Update Complete. ⎈Happy Helming!⎈",
+			"+ helm_v3 install --namespace default --create-namespace --version 10.6.3 platform platform/platform-suite",
+			"Error: INSTALLATION FAILED: failed to install CRD crds/gateway-crds.yaml: 2 errors occurred:",
+			`	* CustomResourceDefinition.apiextensions.k8s.io "xroutes.gateway.example.io" is invalid: spec.validation.openAPIV3Schema.properties[spec].x-kubernetes-validations[0].rule: Invalid value: "format.dns1123Label().validate(self).hasValue()": compilation failed: ERROR: <input>:1:1: undeclared reference to 'format' (in container '')`,
+			`	* customresourcedefinitions.apiextensions.k8s.io "routes.gateway.example.io" already exists`,
+		)})
+	case "search":
+		m.HelmDetail.Set(ui.HelmDetailState{Key: rel.Key(), Loaded: true, Detail: kubeapi.HelmDetail{Name: "search", Namespace: "shop"}})
+		m.HelmLog.Set(ui.ContainerLogs{ID: rel.Key(), Loaded: true, Lines: lines(
+			"+ helm repo add search https://charts.example.com",
+			`"search" has been added to your repositories`,
+			"+ helm repo update --fail-on-repo-update-fail",
+			"Update Complete. ⎈Happy Helming!⎈",
+			"+ helm_v3 install --namespace shop --create-namespace --version 3.2.0 search search/search",
+		)})
+	}
+}
+
+// demoCharts are what a search of Artifact Hub answers in the demo.
+func demoCharts() []artifacthub.Package {
+	chart := func(name, repo, publisher, version, text string, stars int) artifacthub.Package {
+		return artifacthub.Package{Name: name, NormalizedName: name, Description: text, Version: version, Stars: stars,
+			Repository: artifacthub.Repository{Name: repo, DisplayName: publisher, URL: "https://charts.example.com/" + repo, VerifiedPublisher: true}}
+	}
+	return []artifacthub.Package{
+		chart("kube-prometheus-stack", "prometheus-community", "Prometheus community", "94.5.0", "Collects Kubernetes manifests, Grafana dashboards and Prometheus rules, with the documentation and scripts to run cluster monitoring end to end.", 1239),
+		chart("cert-manager", "cert-manager", "cert-manager", "1.21.3", "A Helm chart for cert-manager", 999),
+		chart("argo-cd", "argo", "Argo", "10.20.4", "A declarative, GitOps continuous delivery tool for Kubernetes.", 849),
+		chart("ingress-nginx", "ingress-nginx", "Kubernetes", "4.12.0", "Ingress controller for Kubernetes using NGINX as a reverse proxy and load balancer.", 812),
+		chart("redis", "bitnami", "Bitnami", "20.6.1", "An open source, advanced key-value store, often called a data structure server.", 640),
+		chart("postgresql", "bitnami", "Bitnami", "16.4.2", "An object-relational database known for reliability and data integrity.", 598),
+	}
+}
+
 func stopCluster(m *ui.Model) {
 	states := maps.Clone(ggui.Peek(m.States))
 	states[demoIDs[2]] = sandbox.State{Status: sandbox.Stopped, ExitedAt: ggui.Peek(m.Now).Add(-time.Minute)}
@@ -988,3 +1320,57 @@ func savePNG(name string, img *ggfx.Image) (err error) {
 	}()
 	return png.Encode(f, img)
 }
+
+// demoManifest is a manifest with every kind of thing YAML is colored by.
+const demoManifest = `# The shop's web server, and what reaches it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: default
+  labels: {app: web, tier: "front"}
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27-alpine
+          imagePullPolicy: IfNotPresent
+          args: ["--port", "8080"]
+          ports:
+            - containerPort: 8080
+          env:
+            - name: GREETING
+              value: 'hello: world' # quoted, so no key
+            - name: DEBUG
+              value: "false"
+          readinessProbe: &probe
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+          livenessProbe: *probe
+          resources:
+            limits: {cpu: 500m, memory: 128Mi}
+      terminationGracePeriodSeconds: 30
+      hostNetwork: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-config
+data:
+  nginx.conf: |
+    server {
+      listen 8080;  # not a comment of the manifest
+      location / { return 200 "ok"; }
+    }
+  motd: ~
+`

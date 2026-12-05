@@ -684,11 +684,19 @@ func TestV020UIScreensAndGating(t *testing.T) {
 	p.Frame()
 
 	// 3. Docker page: sandbox engine notes for v0.20 vs v0.19.
+	// What the engine can do is folded with the other notes; what is to
+	// be done about an old rungvx is told in full.
 	m.Go(PageDocker)
+	p.Frame()
+	if shows("Works: docker run (-d, -i, -t, --rm), exec, cp, pause, top, update, stats") {
+		t.Errorf("the notes should be folded as the page opens:\n%s", p.Semantics())
+	}
+	m.NotesOpen.Set([]string{"Capabilities"})
 	p.Frame()
 	if !shows("Works: docker run (-d, -i, -t, --rm), exec, cp, pause, top, update, stats") {
 		t.Errorf("Docker v0.20 notes missing:\n%s", p.Semantics())
 	}
+	m.NotesOpen.Set(nil)
 	m.RungvFeatures.Set(rungv.Features{})
 	p.Frame()
 	if !shows("Update rungvx to v0.20 or later for exec, cp, diff, export, commit, pause, top and update.") {

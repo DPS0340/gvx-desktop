@@ -4,11 +4,13 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ironpark/ggui"
 
 	"github.com/ironpark/gvx-desktop/internal/artifacthub"
+	"github.com/ironpark/gvx-desktop/internal/helmchart"
 	"github.com/ironpark/gvx-desktop/internal/kubeapi"
 )
 
@@ -20,8 +22,19 @@ func artifactHubPackagesEqual(a, b []artifacthub.Package) bool {
 	return slices.Equal(a, b)
 }
 
-// OpenHelmInstall opens the Artifact Hub chart browser and Helm install dialog.
+// The steps of installing a chart: which chart, then what it is installed
+// as and with which values.
+const (
+	HelmStepChart = iota
+	HelmStepSettings
+)
+
+// OpenHelmInstall opens the Helm install dialog at its first step, the
+// Artifact Hub chart browser.
 func (m *Model) OpenHelmInstall() {
+	m.HelmInstallStep.Set(HelmStepChart)
+	m.HelmValuesNote.Set("")
+	m.HelmCheckErr.Set("")
 	m.HelmEditingExisting.Set(false)
 	m.HelmInstallErr.Set("")
 	m.HelmInstallBusy.Set(false)
@@ -41,6 +54,8 @@ func (m *Model) OpenHelmInstall() {
 // OpenHelmUpgrade opens the Helm dialog pre-filled to edit values or upgrade
 // an existing k3s-managed HelmChart release.
 func (m *Model) OpenHelmUpgrade(rel kubeapi.HelmRelease) {
+	m.HelmValuesNote.Set("")
+	m.HelmCheckErr.Set("")
 	m.HelmEditingExisting.Set(true)
 	m.HelmInstallErr.Set("")
 	m.HelmInstallBusy.Set(false)
@@ -56,6 +71,47 @@ func (m *Model) OpenHelmUpgrade(rel kubeapi.HelmRelease) {
 	m.HelmValues.Set(rel.ValuesContent)
 	m.HelmSelected.Set(artifacthub.PackageDetail{})
 	m.HelmInstallOpen.Set(true)
+}
+
+// FixHelmValues opens a release's values with the ones its chart says it
+// needs in them, empty, for the user to fill in.
+func (m *Model) FixHelmValues(rel kubeapi.HelmRelease, missing []string) {
+	m.OpenHelmUpgrade(rel)
+	m.AddHelmValues(missing)
+}
+
+// HelmSettingsStep goes on to what a chart is installed as: with the chart
+// that was picked, or with none for one that is named by hand.
+func (m *Model) HelmSettingsStep() { m.HelmInstallStep.Set(HelmStepSettings) }
+
+// HelmChartStep goes back to choosing a chart.
+func (m *Model) HelmChartStep() {
+	m.HelmInstallErr.Set("")
+	m.HelmCheckErr.Set("")
+	m.HelmInstallStep.Set(HelmStepChart)
+}
+
+// openListedHelm shows the install of the release that was just asked
+// for, once the cluster lists it and while its page still shows.
+func (m *Model) openListedHelm() {
+	key := m.helmOpenWhenListed
+	if key == "" {
+		return
+	}
+	rel, ok := chosenHelm(ggui.Peek(m.HelmReleases).Items, key)
+	if !ok {
+		return
+	}
+	m.helmOpenWhenListed = ""
+	if ggui.Peek(m.Page) != PageHelm || ggui.Peek(m.HelmInstallOpen) {
+		return
+	}
+	m.OpenHelmRelease(rel)
+	m.HelmTab.Set(HelmTabInstall)
+	if ggui.Peek(m.SheetHeight) < helmInstallHeight {
+		m.SheetHeight.Set(helmInstallHeight)
+	}
+	m.LoadHelmLog()
 }
 
 // SearchArtifactHub queries Artifact Hub for Helm charts matching HelmSearchQuery.
@@ -102,6 +158,7 @@ func (m *Model) PickArtifactHubPackage(pkg artifacthub.Package) {
 	}
 	m.HelmSelected.Set(artifacthub.PackageDetail{Package: pkg})
 	m.HelmInstallErr.Set("")
+	m.HelmInstallStep.Set(HelmStepSettings)
 	if m.Offline {
 		return
 	}
@@ -137,9 +194,71 @@ func (m *Model) LoadDefaultHelmValues() {
 	}
 }
 
-// SubmitHelmInstall installs or upgrades the configured HelmChart via k3s's
-// built-in helm-controller.
-func (m *Model) SubmitHelmInstall() {
+// helmArchive is a packaged chart that was fetched, and where from.
+type helmArchive struct {
+	mu   sync.Mutex
+	key  string
+	data []byte
+}
+
+// checkHelmChart fetches a chart and renders it as a release. refused is
+// what helm would fail with, in its words; err says the chart could not
+// be fetched, and so not checked.
+func (m *Model) checkHelmChart(ctx context.Context, src helmchart.Source, rel helmchart.Release) (refused string, err error) {
+	key := src.Repo + "\n" + src.Chart + "\n" + src.Version + "\n" + src.ContentURL
+	m.helmFetched.mu.Lock()
+	data := m.helmFetched.data
+	if m.helmFetched.key != key {
+		data = nil
+	}
+	m.helmFetched.mu.Unlock()
+	if data == nil {
+		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		if data, err = helmchart.Fetch(ctx, src); err != nil {
+			return "", err
+		}
+		m.helmFetched.mu.Lock()
+		m.helmFetched.key, m.helmFetched.data = key, data
+		m.helmFetched.mu.Unlock()
+	}
+	if err := helmchart.Check(data, rel); err != nil {
+		return err.Error(), nil
+	}
+	return "", nil
+}
+
+// helmProblemOfCheck reads what rendering a chart here told as helm's own
+// failure is read.
+func helmProblemOfCheck(refused string) helmProblem {
+	if refused == "" {
+		return helmProblem{}
+	}
+	return helmProblemOf(strings.Split("Error: INSTALLATION FAILED: "+refused, "\n"))
+}
+
+// AddHelmValues puts the values a chart says it needs in the values that
+// are being written, empty, for the user to fill in.
+func (m *Model) AddHelmValues(missing []string) {
+	if len(missing) == 0 {
+		return
+	}
+	m.HelmValues.Set(yamlWithPaths(ggui.Peek(m.HelmValues), missing))
+	m.HelmValuesNote.Set(tr("Added to the values for you to fill in: %s", strings.Join(missing, ", ")))
+	m.HelmCheckErr.Set("")
+}
+
+// SubmitHelmInstall installs or upgrades the configured HelmChart via
+// k3s's built-in helm-controller. The chart is rendered here with the
+// values first, as helm will render it: what it would fail with is told
+// in place of installing.
+func (m *Model) SubmitHelmInstall() { m.submitHelm(true) }
+
+// SubmitHelmInstallUnchecked installs what rendering the chart here
+// refused: the cluster's helm has the last word.
+func (m *Model) SubmitHelmInstallUnchecked() { m.submitHelm(false) }
+
+func (m *Model) submitHelm(check bool) {
 	name := strings.TrimSpace(ggui.Peek(m.HelmReleaseName))
 	chart := strings.TrimSpace(ggui.Peek(m.HelmChartName))
 	if name == "" || chart == "" || ggui.Peek(m.HelmInstallBusy) {
@@ -155,19 +274,66 @@ func (m *Model) SubmitHelmInstall() {
 	}
 	editing := ggui.Peek(m.HelmEditingExisting)
 	m.HelmInstallErr.Set("")
-	if m.Offline {
+	m.HelmCheckErr.Set("")
+	// Without a cluster nothing is fetched either, but by a test's own.
+	checker := m.helmCheck
+	if checker == nil && !m.Offline {
+		checker = m.checkHelmChart
+	}
+	if !check {
+		checker = nil
+	}
+	if m.Offline && checker == nil {
 		m.HelmInstallOpen.Set(false)
 		m.toastOK(tr("Installed %s", name), "")
 		return
 	}
+	src := helmchart.Source{Repo: req.Repo, Chart: req.Chart, Version: req.Version}
+	// Artifact Hub told where the archive of the version it showed is.
+	if d := ggui.Peek(m.HelmSelected); d.ContentURL != "" && d.Version == req.Version {
+		if r, c := d.ChartSource(); r == req.Repo && c == req.Chart {
+			src.ContentURL = d.ContentURL
+		}
+	}
+	rel := helmchart.Release{Name: req.ReleaseName, Namespace: req.TargetNamespace, Values: req.ValuesContent, Upgrade: editing}
+	if nodes := ggui.Peek(m.KubeNodes); len(nodes) > 0 {
+		rel.KubeVersion = nodes[0].Status.NodeInfo.KubeletVersion
+	}
 	m.HelmInstallBusy.Set(true)
 	file := m.activeKubeconfig()
+	offline := m.Offline
+	refused := ""
 	m.async(func(ctx context.Context) error {
-		c, err := kubeapi.Open(file)
-		if err != nil {
-			return err
+		var c *kubeapi.Client
+		if !offline {
+			var err error
+			if c, err = kubeapi.Open(file); err != nil {
+				return err
+			}
+			defer c.Close()
 		}
-		defer c.Close()
+		if checker != nil {
+			// A chart may render by what the cluster serves: one that
+			// does not tell is not what the chart is held to.
+			ok := true
+			if c != nil {
+				apiCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				versions, err := c.APIVersions(apiCtx)
+				cancel()
+				rel.APIVersions, ok = versions, err == nil
+			}
+			if ok {
+				// A chart that cannot be fetched from here is left to
+				// the cluster's helm, which may reach what this cannot.
+				if r, err := checker(ctx, src, rel); err == nil && r != "" {
+					refused = r
+					return nil
+				}
+			}
+		}
+		if c == nil {
+			return nil
+		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		return c.InstallHelmChart(ctx, req)
@@ -175,6 +341,10 @@ func (m *Model) SubmitHelmInstall() {
 		m.HelmInstallBusy.Set(false)
 		if err != nil {
 			m.HelmInstallErr.Set(err.Error())
+			return
+		}
+		if refused != "" {
+			m.HelmCheckErr.Set(refused)
 			return
 		}
 		m.HelmInstallOpen.Set(false)
@@ -185,6 +355,9 @@ func (m *Model) SubmitHelmInstall() {
 			if ns == "" {
 				ns = "default"
 			}
+			// What helm makes of the chart shows as it runs: what only
+			// the cluster can refuse is told there.
+			m.helmOpenWhenListed = ns + "/" + name
 			m.toastOK(tr("Installing %s", name), tr("k3s helm-controller is deploying the chart into %s.", ns))
 		}
 		m.LoadPods()

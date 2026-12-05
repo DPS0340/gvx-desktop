@@ -51,10 +51,13 @@ type sandboxRuntime struct {
 	webAddr  string
 }
 
+// SandboxID is the supervisor's ID of the sandbox an extension runs in.
+func SandboxID(extID string) string { return "ext-" + extID }
+
 func newSandboxRuntime(cfg sandboxRuntimeConfig) *sandboxRuntime {
 	return &sandboxRuntime{
 		cfg:    cfg,
-		sbxID:  "ext-" + cfg.extID,
+		sbxID:  SandboxID(cfg.extID),
 		doneCh: make(chan error, 1),
 		stopCh: make(chan struct{}),
 	}
@@ -349,10 +352,33 @@ func (r *sandboxRuntime) Start(ctx context.Context) error {
 	go r.watchSandbox(logWriter, exitedCh)
 
 	if err := waitExtensionHealthy(ctx, client, exitedCh); err != nil {
+		select {
+		case <-exitedCh:
+			// A sandbox that never ran says why in its output, and the
+			// health check only that nothing listens.
+			if why := lastOutputLine(logWriter.Lines()); why != "" {
+				err = fmt.Errorf("extension exited before becoming healthy: %s", why)
+			}
+		default:
+		}
 		_ = r.Stop(2 * time.Second)
 		return err
 	}
 	return nil
+}
+
+// lastOutputLine returns the last of lines that the sandbox wrote itself:
+// not one of the supervisor's own, which begin "── ", nor the command it
+// ran, which begins "$ ".
+func lastOutputLine(lines []string) string {
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || strings.HasPrefix(line, "── ") || strings.HasPrefix(line, "$ ") {
+			continue
+		}
+		return line
+	}
+	return ""
 }
 
 func (r *sandboxRuntime) watchSandbox(logWriter *extLogWriter, exitedCh chan struct{}) {

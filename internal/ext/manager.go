@@ -653,18 +653,7 @@ func (m *Manager) AllowAndBuild(id string) error {
 	m.mu.Unlock()
 
 	if err := m.buildOrPullLocked(m.managerContext(), rec); err != nil {
-		m.mu.Lock()
-		if m.closed {
-			if rec.state == StateBuilding || rec.state.IsActive() {
-				rec.state = StateDiscovered
-				rec.errMsg = ""
-			}
-		} else {
-			rec.state = StateFailed
-			rec.errMsg = err.Error()
-		}
-		m.mu.Unlock()
-		m.notifyChanged()
+		m.failBuildLocked(rec, err)
 		return err
 	}
 
@@ -718,18 +707,7 @@ func (m *Manager) Rebuild(id string) error {
 	m.mu.Unlock()
 
 	if err := m.buildOrPullLocked(m.managerContext(), rec); err != nil {
-		m.mu.Lock()
-		if m.closed {
-			if rec.state == StateBuilding || rec.state.IsActive() {
-				rec.state = StateDiscovered
-				rec.errMsg = ""
-			}
-		} else {
-			rec.state = StateFailed
-			rec.errMsg = err.Error()
-		}
-		m.mu.Unlock()
-		m.notifyChanged()
+		m.failBuildLocked(rec, err)
 		return err
 	}
 	if entry.Disabled {
@@ -910,6 +888,46 @@ func (m *Manager) buildOrPullLocked(ctx context.Context, rec *extRecord) error {
 	sp := rec.source
 	m.mu.Unlock()
 	return SaveSourceWithin(m.cfg.DataDir, SourcePath(m.cfg.DataDir, rec.id), sp)
+}
+
+// ensureImageLocked builds or pulls the image of a sandbox extension that has
+// none on record, before it is started. An extension is allowed before it is
+// built, so one whose build did not finish, because the app was quit or the
+// extensions were turned off while it ran, is allowed and has no image: the
+// next start, when the app opens or at Enable, would run an image that is not
+// there. The build is taken up again instead. The caller holds rec.opMu.
+func (m *Manager) ensureImageLocked(ctx context.Context, rec *extRecord) error {
+	if rec.manifest == nil || rec.manifest.Runtime.Type != RuntimeSandbox {
+		return nil
+	}
+	m.mu.RLock()
+	have := rec.source.ImageRef != ""
+	m.mu.RUnlock()
+	if have {
+		return nil
+	}
+	if err := m.buildOrPullLocked(ctx, rec); err != nil {
+		m.failBuildLocked(rec, err)
+		return err
+	}
+	return nil
+}
+
+// failBuildLocked records that the build or pull of rec failed with err, or,
+// when the manager closed under it, that it is still to be done.
+func (m *Manager) failBuildLocked(rec *extRecord, err error) {
+	m.mu.Lock()
+	if m.closed {
+		if rec.state == StateBuilding || rec.state.IsActive() {
+			rec.state = StateDiscovered
+			rec.errMsg = ""
+		}
+	} else {
+		rec.state = StateFailed
+		rec.errMsg = err.Error()
+	}
+	m.mu.Unlock()
+	m.notifyChanged()
 }
 
 // Deny records permission denial for id and transitions it to StateWaiting.
@@ -1784,6 +1802,9 @@ func (m *Manager) startLocked(ctx context.Context, rec *extRecord) error {
 	}
 	if alreadyRunning {
 		return nil
+	}
+	if err := m.ensureImageLocked(ctx, rec); err != nil {
+		return err
 	}
 	for _, p := range []string{
 		ExtensionDir(m.cfg.DataDir, rec.id),

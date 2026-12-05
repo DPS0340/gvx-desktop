@@ -229,8 +229,10 @@ func Detect() Install {
 //
 // On Linux a program under /usr, but not /usr/local, or under /opt, is a
 // package's: a Debian one when dpkg lists it, else an RPM one where rpm is
-// installed. Any other program in a folder this user may write to, as the
-// tarball unpacked into ~/.local is, is the app's.
+// installed, unless pacman is: an Arch Linux system, where the AUR's
+// package is updated as AUR packages are and rpm, from rpm-tools, would
+// install over pacman's files. Any other program in a folder this user may
+// write to, as the tarball unpacked into ~/.local is, is the app's.
 //
 // Anything else is Manual.
 func detect(p probe) Install {
@@ -269,6 +271,9 @@ func detect(p probe) Install {
 		if (strings.HasPrefix(p.exe, "/usr/") && !strings.HasPrefix(p.exe, "/usr/local/")) || strings.HasPrefix(p.exe, "/opt/") {
 			if p.exists("/var/lib/dpkg/info/"+Package+".list") || p.exists("/var/lib/dpkg/info/"+Package+":"+p.goarch+".list") {
 				return Install{Method: Deb, Path: p.exe}
+			}
+			if p.exists("/var/lib/pacman/local") {
+				return manual
 			}
 			if p.exists("/usr/bin/rpm") || p.exists("/bin/rpm") {
 				tool := "rpm"

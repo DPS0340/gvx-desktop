@@ -1046,7 +1046,7 @@ func TestPausedRecipesGateAndPollingStop(t *testing.T) {
 	}
 
 	// Dashboard recipe cards show Paused + Resume, on the presets' tile.
-	m.Overview.Set(append(defaultOverview(), Tile{TileQuick, TileFull}))
+	m.Overview.Set(append(defaultOverview(), Tile{ID: TileQuick, Size: TileFull}))
 	m.Go(PageDashboard)
 	p.Frame()
 	if !shows("Paused") || !shows("Resume") {

@@ -2727,3 +2727,212 @@ func TestExtUI_FormSelectStretchesAndClickableCardTaps(t *testing.T) {
 		t.Fatalf("tapping clickable card did not dispatch EventTap:\n%s", p.Semantics())
 	}
 }
+
+// A dialog that asks for size large is wide enough for two columns; any
+// other is as narrow as it was.
+func TestExtRenderDialogSizeLargeIsWider(t *testing.T) {
+	width := func(opts ...any) float64 {
+		t.Helper()
+		var u extsdk.UI
+		items := append([]any{extsdk.Key("dlg"), u.Row(u.Text("LeftColumn", extsdk.Grow(1)), u.Text("RightColumn", extsdk.Grow(1)))}, opts...)
+		raw, err := json.Marshal(u.Column(u.Text("PageBody"), u.Dialog("WideOrNot", items...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := uiblock.Read(raw)
+		if err != nil {
+			t.Fatalf("uiblock.Read: %v", err)
+		}
+		p := extUINewBlockProbe(t, func() ggui.Widget {
+			return RenderUIBlock("acme-ext", "main", parsed.Root, func(uiblock.Event) {})
+		}, ggui.Sz(1100, 700))
+		defer p.Close()
+		p.Frame()
+		p.Frame()
+		for _, n := range p.Semantics().All() {
+			if n.Role == ggui.RoleDialog {
+				return n.Rect.Size.W
+			}
+		}
+		t.Fatalf("no dialog in semantics:\n%s", p.Semantics())
+		return 0
+	}
+	if w := width(); w != 420 {
+		t.Errorf("a dialog is 420 wide, got %v", w)
+	}
+	if w := width(extsdk.Size("small")); w != 420 {
+		t.Errorf("a dialog of another size is 420 wide, got %v", w)
+	}
+	if w := width(extsdk.Size("large")); w != 720 {
+		t.Errorf("a dialog of size large is 720 wide, got %v", w)
+	}
+}
+
+// A toolbar lifted into the header parts at its first growing child: what
+// follows that child sits at the far end of the header, whatever its width.
+func TestExtHeaderToolbarTrailsAfterAGrowingChild(t *testing.T) {
+	toolbar := func(spacer bool) *uiblock.Node {
+		kids := []*uiblock.Node{{ID: "/tb/lead", Kind: uiblock.KindButton, Text: "LeadItem", Tap: true}}
+		if spacer {
+			kids = append(kids, &uiblock.Node{ID: "/tb/gap", Kind: uiblock.KindRow, Grow: 1})
+		}
+		kids = append(kids, &uiblock.Node{ID: "/tb/trail", Kind: uiblock.KindButton, Text: "TrailItem", Tap: true})
+		return &uiblock.Node{ID: "/tb", Kind: uiblock.KindRow, Variant: "toolbar", Children: kids}
+	}
+	rects := func(tb *uiblock.Node, width float64) (lead, trail, end ggui.Rect) {
+		root := &uiblock.Node{Kind: uiblock.KindColumn, Children: []*uiblock.Node{tb}}
+		form := newBlockForm()
+		form.redraw()
+		p := extUINewBlockProbe(t, func() ggui.Widget {
+			parts := []ggui.Widget{widget.Text("HeadTitle")}
+			parts = append(parts, extHeaderToolbar("tb-ext", "main", root, tb, form, nil)...)
+			parts = append(parts, widget.Text("HostAction"))
+			return widget.Row(parts...).Gap(12).Align(widget.AlignCenter)
+		}, ggui.Sz(width, 80))
+		defer p.Close()
+		p.OnInspect(func(f *inspect.Frame) {
+			f.DescribeAll()
+			for _, n := range f.Nodes {
+				switch {
+				case strings.Contains(n.Label, "LeadItem"):
+					lead = n.Rect
+				case strings.Contains(n.Label, "TrailItem"):
+					trail = n.Rect
+				case strings.Contains(n.Label, "HostAction"):
+					end = n.Rect
+				}
+			}
+		})
+		p.Frame()
+		return lead, trail, end
+	}
+	right := func(r ggui.Rect) float64 { return r.Origin.X + r.Size.W }
+
+	lead, trail, end := rects(toolbar(true), 900)
+	if lead.Size.W == 0 || trail.Size.W == 0 || end.Size.W == 0 {
+		t.Fatalf("the header's parts were not all found: lead %v, trail %v, end %v", lead, trail, end)
+	}
+	if gap := end.Origin.X - right(trail); gap < 0 || gap > 40 {
+		t.Fatalf("what follows the growing child ends %.0f before the host's own actions, want it right against them (trail %v, end %v)", gap, trail, end)
+	}
+	if room := trail.Origin.X - right(lead); room < 300 {
+		t.Fatalf("the leading and trailing parts are %.0f apart in a 900 wide header, want the free room between them", room)
+	}
+
+	// Without a growing child the toolbar is one run from the leading edge.
+	lead, trail, _ = rects(toolbar(false), 900)
+	if room := trail.Origin.X - right(lead); room < 0 || room > 40 {
+		t.Fatalf("a toolbar with no growing child was set %.0f apart, want its children next to each other", room)
+	}
+
+	// Too narrow for both, the trailing part keeps its place and its width.
+	_, trail, end = rects(toolbar(true), 300)
+	if trail.Size.W == 0 || right(trail) > end.Origin.X {
+		t.Fatalf("in a narrow header the trailing part is %v, want it whole before the host's actions at %v", trail, end)
+	}
+}
+
+func TestSplitToolbar(t *testing.T) {
+	n := func(id string, grow float64, kids ...*uiblock.Node) *uiblock.Node {
+		return &uiblock.Node{ID: id, Kind: uiblock.KindRow, Grow: grow, Children: kids}
+	}
+	ids := func(tb *uiblock.Node) string {
+		if tb == nil {
+			return "<nil>"
+		}
+		var out []string
+		for _, c := range tb.Children {
+			out = append(out, c.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	for _, tc := range []struct {
+		name        string
+		kids        []*uiblock.Node
+		lead, trail string
+	}{
+		{"no growing child", []*uiblock.Node{n("a", 0), n("b", 0)}, "a,b", "<nil>"},
+		{"an empty one is only room", []*uiblock.Node{n("a", 0), n("gap", 1), n("b", 0), n("c", 0)}, "a", "b,c"},
+		{"one that holds something leads", []*uiblock.Node{n("a", 0), n("box", 1, n("in", 0)), n("b", 0)}, "a,box", "b"},
+		{"nothing after it", []*uiblock.Node{n("a", 0), n("gap", 1)}, "a,gap", "<nil>"},
+		{"only the first parts it", []*uiblock.Node{n("gap", 1), n("b", 0), n("gap2", 1), n("c", 0)}, "", "b,gap2,c"},
+	} {
+		lead, trail := splitToolbar(&uiblock.Node{Kind: uiblock.KindRow, Variant: "toolbar", Children: tc.kids})
+		if ids(lead) != tc.lead || ids(trail) != tc.trail {
+			t.Errorf("%s: lead %q trail %q, want %q and %q", tc.name, ids(lead), ids(trail), tc.lead, tc.trail)
+		}
+	}
+}
+
+// The sandbox an extension runs in is a row of the Sandboxes page, under
+// System, while it runs: named as the extension, opened as the extension,
+// and not one of what is ticked to stop or remove.
+func TestExtensionSandboxIsListedUnderSystem(t *testing.T) {
+	list := []ext.ExtensionInfo{
+		{ID: "demo", Name: "Demo Ext", RuntimeType: ext.RuntimeSandbox, Source: ext.SourceSpec{ImageRef: "gvx-ext/demo:0.1.0-local"}},
+		{ID: "stopped", Name: "Stopped Ext", RuntimeType: ext.RuntimeSandbox},
+		{ID: "native", Name: "Native Ext", RuntimeType: ext.RuntimeBinary},
+	}
+	states := map[string]sandbox.State{
+		ext.SandboxID("demo"):    {Status: sandbox.Running},
+		ext.SandboxID("stopped"): {},
+		ext.SandboxID("native"):  {Status: sandbox.Running},
+	}
+	rows := extensionRows(list, states)
+	if len(rows) != 1 || rows[0].Spec.ID != "ext-demo" || rows[0].Spec.Name != "Demo Ext" || rows[0].Spec.Image != "gvx-ext/demo:0.1.0-local" {
+		t.Fatalf("the rows are the extensions whose sandbox runs: %+v", rows)
+	}
+	if len(rows[0].Spec.Env) != 0 || len(rows[0].Spec.Mounts) != 0 {
+		t.Fatalf("the row carries what the sandbox was handed: %+v", rows[0].Spec)
+	}
+
+	own := Row{Spec: sandbox.Spec{ID: "sb1", Name: "mine", Image: "alpine"}, State: sandbox.State{Status: sandbox.Running}}
+	units, counts := listUnits(unitsQuery{Rows: []Row{own}, Exts: rows, Scope: ScopeAll})
+	var got unit
+	for _, u := range units {
+		if u.Ext == "demo" {
+			got = u
+		}
+	}
+	if got.Ext == "" || got.Scope != ScopeSystem || got.key() != unitExtPrefix+"demo" || got.name() != "Demo Ext" || !got.running() {
+		t.Fatalf("the extension's sandbox is a row of System: %+v (of %d rows)", got, len(units))
+	}
+	if counts[ScopeSystem].Total != 1 || counts[ScopeSystem].Running != 1 || counts[ScopeStandalone].Total != 1 {
+		t.Fatalf("it counts with System, not with the user's own: %+v", counts)
+	}
+	SetLanguage(LangEnglish)
+	if src := got.source(); !strings.Contains(src, "Extension") {
+		t.Fatalf("its source is %q, want it to say it is an extension", src)
+	}
+
+	// Opened, it is the extension's view that shows.
+	m, p := extUINewProbe(t, t.TempDir(), nil, ggui.Sz(1000, 700), nil)
+	defer p.Close()
+	m.Extensions.Set([]ext.ExtensionInfo{{ID: "demo", Name: "Demo Ext", RuntimeType: ext.RuntimeSandbox, Views: []ext.ViewInfo{{ID: "main"}}}})
+	m.OpenUnit(got.key())
+	page, sel := ggui.Peek(m.Page), ggui.Peek(m.Selected)
+	if page != ExtensionPage("demo", "main") {
+		t.Fatalf("opening the row went to %q, want the extension's view", page)
+	}
+	if sel != "" {
+		t.Fatalf("opening the row chose sandbox %q, which the sheet would then show to be changed", sel)
+	}
+
+	// The page draws the row, with System unfolded.
+	m.Go(PageSandboxes)
+	m.SourceFolded.Set(map[string]bool{})
+	m.ExtStates.Set(map[string]sandbox.State{ext.SandboxID("demo"): {Status: sandbox.Running}})
+	shown := false
+	p.OnInspect(func(f *inspect.Frame) {
+		f.DescribeAll()
+		for _, n := range f.Nodes {
+			if strings.Contains(n.Label, "Demo Ext") {
+				shown = true
+			}
+		}
+	})
+	p.Frame()
+	if !shown {
+		t.Fatal("the Sandboxes page does not show the extension's sandbox")
+	}
+}

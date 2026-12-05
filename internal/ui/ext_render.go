@@ -82,6 +82,9 @@ func renderUIBlockTree(extID, viewID string, root, target *uiblock.Node, form *b
 		onEvent:   onEvent,
 		inToolbar: target.Kind == uiblock.KindRow && target.Variant == "toolbar",
 	}
+	// A toolbar drawn on its own is one lifted into the header, where it is
+	// offered no width to grow into: splitToolbar parts it instead.
+	v.lifted = v.inToolbar
 	v.indexMenus(root)
 	if v.inToolbar {
 		return v.node(target, true)
@@ -112,6 +115,31 @@ func liftToolbar(t *uiblock.Node) (toolbar, rest *uiblock.Node) {
 		return nil, t
 	}
 	return first, shallowCopyUINode(t, t.Children[1:])
+}
+
+// splitToolbar parts a toolbar at its first child that grows: what comes
+// before it leads, what comes after it trails, at the far end of the header.
+// The child itself, when it holds nothing, is only the room between the two;
+// one that holds something ends the leading part. Trail is nil for a toolbar
+// that has no growing child, and so nothing to set apart.
+func splitToolbar(tb *uiblock.Node) (lead, trail *uiblock.Node) {
+	if tb == nil {
+		return nil, nil
+	}
+	for i, c := range tb.Children {
+		if c == nil || c.Grow <= 0 {
+			continue
+		}
+		if i == len(tb.Children)-1 {
+			break
+		}
+		before := tb.Children[:i]
+		if len(c.Children) > 0 || c.Kind != uiblock.KindRow {
+			before = tb.Children[:i+1]
+		}
+		return shallowCopyUINode(tb, before), shallowCopyUINode(tb, tb.Children[i+1:])
+	}
+	return tb, nil
 }
 
 func shallowCopyUINode(n *uiblock.Node, children []*uiblock.Node) *uiblock.Node {
@@ -188,6 +216,7 @@ type extTreeView struct {
 	menus     map[string]*uiblock.Node
 	onEvent   func(uiblock.Event)
 	inToolbar bool
+	lifted    bool
 }
 
 func (v *extTreeView) blockID() string {
@@ -1059,7 +1088,7 @@ func (v *extTreeView) dialogNode(n *uiblock.Node) ggui.Widget {
 			v.send(id, uiblock.EventChange, "dismiss")
 		}
 	}
-	dlg := ui.Dialog(open, body).Width(420).Name(cmpTone(n.Text, tr("Dialog"))).OnClose(sendDismiss)
+	dlg := ui.Dialog(open, body).Width(extDialogWidth(n)).Name(cmpTone(n.Text, tr("Dialog"))).OnClose(sendDismiss)
 	if n.Variant != "danger" && n.Text != "" {
 		dlg = dlg.Title(n.Text)
 	}
@@ -1070,6 +1099,15 @@ func (v *extTreeView) dialogNode(n *uiblock.Node) ggui.Widget {
 		).Gap(5).Align(widget.AlignCenter))
 	}
 	return dlg
+}
+
+// extDialogWidth is how wide an extension's dialog is drawn: one that asks
+// for size large has the room for a form beside what it comes to.
+func extDialogWidth(n *uiblock.Node) float64 {
+	if n.Size == "large" {
+		return 720
+	}
+	return 420
 }
 
 func (v *extTreeView) collapsibleNode(n *uiblock.Node, bare bool) ggui.Widget {
@@ -1481,13 +1519,13 @@ func (v *extTreeView) container(n *uiblock.Node, bare bool) ggui.Widget {
 		} else {
 			w = v.node(c, row)
 		}
-		if !toolbar {
+		if !(toolbar && v.lifted) {
 			switch g := c.Grow; {
 			case g == 1:
 				w = widget.Expanded(w)
 			case g > 0:
 				w = widget.Flex(w, g)
-			case row && !hasGrow && (c.Kind == uiblock.KindPill || c.Kind == uiblock.KindChip):
+			case row && !toolbar && !hasGrow && (c.Kind == uiblock.KindPill || c.Kind == uiblock.KindChip):
 				w = widget.Flexible(w)
 			}
 		}

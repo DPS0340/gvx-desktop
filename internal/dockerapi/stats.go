@@ -16,6 +16,25 @@ type Stats struct {
 	// takes two; a one-shot sample has it empty.
 	PreCPU CPUStats    `json:"precpu_stats"`
 	Memory MemoryStats `json:"memory_stats"`
+	// Networks counts what each of the container's interfaces received and
+	// sent since it started, by the interface's name.
+	Networks map[string]NetworkStats `json:"networks,omitempty"`
+}
+
+// NetworkStats counts the bytes an interface received and sent.
+type NetworkStats struct {
+	RxBytes uint64 `json:"rx_bytes"`
+	TxBytes uint64 `json:"tx_bytes"`
+}
+
+// NetworkBytes is what the container received and sent on all its
+// interfaces since it started. ok is false for one with none, as one on
+// the host's network has.
+func (s Stats) NetworkBytes() (rx, tx uint64, ok bool) {
+	for _, n := range s.Networks {
+		rx, tx, ok = rx+n.RxBytes, tx+n.TxBytes, true
+	}
+	return rx, tx, ok
 }
 
 // CPUStats counts the CPU time a container and the whole machine used.

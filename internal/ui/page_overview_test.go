@@ -29,7 +29,7 @@ func TestOverviewLine(t *testing.T) {
 	// Unknown tiles and one named twice are left out; a width that is none
 	// is the tile's own.
 	got := parseOverview("top:l, nope:m,usage:x,top:s,engine")
-	want := []Tile{{TileTop, TileFull}, {TileUsage, TileHalf}, {TileEngine, TileHalf}}
+	want := []Tile{{ID: TileTop, Size: TileFull}, {ID: TileUsage, Size: TileHalf}, {ID: TileEngine, Size: TileHalf}}
 	if !slices.Equal(got, want) {
 		t.Errorf("parsed %v, want %v", got, want)
 	}
@@ -37,7 +37,7 @@ func TestOverviewLine(t *testing.T) {
 		t.Errorf("round trip: %v", back)
 	}
 	// A row takes tiles until their widths fill it.
-	rows := tileRows([]Tile{{TileAttention, TileFull}, {TileUsage, TileHalf}, {TileTop, TileThird}, {TilePorts, TileThird}, {TileResources, TileThird}}, false)
+	rows := tileRows([]Tile{{ID: TileAttention, Size: TileFull}, {ID: TileUsage, Size: TileHalf}, {ID: TileTop, Size: TileThird}, {ID: TilePorts, Size: TileThird}, {ID: TileResources, Size: TileThird}}, false)
 	var shape []int
 	for _, r := range rows {
 		shape = append(shape, len(r))
@@ -165,7 +165,7 @@ func TestOverviewCustomize(t *testing.T) {
 	m.Go(PageSettings)
 	p.Frame()
 	// The presets' tile is off the default page, so the toggle turned it on.
-	if ggui.Peek(m.OverviewEdit) || !slices.Contains(parseOverview(saved()), Tile{TileQuick, TileFull}) || saved() == "" {
+	if ggui.Peek(m.OverviewEdit) || !slices.Contains(parseOverview(saved()), Tile{ID: TileQuick, Size: TileFull}) || saved() == "" {
 		t.Errorf("left while editing: edit %v, kept %q", ggui.Peek(m.OverviewEdit), saved())
 	}
 }

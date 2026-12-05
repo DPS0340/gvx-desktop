@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image/color"
+	"slices"
 	"time"
 
 	"github.com/ironpark/ggui"
@@ -43,12 +44,31 @@ func quietText(text ggui.Readable[string]) *widget.TextWidget {
 type listCol struct {
 	width, flex float64
 	right       bool
+	// wide leaves the column out of a list narrower than listWideAt, which
+	// has no room for it beside the others.
+	wide bool
 }
+
+// listWideAt is how wide a list's rows are for its wide columns to show.
+const listWideAt = 1040
 
 // listCells lays cells out in cols, a gap between them.
 func listCells(cols []listCol, cells ...ggui.Widget) ggui.Widget {
+	if !slices.ContainsFunc(cols, func(c listCol) bool { return c.wide }) {
+		return listCellsOf(cols, cells, false)
+	}
+	// The two rows hold the same cells: what a cell keeps, it keeps as the
+	// window crosses the width.
+	return widget.Responsive(listWideAt, listCellsOf(cols, cells, false), listCellsOf(cols, cells, true))
+}
+
+// listCellsOf is the row of cells, without the wide columns when narrow.
+func listCellsOf(cols []listCol, cells []ggui.Widget, narrow bool) ggui.Widget {
 	out := make([]ggui.Widget, 0, len(cols))
 	for i, c := range cols {
+		if narrow && c.wide {
+			continue
+		}
 		// A column the row has no cell for keeps its room.
 		var cell ggui.Widget = widget.Box()
 		if i < len(cells) && cells[i] != nil {

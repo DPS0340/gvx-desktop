@@ -174,14 +174,8 @@ func extensionPage(m *Model, extID, viewID string) ggui.Widget {
 		allowURL := slices.Contains(info.Granted, ext.PermUIOpenURL)
 		sess.form.allowOpenURL = &allowURL
 		if liftedTB != nil {
-			tbWidget := renderUIBlockTree(extID, viewID, tree, liftedTB, sess.form, dispatchEvent)
-			tbScroll := looseHeight{
-				widget.Scroll(tbWidget).Horizontal().Shrink().Bar(color.Transparent),
-			}
-			headerParts = append(headerParts,
-				widget.Expanded(looseHeight{widget.Align(tbScroll).At(0, 0.5)}),
-				widget.Box().Width(1).Height(18).Fill(colorBorder),
-			)
+			headerParts = append(headerParts, extHeaderToolbar(extID, viewID, tree, liftedTB, sess.form, dispatchEvent)...)
+			headerParts = append(headerParts, widget.Box().Width(1).Height(18).Fill(colorBorder))
 		} else {
 			headerParts = append(headerParts, widget.Spacer())
 		}
@@ -252,6 +246,22 @@ func extensionPage(m *Model, extID, viewID string) ggui.Widget {
 		body,
 		extLogsDialog(m, extID, logsOpen),
 	).Expand()
+}
+
+// extHeaderToolbar lays a view's lifted toolbar tb out as parts of the header
+// row: its leading part takes the room the header has left and scrolls when
+// that is too little, and the part after its growing child, if it has one,
+// keeps its width at the far end.
+func extHeaderToolbar(extID, viewID string, tree, tb *uiblock.Node, form *blockForm, onEvent func(uiblock.Event)) []ggui.Widget {
+	lead, trail := splitToolbar(tb)
+	scroll := looseHeight{
+		widget.Scroll(renderUIBlockTree(extID, viewID, tree, lead, form, onEvent)).Horizontal().Shrink().Bar(color.Transparent),
+	}
+	parts := []ggui.Widget{widget.Expanded(looseHeight{widget.Align(scroll).At(0, 0.5)})}
+	if trail != nil {
+		parts = append(parts, renderUIBlockTree(extID, viewID, tree, trail, form, onEvent))
+	}
+	return parts
 }
 
 func canStreamExtension(info ext.ExtensionInfo) bool {

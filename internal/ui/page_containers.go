@@ -57,6 +57,9 @@ func projectUsage(members []dockerapi.Container, all map[string]Usage) (u Usage,
 		u.CPU += cu.CPU
 		u.HasCPU = u.HasCPU && cu.HasCPU
 		u.Memory += cu.Memory
+		if cu.HasNet {
+			u.Rx, u.Tx, u.HasNet = u.Rx+cu.Rx, u.Tx+cu.Tx, true
+		}
 	}
 	return u, ok
 }

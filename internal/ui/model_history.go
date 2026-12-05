@@ -1,0 +1,170 @@
+package ui
+
+import (
+	"slices"
+	"time"
+
+	"github.com/ironpark/ggui"
+
+	"github.com/ironpark/gvx-desktop/internal/sandbox"
+)
+
+// UsagePoint is what something used at a moment: the share of a CPU, its
+// memory, and the bytes a second it received and sent.
+type UsagePoint struct {
+	At     time.Time
+	CPU    float64
+	Memory int64
+	Rx, Tx float64
+}
+
+// usageHistoryLen is how many points are kept of each series: ten minutes
+// of them at usageInterval.
+const usageHistoryLen = int(10 * time.Minute / usageInterval)
+
+// The series of the usage history are kept by these keys: all that runs,
+// each source's, and each sandbox's and container's by its ID.
+const (
+	HistoryAll       = "all"
+	historyScope     = "scope:"
+	historySandbox   = "sb:"
+	historyContainer = "ctr:"
+)
+
+// UsageHistory is what ran used over the last minutes, a series a key,
+// oldest first. Every series has a point of every time one was taken
+// while it ran, so two of them lie over each other in a chart.
+type UsageHistory map[string][]UsagePoint
+
+// usageHistoryNext is the history with what is used at now added to it. A
+// series of what no longer runs is dropped, and the whole history is,
+// when the last points are too old to be drawn next to these: nothing was
+// sampled while no page showed it.
+func usageHistoryNext(prev UsageHistory, now time.Time, sandboxes, containers map[string]Usage, scopeOf func(sandboxID string) string) UsageHistory {
+	if all := prev[HistoryAll]; len(all) > 0 && now.Sub(all[len(all)-1].At) > 4*usageInterval {
+		prev = nil
+	}
+	next := UsageHistory{}
+	add := func(key string, p UsagePoint) {
+		old := prev[key]
+		if len(old) >= usageHistoryLen {
+			old = old[len(old)-usageHistoryLen+1:]
+		}
+		next[key] = append(slices.Clip(old), p)
+	}
+	totals := map[string]*UsagePoint{}
+	sum := func(key string, u Usage) {
+		t := totals[key]
+		if t == nil {
+			t = &UsagePoint{At: now}
+			totals[key] = t
+		}
+		if u.HasCPU {
+			t.CPU += u.CPU
+		}
+		t.Memory += u.Memory
+		if u.HasNet {
+			t.Rx += u.Rx
+			t.Tx += u.Tx
+		}
+	}
+	one := func(key, scope string, u Usage) {
+		p := UsagePoint{At: now, Memory: u.Memory}
+		if u.HasCPU {
+			p.CPU = u.CPU
+		}
+		if u.HasNet {
+			p.Rx, p.Tx = u.Rx, u.Tx
+		}
+		add(key, p)
+		sum(HistoryAll, u)
+		sum(historyScope+scope, u)
+	}
+	for id, u := range sandboxes {
+		one(historySandbox+id, scopeOf(id), u)
+	}
+	for id, u := range containers {
+		one(historyContainer+id, ScopeDocker, u)
+	}
+	if len(totals) == 0 {
+		return nil
+	}
+	for key, t := range totals {
+		add(key, *t)
+	}
+	return next
+}
+
+// recordUsage adds what runs uses now to the history, while a page shows
+// what is used.
+func (m *Model) recordUsage() {
+	if m.Offline || m.UsageHistory == nil {
+		return
+	}
+	if !ggui.Untrack(m.sandboxUsageShown) && !ggui.Untrack(m.containerUsageShown) {
+		return
+	}
+	scopes := map[string]string{}
+	for _, r := range ggui.Peek(m.Rows) {
+		scopes[r.Spec.ID] = sandboxScope(r.Spec)
+	}
+	scopeOf := func(id string) string {
+		if s, ok := scopes[id]; ok {
+			return s
+		}
+		// What is sampled and is not the user's own is an extension's.
+		return ScopeSystem
+	}
+	m.UsageHistory.Set(usageHistoryNext(ggui.Peek(m.UsageHistory), time.Now(),
+		ggui.Peek(m.SandboxUsage), ggui.Peek(m.ContainerUsage), scopeOf))
+}
+
+// followUsageHistory keeps the history while a page shows what is used.
+// Call it from Start.
+func (m *Model) followUsageHistory() {
+	if m.Offline {
+		return
+	}
+	every := ggui.Derived(func() time.Duration {
+		if m.sandboxUsageShown() || m.containerUsageShown() {
+			return usageInterval
+		}
+		return 0
+	})
+	m.poll(every, func() {}, m.recordUsage)
+}
+
+// PortConflict is a port a sandbox could not have on this computer,
+// because something else had it.
+type PortConflict struct {
+	At      time.Time
+	Sandbox string // its ID
+	Name    string
+	Port    string // the host's address
+}
+
+// portConflictsKept is how many of the last conflicts are kept.
+const portConflictsKept = 20
+
+// notePortBusy keeps a port conflict, newest first. One of the same port of
+// the same sandbox is told once, at its latest time.
+func (m *Model) notePortBusy(e sandbox.Event) {
+	if m.PortConflicts == nil || e.Port == "" {
+		return
+	}
+	c := PortConflict{At: time.Now(), Sandbox: e.ID, Name: e.ID, Port: e.Port}
+	if spec, ok := m.spec(e.ID); ok {
+		c.Name = spec.Name
+	}
+	list := []PortConflict{c}
+	for _, old := range ggui.Peek(m.PortConflicts) {
+		if old.Sandbox == c.Sandbox && old.Port == c.Port {
+			continue
+		}
+		if len(list) == portConflictsKept {
+			break
+		}
+		list = append(list, old)
+	}
+	m.PortConflicts.Set(list)
+}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/ext"
 	"github.com/ironpark/gvx-desktop/internal/localproxy"
+	"github.com/ironpark/gvx-desktop/internal/sandbox"
 	"github.com/ironpark/gvx-desktop/internal/store"
 	"github.com/ironpark/gvx-desktop/internal/uiblock"
 	"github.com/ironpark/keychain"
@@ -567,6 +568,73 @@ func (h modelUIHost) Changed() {
 	h.m.post(h.m.refreshExtensions)
 }
 
+// extensionLabel is the label a sandbox has of the extension it is of.
+const extensionLabel = "io.gvx.extension"
+
+// refreshExtStates reads how the sandbox of each extension that runs in one
+// is: the supervisor keeps them, as it does the user's own.
+func (m *Model) refreshExtStates() {
+	if m == nil || m.ExtStates == nil || m.sup == nil {
+		return
+	}
+	var states map[string]sandbox.State
+	for _, info := range ggui.Peek(m.Extensions) {
+		if info.RuntimeType != ext.RuntimeSandbox {
+			continue
+		}
+		if states == nil {
+			states = map[string]sandbox.State{}
+		}
+		id := ext.SandboxID(info.ID)
+		states[id] = m.sup.State(id)
+	}
+	m.ExtStates.Set(states)
+}
+
+// extensionRows are the extensions that run in a sandbox now, each as the
+// row of that sandbox: its name is the extension's, and of what the sandbox
+// was started with only its image shows, not what it was handed to reach
+// the app with.
+func extensionRows(list []ext.ExtensionInfo, states map[string]sandbox.State) []Row {
+	var rows []Row
+	for _, info := range list {
+		if info.RuntimeType != ext.RuntimeSandbox {
+			continue
+		}
+		id := ext.SandboxID(info.ID)
+		st, ok := states[id]
+		if !ok || !st.Status.Active() {
+			continue
+		}
+		name := info.Name
+		if name == "" {
+			name = info.ID
+		}
+		rows = append(rows, Row{
+			Spec: sandbox.Spec{
+				ID:     id,
+				Name:   name,
+				Image:  info.Source.ImageRef,
+				Labels: map[string]string{extensionLabel: info.ID},
+			},
+			State: st,
+		})
+	}
+	return rows
+}
+
+// OpenExtensionUnit opens the extension whose sandbox a row of the Sandboxes
+// page is: its first view, or where the extensions are kept if it has none.
+func (m *Model) OpenExtensionUnit(extID string) {
+	for _, info := range ggui.Peek(m.Extensions) {
+		if info.ID == extID && len(info.Views) > 0 {
+			m.Go(ExtensionPage(extID, info.Views[0].ID))
+			return
+		}
+	}
+	m.Go(PageExtensions)
+}
+
 func (m *Model) refreshExtensions() {
 	if m == nil || m.Extensions == nil {
 		return
@@ -582,6 +650,7 @@ func (m *Model) refreshExtensions() {
 	}
 	list := mgr.List()
 	m.Extensions.Set(list)
+	m.refreshExtStates()
 	if m.ExtensionSecrets != nil {
 		m.ExtensionSecrets.Set(mgr.SecretStoreStatus())
 	}

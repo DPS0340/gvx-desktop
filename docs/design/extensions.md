@@ -335,13 +335,13 @@ discovered ─► invalid (매니페스트/소스 오류)
 
 | 분류 | Kinds | 핵심 속성 / 변형 |
 | :--- | :--- | :--- |
-| **레이아웃** | `column`, `row`, `stack`, `card`, `scroll`, `wrap`, `grid`, `split` | 루트 `fill: true` + 내부 `scroll(grow: 1)`, `row(variant="toolbar")` 상단 크롬 리프팅, `scroll(variant="follow")` 실시간 로그 하단 고정, `split(direction="horizontal"|"vertical"|"auto", ratio)` |
+| **레이아웃** | `column`, `row`, `stack`, `card`, `scroll`, `wrap`, `grid`, `split` | 루트 `fill: true` + 내부 `scroll(grow: 1)`, `row(variant="toolbar")` 상단 크롬 리프팅(툴바의 첫 `grow` 자식 뒤에 오는 항목은 헤더 오른쪽 끝에 고정; 빈 `row(grow: 1)`이 그 사이 여백), `scroll(variant="follow")` 실시간 로그 하단 고정, `split(direction="horizontal"|"vertical"|"auto", ratio)` |
 | **네비게이션/컨테이너** | `tabs`, `collapsible`, `tree`, `tree_item`, `menu`, `menu_item`, `dialog` | `menu(variant="context")` 트리당 1회 선언 후 `contextMenu`/`contextArg`로 참조, `dialog` 트리당 최대 1개 (`variant="danger"` 지원) |
 | **데이터/시각화** | `list`, `table`, `code`, `markdown`, `dag`, `progress`, `divider` | `dag`: 워크플로우 Job 의존성/실행 타임라인 가상화 렌더(최대 1000행), `progress(variant="spinner")`, `list`의 탭 가능한 행(또는 `onTap`이 있는 `row`/`column`)에 `checked: true`를 주면 선택된 행으로 채워 그림(SDK `extsdk.Selected`) |
 | **텍스트/상태** | `text`, `icon`, `pill`, `chip`, `empty` | `tone`: `"" \| "muted" \| "faint" \| "accent" \| "success" \| "warning" \| "danger"` (raw hex 금지), Lucide 번들 아이콘만 허용, 모든 노드에 `badges` 부착 가능, `empty`: 아이콘·제목(`text`)·설명(`value`)을 주어진 공간 가운데에 놓는 빈 상태, 자식은 그 아래의 액션 버튼(`variant="outline"` 점선 테두리) — UI 리비전 2 이상 호스트만 지원 |
 | **입력 컨트롤** | `button`, `input`, `textarea`, `toggle`, `checkbox`, `select` | `input(variant="password")` 지원, `button(variant="primary"|"secondary"|"outline"|"ghost"|"danger")`, `checkbox` 3상태(`on`/`off`/`mixed`) |
 
-> **UI 리비전**: 호스트는 `GET /v1/host/info`의 `ui_revision`(`uiblock.Revision`, SDK `HostInfo.UIRevision`)으로 자신이 아는 어휘 범위를 알립니다. 값이 없으면(0) 처음 35종만 압니다. 호스트는 모르는 `kind`가 든 트리를 통째로 거부하므로, 확장은 `ui_revision >= 2`일 때만 `empty`를 보내고 그 밖에는 기존 노드로 대체해야 합니다.
+> **UI 리비전**: 호스트는 `GET /v1/host/info`의 `ui_revision`(`uiblock.Revision`, SDK `HostInfo.UIRevision`)으로 자신이 아는 어휘 범위를 알립니다. 값이 없으면(0) 처음 35종만 압니다. 호스트는 모르는 `kind`가 든 트리를 통째로 거부하므로, 확장은 `ui_revision >= 2`일 때만 `empty`를 보내고 그 밖에는 기존 노드로 대체해야 합니다. `ui_revision >= 3`인 호스트는 `size="large"`인 `dialog`를 두 열이 들어가는 폭(720)으로 그립니다. 이전 호스트는 같은 트리를 거부하지 않고 기본 폭(420)으로 그리므로, 확장은 리비전을 보고 두 열 배치와 한 열 배치 중 하나를 골라 보내야 합니다.
 
 ### 7.2 검증 및 안전 경계 (`internal/uiblock`)
 - 트리 JSON ≤ `512 KiB`, 총 노드 ≤ `2,000`, 최대 깊이 `24`, 전체 텍스트 ≤ `256 KiB`.

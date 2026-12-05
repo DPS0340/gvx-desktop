@@ -39,8 +39,8 @@ github.com/huandu/xstrings v1.5.0 h1:2ag3IFq9ZDANvthTwTiqSSZLjDc+BedvHPAp5tJy2TI
 github.com/huandu/xstrings v1.5.0/go.mod h1:y5/lhBue+AyNmUVz9RLU9xbLR0o4KIIExikq4ovT0aE=
 github.com/ironpark/ggfx v0.4.0 h1:zz0RTOG1zc3fCkE4ALJa9NlR4JdWuF4rKroRO/YLdjk=
 github.com/ironpark/ggfx v0.4.0/go.mod h1:G7y8LVFwSREKYSRFWmd0ZXhmxzw1u/1q1QwnSd3Kb8U=
-github.com/ironpark/ggui v0.17.0 h1:+fTLBTVIgV9lAsOUTUQEUE3+rH94twgh9id8N9gCw0c=
-github.com/ironpark/ggui v0.17.0/go.mod h1:yAEToAsnsmJQh7Jk1n9L9qRWnqWtQwAL7xdRTQBGbPs=
+github.com/ironpark/ggui v0.17.1 h1:8J/gDnHoqAzqqgWjDjvxbrTzg7SyWnu1XdYA38tOMwk=
+github.com/ironpark/ggui v0.17.1/go.mod h1:yAEToAsnsmJQh7Jk1n9L9qRWnqWtQwAL7xdRTQBGbPs=
 github.com/ironpark/ggui/icons/lucide v0.0.0-20261203121658-acf56e79f9bf h1:by05CHoCL0UHBh7bdfVOAPWrywR2Tb/cs7rT+nWOm24=
 github.com/ironpark/ggui/icons/lucide v0.0.0-20261203121658-acf56e79f9bf/go.mod h1:TEG9XVTx9pbXJlOI60Qj5mfx2AoA9YXYdDFBE9C7V+o=
 github.com/ironpark/ggwd v0.1.1 h1:iJIfTLCYves2l6FwtGBFVhmea7O7U9ivgRtTWEvhGhI=

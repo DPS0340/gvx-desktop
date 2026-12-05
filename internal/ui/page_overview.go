@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/ironpark/ggui"
 	"github.com/ironpark/ggui/icons/lucide"
@@ -155,12 +156,72 @@ func tileTitle(id string) string {
 		return tr("Published ports")
 	case TileResources:
 		return tr("Resources")
+	case TileNetwork:
+		return tr("Network")
+	case TileGraph:
+		return tr("Chart")
+	case TileMap:
+		return tr("Connections")
 	case TileEngine:
 		return tr("Engine")
 	case TileQuick:
 		return tr("Quick start")
 	}
 	return id
+}
+
+// tileTitleOf is what a tile on the page is called, which says what it
+// was set to show.
+func tileTitleOf(t Tile) string {
+	switch t.ID {
+	case TileTop:
+		switch t.Option("by") {
+		case MetricMemory:
+			return tr("Top by memory")
+		case MetricNetwork:
+			return tr("Top by network")
+		}
+	case TileGraph:
+		title := metricTitle(t.Option("metric"))
+		if of := t.Option("of"); of != ScopeAll {
+			title += " · " + scopeTitle(of)
+		}
+		return title
+	case TileMap:
+		if of := t.Option("of"); of != ScopeAll {
+			return tr("Connections") + " · " + scopeTitle(of)
+		}
+	}
+	return tileTitle(t.ID)
+}
+
+// tileOptionsMenu is the menu that sets what a tile shows: each option of
+// its kind, with the value it has ticked. A kind without options has none.
+func tileOptionsMenu(m *Model, t Tile, title string) ggui.Widget {
+	options := tileOptions(t.ID)
+	if len(options) == 0 {
+		return nil
+	}
+	key := t.Key()
+	var entries []ggui.Widget
+	for i, o := range options {
+		if i > 0 {
+			entries = append(entries, ui.MenuSeparator())
+		}
+		entries = append(entries, ui.MenuLabel(o.Title()))
+		for _, c := range o.Choices {
+			option, value := o.Key, c.Value
+			entries = append(entries, ui.MenuCheckbox(c.Label(), ggui.Bind(
+				func() bool { return t.Option(option) == value },
+				func(bool) { m.SetTileOption(key, option, value) },
+			)))
+		}
+	}
+	menu := ui.MenuWith(glyph(lucide.SlidersHorizontal, 14).Color(colorGray), entries...).Name(tr("Options of %s", title))
+	menu.Popup().Align(widget.PopupEnd)
+	return tip(uitheme.Override(func(th *uitheme.Theme) {
+		*th = *ui.ButtonDefault.Restyle(ui.ButtonOutline.Restyle(th, ui.ButtonGhost.Base), ui.ButtonIconSmall.Base)
+	}, menu), tr("Options"))
 }
 
 // tileSizeName is what a width is named by, and how much of its mark is
@@ -200,7 +261,8 @@ func tileChips(m *Model) ggui.Widget {
 	for _, t := range overviewTiles {
 		id := t.ID
 		on := ggui.Derived(func() bool {
-			return slices.ContainsFunc(m.Overview.Get(), func(t Tile) bool { return t.ID == id })
+			// A kind the page holds several of is always there to add.
+			return !tileMulti(id) && slices.ContainsFunc(m.Overview.Get(), func(t Tile) bool { return t.ID == id })
 		})
 		chips = append(chips, ggui.View(on, func(on bool) ggui.Widget {
 			icon, col := lucide.Plus, colorGray
@@ -245,8 +307,8 @@ type tileBody struct {
 	content ggui.Widget
 }
 
-func tileBodyOf(m *Model, id string, live bool) tileBody {
-	switch id {
+func tileBodyOf(m *Model, t Tile, live bool) tileBody {
+	switch t.ID {
 	case TileAttention:
 		return attentionTile(m, live)
 	case TileUsage:
@@ -254,9 +316,19 @@ func tileBodyOf(m *Model, id string, live bool) tileBody {
 	case TileSources:
 		return sourcesTile(m, live)
 	case TileTop:
-		return topTile(m, live)
+		return topTile(m, t, live)
 	case TilePorts:
-		return portsTile(m, live)
+		return portsTile(m, t, live)
+	case TileNetwork:
+		return networkTile(m, t, live)
+	case TileGraph:
+		return graphTile(m, t)
+	case TileMap:
+		opts := mapOptions{Scope: t.Option("of"), Builtin: t.Option("builtin") == "show"}
+		return tileBody{
+			sub:     dimText(tr("how what runs is reached")),
+			content: widget.Box(connectionMapView(m, opts, 300, live)).Pad(4, 0, 6, 0),
+		}
 	case TileResources:
 		return resourcesTile(m, live)
 	case TileEngine:
@@ -276,8 +348,8 @@ var tilePad = ggui.Insets(12, 16, 10, 16)
 // tile's controls, the content is dimmed, and the tile is dragged onto
 // another to go beside it.
 func overviewTile(m *Model, t Tile, edit bool, at, n int, drop *ggui.StateValue[tileDrop], dragged *ggui.StateValue[string]) ggui.Widget {
-	id, title := t.ID, tileTitle(t.ID)
-	body := tileBodyOf(m, id, !edit)
+	id, title := t.Key(), tileTitleOf(t)
+	body := tileBodyOf(m, t, !edit)
 	heading := widget.Text(title).Size(13).Weight(ggui.WeightSemibold).NoWrap()
 
 	if !edit {
@@ -288,6 +360,10 @@ func overviewTile(m *Model, t Tile, edit bool, at, n int, drop *ggui.StateValue[
 		head = append(head, widget.Spacer())
 		if body.open != nil {
 			head = append(head, quietLink(tr("Open"), body.open).Name(tr("View all of %s", title)))
+		}
+		// What it shows is changed where it is read, and kept at once.
+		if menu := tileOptionsMenu(m, t, title); menu != nil {
+			head = append(head, menu)
 		}
 		return widget.Box(widget.Column(
 			widget.Box(widget.Row(head...).Gap(8).Align(widget.AlignCenter)).Height(tileHeadHeight),
@@ -328,11 +404,15 @@ func overviewTile(m *Model, t Tile, edit bool, at, n int, drop *ggui.StateValue[
 		}
 		return 0
 	}))
-	controls := widget.Row(
-		steps,
+	controlCells := []ggui.Widget{steps}
+	if menu := tileOptionsMenu(m, t, title); menu != nil {
+		controlCells = append(controlCells, menu)
+	}
+	controlCells = append(controlCells,
 		widget.Box(widget.Row(widths...)).Pad(2).Radius(7).Fill(uitheme.Muted),
-		tip(tool(lucide.X, tr("Remove %s from the page", title), tr("Remove"), func() { m.ToggleTile(id) }), tr("Remove")),
-	).Gap(4).Align(widget.AlignCenter)
+		tip(tool(lucide.X, tr("Remove %s from the page", title), tr("Remove"), func() { m.RemoveTile(id) }), tr("Remove")),
+	)
+	controls := widget.Row(controlCells...).Gap(4).Align(widget.AlignCenter)
 	frame := widget.Pointer(dashedBorder(widget.Box(widget.Column(
 		widget.Box(widget.Row(
 			glyph(lucide.GripVertical, 14).Color(colorDim),
@@ -487,6 +567,7 @@ func tileMark(c color.Color) ggui.Widget { return stateDot(c) }
 func everyUnit(m *Model) []unit {
 	q := unitsQuery{
 		Rows:  m.Rows.Get(),
+		Exts:  m.ExtRows.Get(),
 		Scope: ScopeAll,
 	}
 	if m.ContainersOpen.Get() {
@@ -597,6 +678,9 @@ func usageTile(m *Model) tileBody {
 			s.u.CPU += u.CPU
 			s.u.HasCPU = s.u.HasCPU && u.HasCPU
 			s.u.Memory += u.Memory
+			if u.HasNet {
+				s.u.Rx, s.u.Tx, s.u.HasNet = s.u.Rx+u.Rx, s.u.Tx+u.Tx, true
+			}
 		}
 		usage := m.SandboxUsage.Get()
 		for _, r := range m.Rows.Get() {
@@ -625,6 +709,9 @@ func usageTile(m *Model) tileBody {
 				sum.CPU += u.CPU
 				sum.HasCPU = sum.HasCPU && u.HasCPU
 				sum.Memory += u.Memory
+				if u.HasNet {
+					sum.Rx, sum.Tx, sum.HasNet = sum.Rx+u.Rx, sum.Tx+u.Tx, true
+				}
 			}
 		}
 		add(m.SandboxUsage.Get())
@@ -640,7 +727,11 @@ func usageTile(m *Model) tileBody {
 		lines := make([]ggui.Widget, 0, len(uses))
 		for _, s := range uses {
 			v := usageOf(s.u, s.ok)
-			lines = append(lines, tileLine(nil, scopeTitle(s.scope), "", v.CPU+" · "+v.Mem, nil))
+			value := v.CPU + " · " + v.Mem
+			if s.u.HasNet {
+				value += " · " + v.NetShort
+			}
+			lines = append(lines, tileLine(nil, scopeTitle(s.scope), "", value, nil))
 		}
 		return widget.Column(lines...).Gap(0).Stretch()
 	})
@@ -651,6 +742,7 @@ func usageTile(m *Model) tileBody {
 			tileStats(
 				tileStat(tr("CPU"), ggui.Map(total, func(v usageView) string { return v.CPU }), none),
 				tileStat(tr("Memory"), ggui.Map(total, func(v usageView) string { return v.Mem }), none),
+				tileStat(tr("Network"), ggui.Map(total, func(v usageView) string { return v.NetShort }), none),
 			),
 			rows,
 		).Stretch(),
@@ -717,47 +809,183 @@ func sourcesTile(m *Model, live bool) tileBody {
 	}
 }
 
-func topTile(m *Model, live bool) tileBody {
-	items := ggui.Derived(func() []tileItem {
+// unitUse is what a row of the Sandboxes page uses, where it is sampled:
+// a sandbox's, an extension's, or a container's.
+func unitUse(u unit, sandboxes, containers map[string]Usage) (Usage, bool) {
+	switch u.Kind {
+	case unitSandbox:
+		use, ok := sandboxes[u.Row.Spec.ID]
+		return use, ok && u.Row.State.Status.Active()
+	case unitContainer:
+		use, ok := containers[u.C.ID]
+		return use, ok
+	}
+	return Usage{}, false
+}
+
+// rankedItems are the rows that use the most of something, most first:
+// rank is how much a row uses of it, with ok false for one it is not known
+// of, and text how that is written.
+func rankedItems(m *Model, rank func(Usage) (float64, bool), text func(Usage) string) ggui.Readable[[]tileItem] {
+	return ggui.Derived(func() []tileItem {
 		sandboxes, containers := m.SandboxUsage.Get(), m.ContainerUsage.Get()
 		type used struct {
-			it  tileItem
-			cpu float64
+			it tileItem
+			by float64
 		}
 		var all []used
 		for _, u := range everyUnit(m) {
-			var use Usage
-			var ok bool
-			switch u.Kind {
-			case unitSandbox:
-				use, ok = sandboxes[u.Row.Spec.ID]
-				ok = ok && u.Row.State.Status.Active()
-			case unitContainer:
-				use, ok = containers[u.C.ID]
+			use, ok := unitUse(u, sandboxes, containers)
+			if !ok {
+				continue
 			}
-			if !ok || !use.HasCPU {
+			by, known := rank(use)
+			if !known {
 				continue
 			}
 			col, _ := unitColor(u)
-			all = append(all, used{tileItem{key: u.key(), col: col, name: u.name(), value: cpuText(use.CPU)}, use.CPU})
+			all = append(all, used{tileItem{key: u.key(), col: col, name: u.name(), value: text(use)}, by})
 		}
-		sort.SliceStable(all, func(i, j int) bool { return all[i].cpu > all[j].cpu })
+		sort.SliceStable(all, func(i, j int) bool { return all[i].by > all[j].by })
 		out := make([]tileItem, 0, tileLines)
 		for _, u := range all[:min(len(all), tileLines-1)] {
 			out = append(out, u.it)
 		}
 		return out
 	}).WithEqual(nil)
+}
+
+func topTile(m *Model, t Tile, live bool) tileBody {
+	rank := func(u Usage) (float64, bool) { return u.CPU, u.HasCPU }
+	text := func(u Usage) string { return cpuText(u.CPU) }
+	switch t.Option("by") {
+	case MetricMemory:
+		rank = func(u Usage) (float64, bool) { return float64(u.Memory), true }
+		text = func(u Usage) string { return humanBytes(u.Memory) }
+	case MetricNetwork:
+		rank = func(u Usage) (float64, bool) { return u.Rx + u.Tx, u.HasNet }
+		text = func(u Usage) string { return "↓" + rateShort(u.Rx) + " ↑" + rateShort(u.Tx) }
+	}
 	return tileBody{
 		open:    func() { m.ShowScope(ScopeAll) },
-		content: itemLines(m, items, live, tr("Nothing is running.")),
+		content: itemLines(m, rankedItems(m, rank, text), live, tr("Nothing is running.")),
 	}
 }
 
-func portsTile(m *Model, live bool) tileBody {
+// networkTile is what is received and sent now, by all that runs, and the
+// rows that receive and send the most: now, or since they started.
+func networkTile(m *Model, t Tile, live bool) tileBody {
+	rank := func(u Usage) (float64, bool) { return u.Rx + u.Tx, u.HasNet }
+	text := func(u Usage) string { return "↓" + rateShort(u.Rx) + " ↑" + rateShort(u.Tx) }
+	sub := tr("now")
+	if t.Option("by") == "total" {
+		rank = func(u Usage) (float64, bool) { return float64(u.RxTotal + u.TxTotal), u.Counted }
+		text = func(u Usage) string {
+			return "↓" + humanBytes(int64(u.RxTotal)) + " ↑" + humanBytes(int64(u.TxTotal))
+		}
+		sub = tr("since start")
+	}
+	total := ggui.Derived(func() Usage {
+		var sum Usage
+		for _, all := range []map[string]Usage{m.SandboxUsage.Get(), m.ContainerUsage.Get()} {
+			for _, u := range all {
+				if u.HasNet {
+					sum.Rx, sum.Tx, sum.HasNet = sum.Rx+u.Rx, sum.Tx+u.Tx, true
+				}
+			}
+		}
+		return sum
+	})
+	rate := func(pick func(Usage) float64) ggui.Readable[string] {
+		return ggui.Map(total, func(u Usage) string {
+			if !u.HasNet {
+				return "—"
+			}
+			return rateText(pick(u))
+		})
+	}
+	none := ggui.Const("")
+	return tileBody{
+		sub: dimText(sub),
+		open: func() {
+			m.UnitSort.Set(UnitSort{Key: UnitSortNetwork, Desc: true})
+			m.ShowScope(ScopeAll)
+		},
+		content: widget.Column(
+			tileStats(
+				tileStat(tr("Received"), rate(func(u Usage) float64 { return u.Rx }), none),
+				tileStat(tr("Sent"), rate(func(u Usage) float64 { return u.Tx }), none),
+			),
+			itemLines(m, rankedItems(m, rank, text), live, tr("Nothing is running.")),
+		).Stretch(),
+	}
+}
+
+// graphTile is a chart of what is used over the last minutes: a metric,
+// of everything or of one source, drawn as the tile was set.
+func graphTile(m *Model, t Tile) tileBody {
+	metric, of := t.Option("metric"), t.Option("of")
+	key := HistoryAll
+	if of != ScopeAll {
+		key = historyScope + of
+	}
+	span := 5 * time.Minute
+	switch t.Option("span") {
+	case "1m":
+		span = time.Minute
+	case "10m":
+		span = 10 * time.Minute
+	}
+	now := ggui.Map(usageNow(m, key), func(p UsagePoint) string {
+		if p.At.IsZero() {
+			return ""
+		}
+		switch metric {
+		case MetricMemory:
+			return humanBytes(p.Memory)
+		case MetricNetwork:
+			return netText(p.Rx, p.Tx)
+		}
+		return cpuText(p.CPU)
+	})
+	return tileBody{
+		sub:     widget.TextOf(now).Size(12).Color(colorDim).NoWrap(),
+		content: widget.Box(usageChart(m, key, metric, t.Option("style"), span, 132)).Pad(4, 0, 6, 0),
+	}
+}
+
+func portsTile(m *Model, t Tile, live bool) tileBody {
+	conflicts := t.Option("conflicts") == "show"
 	items := ggui.Derived(func() []tileItem {
 		var out []tileItem
+		// First what could not be published: a port something else has.
+		if conflicts {
+			waiting := map[string]bool{}
+			for _, r := range m.Rows.Get() {
+				for _, b := range r.State.Busy {
+					if len(out) == tileLines {
+						break
+					}
+					waiting[r.Spec.ID+" "+b.Host] = true
+					out = append(out, tileItem{key: unitSandboxPrefix + r.Spec.ID, col: colorAmber, name: r.Spec.Name,
+						note: tr("port in use"), value: b.Host})
+				}
+			}
+			for _, c := range m.PortConflicts.Get() {
+				if len(out) == tileLines || time.Since(c.At) > 10*time.Minute {
+					break
+				}
+				if waiting[c.Sandbox+" "+c.Port] {
+					continue
+				}
+				out = append(out, tileItem{key: unitSandboxPrefix + c.Sandbox, col: colorAmber, name: c.Name,
+					note: tr("port was in use at %s", c.At.Format("15:04")), value: c.Port})
+			}
+		}
 		for _, u := range everyUnit(m) {
+			if len(out) == tileLines {
+				break
+			}
 			ports := ""
 			switch u.Kind {
 			case unitSandbox:
@@ -773,7 +1001,9 @@ func portsTile(m *Model, live bool) tileBody {
 				continue
 			}
 			col, _ := unitColor(u)
-			out = append(out, tileItem{key: u.key(), col: col, name: u.name(), value: ports})
+			// Whose port it is: a sandbox's, a Compose project's, an
+			// extension's.
+			out = append(out, tileItem{key: u.key(), col: col, name: u.name(), note: u.source(), value: ports})
 			if len(out) == tileLines {
 				break
 			}
@@ -790,7 +1020,7 @@ func portsTile(m *Model, live bool) tileBody {
 				key:   "",
 				col:   col,
 				name:  f.TargetText(),
-				note:  f.Target.Namespace,
+				note:  "Kubernetes · " + f.Target.Namespace,
 				value: f.Address(),
 			})
 		}

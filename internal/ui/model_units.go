@@ -86,6 +86,10 @@ type unit struct {
 	Project   string
 	Members   []dockerapi.Container
 	InProject bool
+	// Ext says a sandbox is the one an extension runs in, and names the
+	// extension: the app keeps it running, and it is opened as the
+	// extension, not as a sandbox to change.
+	Ext string
 }
 
 // The keys of the rows: no sandbox's ID, container's ID or pod's key has
@@ -96,6 +100,7 @@ const (
 	unitPodPrefix       = "pod:"
 	unitHeadPrefix      = "source:"
 	unitProjectPrefix   = "compose:"
+	unitExtPrefix       = "extension:"
 )
 
 // key is what the table keys the row by.
@@ -109,6 +114,9 @@ func (u unit) key() string {
 		return unitHeadPrefix + u.Scope
 	case unitProject:
 		return unitProjectPrefix + u.Project
+	}
+	if u.Ext != "" {
+		return unitExtPrefix + u.Ext
 	}
 	return unitSandboxPrefix + u.Row.Spec.ID
 }
@@ -208,6 +216,9 @@ func (u unit) source() string {
 		case recipes.Registry:
 			what = tr("Image registry")
 		}
+		if u.Ext != "" {
+			what = tr("Extension")
+		}
 	}
 	if u.Grouped {
 		if what == "" {
@@ -236,15 +247,16 @@ func sandboxScope(spec sandbox.Spec) string {
 
 // Column sort keys for the Sandboxes table.
 const (
-	UnitSortNone   = ""
-	UnitSortName   = "name"
-	UnitSortSource = "source"
-	UnitSortImage  = "image"
-	UnitSortStatus = "status"
-	UnitSortPorts  = "ports"
-	UnitSortCPU    = "cpu"
-	UnitSortMemory = "memory"
-	UnitSortUptime = "uptime"
+	UnitSortNone    = ""
+	UnitSortName    = "name"
+	UnitSortSource  = "source"
+	UnitSortImage   = "image"
+	UnitSortStatus  = "status"
+	UnitSortPorts   = "ports"
+	UnitSortCPU     = "cpu"
+	UnitSortMemory  = "memory"
+	UnitSortNetwork = "network"
+	UnitSortUptime  = "uptime"
 )
 
 // UnitSort is the Sandboxes table's active column sort (empty Key = default order).
@@ -252,7 +264,7 @@ type UnitSort = TableSort
 
 func unitSortDefaultDesc(key string) bool {
 	switch key {
-	case UnitSortCPU, UnitSortMemory, UnitSortUptime:
+	case UnitSortCPU, UnitSortMemory, UnitSortNetwork, UnitSortUptime:
 		return true
 	}
 	return false
@@ -267,7 +279,10 @@ func (m *Model) ToggleUnitSort(key string) {
 
 // unitsQuery is what the Sandboxes page lists and how.
 type unitsQuery struct {
-	Rows       []Row
+	Rows []Row
+	// Exts are the sandboxes extensions run in, which are the app's to
+	// keep running: they are listed under System.
+	Exts       []Row
 	Containers []dockerapi.Container
 	Pods       []kubeapi.Pod
 	Scope      string          // the one source listed, or ScopeAll
@@ -422,6 +437,16 @@ func listUnits(q unitsQuery) ([]unit, map[string]unitCounts) {
 		by[u.Scope] = append(by[u.Scope], entry)
 	}
 
+	// What extensions run in, which the app keeps running as it does the
+	// engines.
+	for _, r := range q.Exts {
+		u := unit{Kind: unitSandbox, Scope: ScopeSystem, Row: r, Ext: r.Spec.Labels[extensionLabel], Grouped: q.Grouped}
+		count(u)
+		if q.matches(u) {
+			by[ScopeSystem] = append(by[ScopeSystem], unitEntry{root: u})
+		}
+	}
+
 	projects := map[string][]unitEntry{}
 	members := map[string][]dockerapi.Container{}
 	for _, c := range q.Containers {
@@ -573,6 +598,10 @@ func compareUnits(a, b unit, q unitsQuery) int {
 		am, aOK := unitMemoryValue(a, q)
 		bm, bOK := unitMemoryValue(b, q)
 		c = cmpOptional(am, aOK, bm, bOK, desc)
+	case UnitSortNetwork:
+		an, aOK := unitNetworkValue(a, q)
+		bn, bOK := unitNetworkValue(b, q)
+		c = cmpOptional(an, aOK, bn, bOK, desc)
 	case UnitSortUptime:
 		au, aOK := unitUptimeDuration(a, q)
 		bu, bOK := unitUptimeDuration(b, q)
@@ -758,6 +787,25 @@ func unitMemoryValue(u unit, q unitsQuery) (int64, bool) {
 	return v.Memory, ok && u.Row.State.Status.Active()
 }
 
+// unitNetworkValue is the bytes a second a row receives and sends, which a
+// pod is not sampled for.
+func unitNetworkValue(u unit, q unitsQuery) (float64, bool) {
+	var v Usage
+	var ok bool
+	switch u.Kind {
+	case unitProject:
+		v, ok = projectUsage(u.Members, q.ContainerUsage)
+	case unitContainer:
+		v, ok = q.ContainerUsage[u.C.ID]
+	case unitPod:
+		return 0, false
+	default:
+		v, ok = q.SandboxUsage[u.Row.Spec.ID]
+		ok = ok && u.Row.State.Status.Active()
+	}
+	return v.Rx + v.Tx, ok && v.HasNet
+}
+
 func unitUptimeDuration(u unit, q unitsQuery) (time.Duration, bool) {
 	now := q.Now
 	if now.IsZero() {
@@ -838,6 +886,7 @@ func (m *Model) unitsQuery() unitsQuery {
 	sort := m.UnitSort.Get()
 	q := unitsQuery{
 		Rows:    m.Rows.Get(),
+		Exts:    m.ExtRows.Get(),
 		Scope:   m.Scope.Get(),
 		Query:   m.Query.Get(),
 		Status:  m.SandboxStatus.Get(),
@@ -855,7 +904,7 @@ func (m *Model) unitsQuery() unitsQuery {
 		q.Pods = m.Pods.Get().Items
 	}
 	switch sort.Key {
-	case UnitSortCPU, UnitSortMemory:
+	case UnitSortCPU, UnitSortMemory, UnitSortNetwork:
 		q.SandboxUsage = m.SandboxUsage.Get()
 		q.ContainerUsage = m.ContainerUsage.Get()
 		q.PodUsage = m.PodUsage.Get()
@@ -896,6 +945,8 @@ func (m *Model) OpenUnit(key string) {
 		m.Go(PageContainers)
 	case strings.HasPrefix(key, unitPodPrefix):
 		m.OpenPod(strings.TrimPrefix(key, unitPodPrefix))
+	case strings.HasPrefix(key, unitExtPrefix):
+		m.OpenExtensionUnit(strings.TrimPrefix(key, unitExtPrefix))
 	case strings.HasPrefix(key, unitSandboxPrefix):
 		m.Select(strings.TrimPrefix(key, unitSandboxPrefix))
 		m.SheetOpen.Set(true)

@@ -67,7 +67,9 @@ const (
 //	1: the first 35 kinds
 //	2: the empty kind, and a row, column, wrap or grid that takes taps
 //	   and is checked drawn as the one chosen
-const Revision = 2
+//	3: a dialog of size large is wide enough for two columns; an older
+//	   host draws it as narrow as any other
+const Revision = 3
 
 // Kinds are the vocabulary, in canonical order.
 var Kinds = []string{KindColumn, KindRow, KindStack, KindCard, KindScroll, KindWrap, KindGrid, KindSplit,

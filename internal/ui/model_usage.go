@@ -26,6 +26,69 @@ type Usage struct {
 	HasCPU bool  // CPU is known, which takes two samples
 	Memory int64 // bytes
 	Limit  int64 // the memory it may take, in bytes, or 0 for none known
+	// Rx and Tx are the bytes a second it receives and sends on its
+	// network, known, as HasNet says, once it was sampled twice. RxTotal
+	// and TxTotal are the bytes since it started, known while Counted.
+	Rx, Tx           float64
+	HasNet           bool
+	RxTotal, TxTotal uint64
+	Counted          bool
+}
+
+// rateText is bytes a second in a few characters: 0 B/s, 1.2 KiB/s.
+func rateText(perSecond float64) string {
+	if perSecond < 0 {
+		perSecond = 0
+	}
+	return humanBytes(int64(perSecond+0.5)) + "/s"
+}
+
+// rateShort is bytes a second in a column's width: 0, 812, 1.2K, 34M.
+func rateShort(perSecond float64) string {
+	const unit = 1024
+	switch {
+	case perSecond < 0.5:
+		return "0"
+	case perSecond < unit:
+		return strconv.Itoa(int(perSecond + 0.5))
+	}
+	exp := 0
+	for perSecond >= unit && exp < 4 {
+		perSecond /= unit
+		exp++
+	}
+	if perSecond < 9.95 {
+		return fmt.Sprintf("%.1f%c", perSecond, " KMGT"[exp])
+	}
+	return fmt.Sprintf("%.0f%c", perSecond, " KMGT"[exp])
+}
+
+// netText is what a row receives and what it sends, a second.
+func netText(rx, tx float64) string {
+	return "↓ " + rateText(rx) + "  ↑ " + rateText(tx)
+}
+
+// guestNetBytes is what a sandbox's guest received and sent on its
+// interfaces, the loopback apart, since it started.
+func guestNetBytes(st rungv.Stats) (rx, tx uint64, ok bool) {
+	for _, n := range st.Network {
+		if n.Interface == "lo" {
+			continue
+		}
+		rx, tx, ok = rx+n.RxBytes, tx+n.TxBytes, true
+	}
+	return rx, tx, ok
+}
+
+// netRate is the bytes a second between two counts wall apart. ok is false
+// where there is no time between them, or the count went back, as it does
+// when what is counted started again.
+func netRate(prevRx, prevTx, rx, tx uint64, wall time.Duration) (rxRate, txRate float64, ok bool) {
+	if wall <= 0 || rx < prevRx || tx < prevTx {
+		return 0, 0, false
+	}
+	s := wall.Seconds()
+	return float64(rx-prevRx) / s, float64(tx-prevTx) / s, true
 }
 
 // PodUse is what a pod and each of its containers use, as metrics-server
@@ -152,7 +215,8 @@ func (m *Model) LoadSandboxUsage() {
 		ctl sandbox.Control
 	}
 	var targets []target
-	for _, r := range ggui.Peek(m.Rows) {
+	// What extensions run in is listed with the rest, and so is what it uses.
+	for _, r := range slices.Concat(ggui.Peek(m.Rows), ggui.Peek(m.ExtRows)) {
 		if !r.State.Status.Active() {
 			continue
 		}
@@ -293,8 +357,12 @@ func (m *Model) LoadSandboxUsage() {
 						u.Limit = memoryLimit(spec.Memory)
 					}
 				}
+				u.RxTotal, u.TxTotal, u.Counted = guestNetBytes(st)
 				if p, ok := prev[t.id]; ok && p.guest && p.pid == t.pid {
 					u.CPU, u.HasCPU = guestCPUPercent(p.stats, st)
+					if prx, ptx, had := guestNetBytes(p.stats); had && u.Counted && !p.stats.Timestamp.IsZero() {
+						u.Rx, u.Tx, u.HasNet = netRate(prx, ptx, u.RxTotal, u.TxTotal, st.Timestamp.Sub(p.stats.Timestamp))
+					}
 				}
 				usage[t.id] = u
 				continue
@@ -405,6 +473,12 @@ func (m *Model) LoadContainerUsage() {
 		for id, s := range got {
 			u := Usage{Memory: int64(s.Memory.Used()), Limit: int64(s.Memory.Limit)}
 			u.CPU, u.HasCPU = dockerapi.CPUPercent(prev[id], s)
+			u.RxTotal, u.TxTotal, u.Counted = s.NetworkBytes()
+			if p, seen := prev[id]; seen && u.Counted && !p.Read.IsZero() {
+				if prx, ptx, had := p.NetworkBytes(); had {
+					u.Rx, u.Tx, u.HasNet = netRate(prx, ptx, u.RxTotal, u.TxTotal, s.Read.Sub(p.Read))
+				}
+			}
 			usage[id] = u
 		}
 		m.containerStats = got
@@ -444,16 +518,19 @@ func (m *Model) wantsPodUsage() bool {
 type usageView struct {
 	Known    bool
 	CPU, Mem string
-	Share    float64
-	Line     string
+	// Net is what it receives and sends a second, "—" while that is not
+	// known, and NetShort the same in a column's width.
+	Net, NetShort string
+	Share         float64
+	Line          string
 }
 
 // usageOf is what a page writes of a sandbox's or a container's usage.
 func usageOf(u Usage, ok bool) usageView {
 	if !ok {
-		return usageView{CPU: "—", Mem: "—"}
+		return usageView{CPU: "—", Mem: "—", Net: "—", NetShort: "—"}
 	}
-	v := usageView{Known: true, CPU: "—", Mem: humanBytes(u.Memory)}
+	v := usageView{Known: true, CPU: "—", Mem: humanBytes(u.Memory), Net: "—", NetShort: "—"}
 	if u.HasCPU {
 		v.CPU, v.Share = cpuText(u.CPU), min(u.CPU/100, 1)
 	}
@@ -462,6 +539,10 @@ func usageOf(u Usage, ok bool) usageView {
 		mem += " / " + humanBytes(u.Limit)
 	}
 	v.Line = tr("CPU %s · memory %s", v.CPU, mem)
+	if u.HasNet {
+		v.Net, v.NetShort = netText(u.Rx, u.Tx), "↓"+rateShort(u.Rx)+" ↑"+rateShort(u.Tx)
+		v.Line += " · " + v.Net
+	}
 	return v
 }
 
@@ -469,9 +550,9 @@ func usageOf(u Usage, ok bool) usageView {
 // as kubectl top counts it.
 func podUsageOf(u kubeapi.Usage, ok bool) usageView {
 	if !ok {
-		return usageView{CPU: "—", Mem: "—"}
+		return usageView{CPU: "—", Mem: "—", Net: "—", NetShort: "—"}
 	}
-	v := usageView{Known: true, CPU: milliCPUText(u.MilliCPU), Mem: humanBytes(u.Memory), Share: min(u.MilliCPU/1000, 1)}
+	v := usageView{Known: true, Net: "—", NetShort: "—", CPU: milliCPUText(u.MilliCPU), Mem: humanBytes(u.Memory), Share: min(u.MilliCPU/1000, 1)}
 	v.Line = tr("CPU %s · memory %s", v.CPU, v.Mem)
 	return v
 }

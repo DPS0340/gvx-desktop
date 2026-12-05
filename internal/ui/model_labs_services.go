@@ -349,6 +349,10 @@ func (m *Model) syncLocalProxyWith(set store.Settings, rows []Row, containers []
 	m.localProxyWant = wantRunning
 	srv := m.localProxy
 	m.localProxyRoutes = slices.Clone(routes)
+	if m.LocalRoutes != nil {
+		shown := slices.Clone(routes)
+		m.post(func() { m.LocalRoutes.Set(shown) })
+	}
 	boundHTTP := m.localProxyBoundHTTP
 	boundHTTPS := m.localProxyBoundHTTPS
 	inFlight := m.localProxyInFlight

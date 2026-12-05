@@ -383,7 +383,21 @@ type Model struct {
 	ApplyYAMLErr  *ggui.StateValue[string]
 	// What the running sandboxes (by ID), containers (by ID) and pods (by
 	// namespace/name) use, read while a page shows them; see model_usage.go.
-	SandboxUsage   *ggui.StateValue[map[string]Usage]
+	SandboxUsage *ggui.StateValue[map[string]Usage]
+	// UsageHistory is what ran used over the last minutes, for the charts.
+	UsageHistory *ggui.StateValue[UsageHistory]
+	// PortConflicts are the last ports a sandbox could not have here.
+	PortConflicts *ggui.StateValue[[]PortConflict]
+	// NATPolicies are the firewalls of the running sandboxes whose Network
+	// tab was shown, by sandbox, and natPolicyAt when each was last read.
+	NATPolicies *ggui.StateValue[map[string]NATPolicyView]
+	natPolicyAt map[string]time.Time
+	// LocalRoutes are the names the local proxy answers to, and where it
+	// passes each.
+	LocalRoutes *ggui.StateValue[[]localproxy.Route]
+	// NetworkMap shows the Networks page as the connection map, not its
+	// list.
+	NetworkMap     *ggui.StateValue[bool]
 	ContainerUsage *ggui.StateValue[map[string]Usage]
 	PodUsage       *ggui.StateValue[map[string]PodUse]
 	// Forwards are the port forwards that run, oldest first.
@@ -627,6 +641,12 @@ type Model struct {
 	Extensions       *ggui.StateValue[[]ext.ExtensionInfo]
 	ExtensionSecrets *ggui.StateValue[ext.SecretStoreStatus]
 	ExtNavOpen       *ggui.StateValue[bool]
+	// ExtStates is how the sandbox of each extension that runs in one is,
+	// by the sandbox's ID, and ExtRows those of them that run, as rows of
+	// the Sandboxes page: they are not among Rows, which are the user's own
+	// to start, change and remove.
+	ExtStates        *ggui.StateValue[map[string]sandbox.State]
+	ExtRows          *ggui.DerivedValue[[]Row]
 	ExtBuildLogsTick *ggui.StateValue[int]
 
 	extMgrPtr          atomic.Pointer[ext.Manager]
@@ -738,6 +758,11 @@ func NewModel(st store.Store, dataDir string) *Model {
 		NetworkGateway:      ggui.State(""),
 		NetworkInternal:     ggui.State(false),
 		SandboxUsage:        ggui.State(map[string]Usage(nil)).WithEqual(usageEqual),
+		UsageHistory:        ggui.State(UsageHistory(nil)).WithEqual(nil),
+		PortConflicts:       ggui.State([]PortConflict(nil)).WithEqual(nil),
+		NATPolicies:         ggui.State(map[string]NATPolicyView(nil)).WithEqual(nil),
+		LocalRoutes:         ggui.State([]localproxy.Route(nil)).WithEqual(nil),
+		NetworkMap:          ggui.State(false),
 		ContainerUsage:      ggui.State(map[string]Usage(nil)).WithEqual(usageEqual),
 		PodUsage:            ggui.State(map[string]PodUse(nil)).WithEqual(podUsageEqual),
 		KubeconfigReady:     ggui.State(false),
@@ -909,6 +934,7 @@ func NewModel(st store.Store, dataDir string) *Model {
 		Extensions:        ggui.State([]ext.ExtensionInfo(nil)).WithEqual(extensionsEqual),
 		ExtensionSecrets:  ggui.State(ext.SecretStoreStatus{}),
 		ExtNavOpen:        ggui.State(true),
+		ExtStates:         ggui.State(map[string]sandbox.State(nil)),
 		ExtBuildLogsTick:  ggui.State(0),
 		extViews:          map[string]*extViewSession{},
 		runCLI:            runCLI,
@@ -944,6 +970,8 @@ func NewModel(st store.Store, dataDir string) *Model {
 		}
 		return rows
 	}).WithEqual(func(a, b []Row) bool { return slices.EqualFunc(a, b, Row.Equal) })
+	m.ExtRows = ggui.Combine(m.Extensions, m.ExtStates, extensionRows).
+		WithEqual(func(a, b []Row) bool { return slices.EqualFunc(a, b, Row.Equal) })
 	m.initDockerProxy(dataDir)
 	m.initBuilds(dataDir)
 	m.DockerEndpoint = ggui.Map(m.Settings, func(set store.Settings) string {
@@ -1310,6 +1338,7 @@ func (m *Model) Start() {
 	m.followHelm()
 	m.followForwards()
 	m.followSandboxUsage()
+	m.followUsageHistory()
 	m.followContainerUsage()
 	m.followLinks()
 	// A registration to start at login names the program; one that has
@@ -1432,7 +1461,7 @@ func (m *Model) SignRungv() {
 func (m *Model) onEvent(e sandbox.Event) {
 	switch e.Kind {
 	case sandbox.EventPortBusy:
-		m.post(func() { m.announce(e) })
+		m.post(func() { m.notePortBusy(e); m.announce(e) })
 	case sandbox.EventReady, sandbox.EventExited:
 		m.post(func() {
 			if e.Kind == sandbox.EventExited && ggui.Peek(m.Selected) == e.ID {
@@ -1520,6 +1549,7 @@ func (m *Model) refreshStates() {
 		states[s.ID] = m.sup.State(s.ID)
 	}
 	m.States.Set(states)
+	m.refreshExtStates()
 	m.refreshLogs()
 }
 

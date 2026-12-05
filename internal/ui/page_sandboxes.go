@@ -115,6 +115,8 @@ func sandboxDetail(m *Model) ggui.Widget {
 			headTab(tr("Configuration"), sheetScroll(ggui.View(ggui.Map(current, func(r Row) sandbox.Spec { return r.Spec }).WithEqual(sandbox.Spec.Equal), func(s sandbox.Spec) ggui.Widget { return configView(m, s) }))),
 			headTab(tr("Snapshots"), sheetScroll(ggui.View(current, func(r Row) ggui.Widget { return sandboxSnapshots(m, r) }))),
 			headTab(tr("Terminal"), sandboxTerminal(m)),
+			// Last, so that the tabs before it keep their places.
+			headTab(tr("Network"), sheetScroll(ggui.View(current, func(r Row) ggui.Widget { return networkView(m, r) }))),
 		).Line().Name(tr("Sandbox details"))
 		return sheetFrame(m, header, tabs, ggui.View(current, sandboxProblem))
 	})

@@ -40,7 +40,7 @@ func sandboxesPage(m *Model) ggui.Widget {
 	checked := newBulkSelection()
 	// A node of the cluster has its arrow where a row's box is, so it is
 	// not one of what Select all takes: its own actions start and stop it.
-	tickable := func(u unit) bool { return (u.Kind == unitSandbox || u.Kind == unitContainer) && !u.Node }
+	tickable := func(u unit) bool { return (u.Kind == unitSandbox || u.Kind == unitContainer) && !u.Node && u.Ext == "" }
 	checkedRows := ggui.Combine(rows, checked, func(rows []unit, sel map[string]bool) []unit {
 		var out []unit
 		for _, u := range rows {
@@ -285,7 +285,7 @@ func unitsBulkBar(m *Model, checked ggui.Readable[[]unit], clear func()) ggui.Wi
 // run, with room at the end for what is done to the row.
 var unitCols = []listCol{
 	{flex: 1.65}, {width: 124}, {flex: 1}, {width: 140}, {width: 132},
-	{width: 64, right: true}, {width: 82, right: true}, {width: 84}, {width: 68},
+	{width: 64, right: true}, {width: 82, right: true}, {width: 118, right: true, wide: true}, {width: 84}, {width: 68},
 }
 
 // unitsTable is the list of what runs: one row each, whatever it is, in
@@ -412,6 +412,7 @@ func unitsTable(m *Model, rows ggui.Readable[[]unit], checked *ggui.StateValue[m
 		head(tr("Ports"), UnitSortPorts, false),
 		head(tr("CPU"), UnitSortCPU, true),
 		head(tr("Memory"), UnitSortMemory, true),
+		head(tr("Network"), UnitSortNetwork, true),
 		head(tr("Uptime"), UnitSortUptime, false),
 		dimText(""),
 	)
@@ -433,6 +434,7 @@ func unitsTable(m *Model, rows ggui.Readable[[]unit], checked *ggui.StateValue[m
 			quietText(ports(u.Kind, r)),
 			number(ggui.Map(usage(u.Kind, r), func(v usageView) string { return v.CPU })),
 			number(ggui.Map(usage(u.Kind, r), func(v usageView) string { return v.Mem })),
+			number(ggui.Map(usage(u.Kind, r), func(v usageView) string { return v.NetShort })),
 			quietText(uptimeOf(u.Kind, r)),
 		)
 		row := listRow(u.name(), cells, func() { m.OpenUnit(key) }).
@@ -530,6 +532,9 @@ func unitIcon(u unit) *icons.Glyph {
 	if u.Node {
 		return lucide.Server
 	}
+	if u.Ext != "" {
+		return lucide.Puzzle
+	}
 	if u.Row.Spec.Recipe == recipes.Registry {
 		return lucide.Warehouse
 	}
@@ -604,6 +609,7 @@ func unitProjectRow(m *Model, r ggui.Readable[unit]) *listRowWidget {
 		dimText("—").Size(13),
 		number(ggui.Map(usage, func(v usageView) string { return v.CPU })),
 		number(ggui.Map(usage, func(v usageView) string { return v.Mem })),
+		number(ggui.Map(usage, func(v usageView) string { return v.NetShort })),
 		dimText("—").Size(13),
 	)
 	type state struct {
@@ -682,6 +688,11 @@ func unitActions(m *Model, kind unitKind, r ggui.Readable[unit]) ggui.Widget {
 		return ggui.View(ggui.Map(r, func(u unit) kubeapi.Pod { return u.P }).WithEqual(kubeapi.Pod.Equal), func(p kubeapi.Pod) ggui.Widget {
 			return widget.Row(podMenu(m, p))
 		})
+	}
+	if id := ggui.Peek(r).Ext; id != "" {
+		// An extension's sandbox is not the user's to stop or change here:
+		// what is done to it is done to the extension.
+		return widget.Row(tip(iconButton(lucide.Settings, tr("Manage extensions"), func() { m.Go(PageExtensions) }), tr("Manage extensions")))
 	}
 	return ggui.View(ggui.Map(r, func(u unit) Row { return u.Row }).WithEqual(Row.Equal), func(r Row) ggui.Widget {
 		return widget.Row(sandboxQuickAction(m, r), rowMenu(m, r)).Gap(2)

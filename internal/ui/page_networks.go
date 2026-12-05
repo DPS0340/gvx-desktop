@@ -56,6 +56,14 @@ func networksPage(m *Model) ggui.Widget {
 	closed := ggui.Not(m.ContainersOpen)
 	bar := widget.Column(
 		pageTitleBar(tr("Networks"), nil, storageActionGroup(
+			ggui.View(m.NetworkMap, func(on bool) ggui.Widget {
+				// The same list, drawn: what reaches what.
+				label, icon := tr("Map"), lucide.Waypoints
+				if on {
+					label, icon = tr("List"), lucide.List
+				}
+				return ui.Button(label, func() { m.NetworkMap.Set(!on) }).Outline().Size(ui.ButtonSmall).Icon(glyph(icon, 14))
+			}),
 			tip(iconButton(lucide.RefreshCw, tr("Refresh networks"), func() {
 				m.LoadDockerNetworks()
 				m.LoadDocker()
@@ -65,10 +73,14 @@ func networksPage(m *Model) ggui.Widget {
 			})),
 			ui.Button(tr("Create network"), m.OpenNetworkDialog).Size(ui.ButtonSmall).Icon(glyph(lucide.Plus, 14)).BindDisabled(closed),
 		)),
-		tabBar(
-			ui.Tabs(scopeBind, tabs...).Line().Name(tr("Network status")),
-			quietFilter(m.NetworkQuery, tr("Filter"), tr("Filter by name, subnet or project")),
-		),
+		// The tabs and the filter are the list's: the map draws what runs,
+		// whatever the list was narrowed to.
+		ggui.If(ggui.Not(m.NetworkMap), func() ggui.Widget {
+			return tabBar(
+				ui.Tabs(scopeBind, tabs...).Line().Name(tr("Network status")),
+				quietFilter(m.NetworkQuery, tr("Filter"), tr("Filter by name, subnet or project")),
+			)
+		}),
 	).Stretch()
 
 	netKey := func(n dockerapi.Network) string { return n.ID }
@@ -168,8 +180,20 @@ func networksPage(m *Model) ggui.Widget {
 			widget.Expanded(widget.Scroll(widget.Box(widget.Column(list, hint).Stretch()).Pad(2, pageSide, 16, pageSide))),
 		).Stretch()
 	})
+	// The map stands in for the list, and shows without the engine too:
+	// sandboxes have ports of this computer with Docker closed.
+	content := ggui.View(m.NetworkMap, func(on bool) ggui.Widget {
+		if !on {
+			return widget.Column(bulkBar, widget.Expanded(body)).Stretch()
+		}
+		note := widget.Text(tr("This computer's ports and names lead to what runs, and containers to the networks they are on. Choose one to open it.")).Size(12.5).Color(colorDim)
+		return widget.Scroll(widget.Box(widget.Column(
+			connectionMapView(m, mapOptions{Scope: ScopeAll}, 520, true),
+			note,
+		).Gap(10).Stretch()).Pad(12, pageSide, 16, pageSide))
+	})
 
-	page := widget.Column(bar, bulkBar, widget.Expanded(body)).Stretch()
+	page := widget.Column(bar, widget.Expanded(content)).Stretch()
 	open := ggui.Map(m.Network, func(n dockerapi.Network) bool { return n.ID != "" })
 	return sheetOverlay(m, page, networkSheet(m), open)
 }

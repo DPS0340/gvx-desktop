@@ -15,6 +15,7 @@ import (
 
 	"github.com/ironpark/gvx-desktop/internal/imagefs"
 	"github.com/ironpark/gvx-desktop/internal/overlay/guestcfg"
+	"github.com/ironpark/gvx-desktop/internal/rungv"
 	"github.com/ironpark/gvx-desktop/internal/sandbox"
 )
 
@@ -306,7 +307,7 @@ func (e *Engine) stopHealthMonitor(id string) {
 
 func (e *Engine) runHealthMonitor(ctx context.Context, id string, gen uint64, hc *HealthConfig, startedAt time.Time) {
 	if startedAt.IsZero() {
-		startedAt = time.Now().UTC()
+		startedAt = time.Now()
 	}
 	argv := hc.argv()
 	if len(argv) == 0 {
@@ -407,13 +408,17 @@ func (e *Engine) runOneHealthProbe(ctx context.Context, c Container, argv []stri
 		err  error
 	)
 	for {
-		ctl := e.ctrControl(c)
+		cur, ok := e.healthLookupRun(c.ID, c.runGen)
+		if !ok || e.isContainerPaused(cur) {
+			return HealthcheckResult{}, false
+		}
+		ctl := e.ctrControl(cur)
 		if ctl != nil {
 			proc, err = ctl.Exec(probeCtx, opts)
 			if err == nil {
 				break
 			}
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || controlCode(err) == rungv.CodeAlreadyPaused {
 				return HealthcheckResult{}, false
 			}
 			if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
@@ -433,7 +438,7 @@ func (e *Engine) runOneHealthProbe(ctx context.Context, c Container, argv []stri
 				}, true
 			}
 		}
-		if _, ok := e.healthLookupRun(c.ID, c.runGen); !ok {
+		if cur, ok := e.healthLookupRun(c.ID, c.runGen); !ok || e.isContainerPaused(cur) {
 			return HealthcheckResult{}, false
 		}
 		retryTimer := time.NewTimer(50 * time.Millisecond)

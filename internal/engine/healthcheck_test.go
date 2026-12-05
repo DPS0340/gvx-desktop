@@ -209,21 +209,28 @@ func TestHealthcheckStartPeriodAndTimeoutAndPausedSkip(t *testing.T) {
 	fake.Script = func(p *fakeProc) int { return <-p.end }
 	fake.addImage("app:1", ImageConfig{Cmd: []string{"/bin/sleep", "60"}})
 
-	var calls atomic.Int32
+	var (
+		calls    atomic.Int32
+		inFlight atomic.Int32
+		stage    atomic.Int32
+	)
 	ctl := &fakeControl{
 		execFn: func(ctx context.Context, o sandbox.ExecOptions) (sandbox.ExecProcess, error) {
 			n := calls.Add(1)
+			inFlight.Add(1)
 			return newFakeExecProc(200+int(n), func(p *fakeExecProc) (int, error) {
-				if n <= 2 {
-					// Fail quickly during start_period -> must stay "starting", streak 0.
+				defer inFlight.Add(-1)
+				switch stage.Load() {
+				case 0:
+					// Fail quickly during start_period -> must stay "starting", streak 0 (despite Retries=1).
 					return 1, nil
-				}
-				if n == 3 {
+				case 1:
 					// Hang past timeout -> must be killed and recorded as ExitCode -1.
 					<-ctx.Done()
 					return 137, ctx.Err()
+				default:
+					return 0, nil
 				}
-				return 0, nil
 			}), nil
 		},
 	}
@@ -234,10 +241,10 @@ func TestHealthcheckStartPeriodAndTimeoutAndPausedSkip(t *testing.T) {
 		"Image": "app:1",
 		"Healthcheck": map[string]any{
 			"Test":          []string{"CMD", "probe"},
-			"StartPeriod":   int64(120 * time.Millisecond),
-			"StartInterval": int64(30 * time.Millisecond),
-			"Interval":      int64(40 * time.Millisecond),
-			"Timeout":       int64(60 * time.Millisecond),
+			"StartPeriod":   int64(5 * time.Second),
+			"StartInterval": int64(25 * time.Millisecond),
+			"Interval":      int64(35 * time.Millisecond),
+			"Timeout":       int64(50 * time.Millisecond),
 			"Retries":       1,
 		},
 	})
@@ -257,22 +264,28 @@ func TestHealthcheckStartPeriodAndTimeoutAndPausedSkip(t *testing.T) {
 		t.Fatalf("start = %d %s", st, body)
 	}
 
-	// Wait until probe 2 has completed while still in start_period: status must remain starting with streak 0.
-	deadline := time.Now().Add(3 * time.Second)
+	// Wait until at least 2 failing probes complete during start_period: status must remain starting with streak 0.
+	sawStartPeriod := false
+	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		c, _ := te.Engine.lookup("hc-sp")
 		if c.State.Health != nil && len(c.State.Health.Log) >= 2 {
 			if c.State.Health.Status != HealthStarting || c.State.Health.FailingStreak != 0 {
 				t.Fatalf("during start_period: got %+v, want starting streak 0", c.State.Health)
 			}
+			sawStartPeriod = true
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if !sawStartPeriod {
+		c, _ := te.Engine.lookup("hc-sp")
+		t.Fatalf("timed out waiting for 2 start_period probes: health=%+v", c.State.Health)
+	}
 
-	// Eventually probe 3 times out (ExitCode -1) and probe 4 succeeds (healthy).
+	// Advance to timeout stage and verify probe times out with ExitCode -1.
+	stage.Store(1)
 	sawTimeout := false
-	sawHealthy := false
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		c, _ := te.Engine.lookup("hc-sp")
@@ -280,25 +293,45 @@ func TestHealthcheckStartPeriodAndTimeoutAndPausedSkip(t *testing.T) {
 			for _, entry := range c.State.Health.Log {
 				if entry.ExitCode == -1 && strings.Contains(entry.Output, "timeout") {
 					sawTimeout = true
+					break
 				}
 			}
-			if c.State.Health.Status == HealthHealthy {
-				sawHealthy = true
+			if sawTimeout {
 				break
 			}
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
-	if !sawTimeout || !sawHealthy {
+	if !sawTimeout {
 		c, _ := te.Engine.lookup("hc-sp")
-		t.Fatalf("sawTimeout=%v sawHealthy=%v health=%+v", sawTimeout, sawHealthy, c.State.Health)
+		t.Fatalf("sawTimeout=%v health=%+v", sawTimeout, c.State.Health)
+	}
+
+	// Advance to passing stage and verify transition to healthy.
+	stage.Store(2)
+	sawHealthy := false
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		c, _ := te.Engine.lookup("hc-sp")
+		if c.State.Health != nil && c.State.Health.Status == HealthHealthy {
+			sawHealthy = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawHealthy {
+		c, _ := te.Engine.lookup("hc-sp")
+		t.Fatalf("sawHealthy=%v health=%+v", sawHealthy, c.State.Health)
 	}
 
 	// Pausing the container stops new probes from running.
 	if st, body := te.do(t, http.MethodPost, "/containers/hc-sp/pause", nil); st != http.StatusNoContent {
 		t.Fatalf("pause = %d %s", st, body)
 	}
-	time.Sleep(60 * time.Millisecond)
+	deadline = time.Now().Add(2 * time.Second)
+	for inFlight.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	countPaused := calls.Load()
 	time.Sleep(120 * time.Millisecond)
 	if after := calls.Load(); after != countPaused {

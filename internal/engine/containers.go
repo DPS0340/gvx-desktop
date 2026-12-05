@@ -655,7 +655,8 @@ func (e *Engine) startContainer(id string) error {
 	// Mark running and record reserved ports BEFORE releasing portMu and
 	// before calling runner.Start, so concurrent starts see these ports and
 	// an instantaneous EventExited cannot be overwritten.
-	startedAt := time.Now().UTC()
+	startedMono := time.Now()
+	startedAt := startedMono.UTC()
 	e.ctr.mu.Lock()
 	c, ok = e.ctr.byID[id]
 	if !ok {
@@ -735,6 +736,7 @@ func (e *Engine) startContainer(id string) error {
 				c.State.Pid = st.PID
 			}
 			if !st.StartedAt.IsZero() {
+				startedMono = st.StartedAt
 				startedAt = st.StartedAt.UTC()
 				c.State.StartedAt = startedAt
 			}
@@ -749,7 +751,7 @@ func (e *Engine) startContainer(id string) error {
 	e.ctr.mu.Unlock()
 
 	if runHealth && stillRunningGen {
-		e.startHealthMonitor(id, gen, hc, startedAt)
+		e.startHealthMonitor(id, gen, hc, startedMono)
 	}
 	if emitStart {
 		e.emit(Event{Type: "container", Action: "start", ID: id, Attributes: attrs})

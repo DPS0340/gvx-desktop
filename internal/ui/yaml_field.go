@@ -16,9 +16,10 @@ const (
 )
 
 // yamlSuggest is what is offered for the word at the caret: the ways to
-// complete it, the first the one Tab writes, and the word they are for.
+// complete it, the one of them Tab writes, and the word they are for.
 type yamlSuggest struct {
 	choices []yamlChoice
+	at      int
 	from    int
 	prefix  string
 }
@@ -27,10 +28,9 @@ type yamlSuggest struct {
 // font, and with a new line indented as the one before it asks.
 //
 // With choose it completes what is typed, a key or the value of one: the
-// ways to are shown in a line under the field, and Tab writes the first.
-// They are under the field and not at the caret, where ggui's editor does
-// not say it is. can, when it is not nil, says whether choose has anything
-// to complete with: the line says so only then.
+// ways to are listed under the caret, the arrows go through them and Tab
+// writes the one they are at. can, when it is not nil, says whether choose
+// has anything to complete with: a line under the field says so only then.
 func yamlEditor(value ggui.Binding[string], lines int, placeholder, name string, choose func(yamlCursor) []yamlChoice, can ggui.Readable[bool]) ggui.Widget {
 	offered := ggui.State(yamlSuggest{}).WithEqual(func(a, b yamlSuggest) bool {
 		return len(a.choices) == 0 && len(b.choices) == 0
@@ -64,6 +64,11 @@ func yamlEditor(value ggui.Binding[string], lines int, placeholder, name string,
 		}
 		offered.Set(yamlSuggest{choices: list, from: cur.from, prefix: cur.prefix})
 	}
+	move := func(by int) {
+		s := ggui.Peek(offered)
+		s.at = (s.at + by + len(s.choices)) % len(s.choices)
+		offered.Set(s)
+	}
 	take := func() {
 		s := ggui.Peek(offered)
 		st := in.EditingState()
@@ -73,7 +78,7 @@ func yamlEditor(value ggui.Binding[string], lines int, placeholder, name string,
 			return
 		}
 		in.Select(s.from, st.Caret)
-		in.Replace(s.choices[0].insert)
+		in.Replace(s.choices[min(s.at, len(s.choices)-1)].insert)
 	}
 	plain := func(ev ggui.KeyEvent) bool { return ev.Kind == ggui.KeyPress && ev.Mods == (ggui.Mods{}) }
 	f.OnChange(func(string) { offer() })
@@ -82,6 +87,9 @@ func yamlEditor(value ggui.Binding[string], lines int, placeholder, name string,
 	f.ClaimKeys(func(ev ggui.KeyEvent) bool {
 		return plain(ev) && has() && (ev.Key == ggui.KeyTab || ev.Key == ggui.KeyEscape)
 	})
+	arrows := func(ev ggui.KeyEvent) bool {
+		return plain(ev) && len(ggui.Peek(offered).choices) > 1 && (ev.Key == ggui.KeyArrowUp || ev.Key == ggui.KeyArrowDown)
+	}
 	f.OnKey(func(ev ggui.KeyEvent) bool {
 		if ev.Kind != ggui.KeyPress {
 			return false
@@ -105,7 +113,12 @@ func yamlEditor(value ggui.Binding[string], lines int, placeholder, name string,
 			}
 		case ggui.KeyArrowUp, ggui.KeyArrowDown, ggui.KeyArrowLeft, ggui.KeyArrowRight,
 			ggui.KeyHome, ggui.KeyEnd, ggui.KeyPageUp, ggui.KeyPageDown:
-			// The caret leaves the word.
+			// Up and down go through what is offered, when there is more
+			// than one: any other way, the caret leaves the word.
+			if arrows(ev) {
+				move(map[bool]int{true: 1, false: -1}[ev.Key == ggui.KeyArrowDown])
+				return true
+			}
 			none()
 		}
 		return false
@@ -116,36 +129,78 @@ func yamlEditor(value ggui.Binding[string], lines int, placeholder, name string,
 	if choose == nil {
 		return field
 	}
-	key := func(label string) ggui.Widget {
-		return widget.Box(widget.Text(label).Size(11).Color(colorGray).NoWrap()).Pad(1, 5).Radius(4).Fill(uitheme.Secondary)
-	}
-	word := func(c yamlChoice, first bool) ggui.Widget {
-		t := ui.Mono(c.label).Size(12).NoWrap()
-		if !first {
-			return t.Color(colorGray)
-		}
-		return t.Weight(ggui.WeightSemibold)
-	}
+	field = &yamlAtCaret{field: field, offered: offered}
 	if can == nil {
 		can = ggui.State(true)
 	}
-	type shown struct {
-		yamlSuggest
-		can bool
-	}
-	line := ggui.View(ggui.Combine(offered, can, func(s yamlSuggest, can bool) shown { return shown{s, can} }).WithEqual(nil), func(s shown) ggui.Widget {
-		if len(s.choices) == 0 {
-			if !s.can {
-				return ggui.Empty()
-			}
-			return widget.Row(key("Tab"), widget.Text(tr("completes a key or a value as you type")).Size(12).Color(colorDim).NoWrap()).
-				Gap(6).Align(widget.AlignCenter)
+	hint := ggui.View(can, func(can bool) ggui.Widget {
+		if !can {
+			return ggui.Empty()
 		}
-		cells := []ggui.Widget{key("Tab")}
-		for i, c := range s.choices {
-			cells = append(cells, word(c, i == 0))
-		}
-		return widget.Row(cells...).Gap(10).Align(widget.AlignCenter)
+		return widget.Row(yamlKeyCap("Tab"), widget.Text(tr("completes a key or a value as you type")).Size(12).Color(colorDim).NoWrap()).
+			Gap(6).Align(widget.AlignCenter)
 	})
-	return widget.Column(field, widget.Box(line).Height(20).Clip()).Gap(6).Stretch()
+	return widget.Column(field, widget.Box(hint).Height(20).Clip()).Gap(6).Stretch()
+}
+
+func yamlKeyCap(label string) ggui.Widget {
+	return widget.Box(widget.Text(label).Size(11).Color(colorGray).NoWrap()).Pad(1, 5).Radius(4).Fill(uitheme.Secondary)
+}
+
+// yamlAtCaret is a YAML field with what is offered for the word being
+// typed listed at the caret, over whatever is under the field.
+type yamlAtCaret struct {
+	field   ggui.Widget
+	offered *ggui.StateValue[yamlSuggest]
+	env     ggui.Env
+}
+
+func (w *yamlAtCaret) Layout(c ggui.Constraints, env ggui.Env) ggui.Size {
+	w.env = env
+	return w.field.Layout(c, env)
+}
+
+func (w *yamlAtCaret) Paint(dst *ggui.Canvas, r ggui.Rect) {
+	dst.Paint(w.field, r)
+	s := w.offered.Get()
+	if len(s.choices) == 0 {
+		return
+	}
+	// The caret the field has just painted: none when the field has no
+	// focus, or has scrolled the caret out of sight.
+	caret, ok := dst.CaretRect()
+	if !ok {
+		return
+	}
+	list := yamlChoiceList(s)
+	dst.Overlay(func(dst *ggui.Canvas) {
+		const gap, edge = 4.0, 8.0
+		room := dst.Size()
+		size := list.Layout(ggui.Loose(ggui.Sz(420, 240)), w.env)
+		at := ggui.Pt(caret.Origin.X-9, caret.Origin.Y+caret.Size.H+gap)
+		// Over the caret where there is no room under it, and no further
+		// right than the window goes.
+		if at.Y+size.H > room.H-edge && caret.Origin.Y-gap-size.H >= edge {
+			at.Y = caret.Origin.Y - gap - size.H
+		}
+		at.X = max(edge, min(at.X, room.W-edge-size.W))
+		dst.Paint(list, ggui.Rct(at, size))
+	})
+}
+
+// yamlChoiceList is the list at the caret: the ways to complete the word,
+// with the one Tab writes marked.
+func yamlChoiceList(s yamlSuggest) ggui.Widget {
+	rows := make([]ggui.Widget, len(s.choices))
+	for i, c := range s.choices {
+		label := ui.Mono(c.label).Size(12).NoWrap()
+		row := widget.Box(widget.Row(widget.Expanded(label.Color(colorGray))).Align(widget.AlignCenter)).Pad(3, 8).Radius(5)
+		if i == s.at {
+			row = widget.Box(widget.Row(widget.Expanded(label.Weight(ggui.WeightSemibold)), yamlKeyCap("Tab")).
+				Gap(12).Align(widget.AlignCenter)).Pad(3, 8).Radius(5).Fill(uitheme.Accent)
+		}
+		rows[i] = row
+	}
+	return widget.Box(widget.Column(rows...).Stretch()).Pad(4).Radius(8).
+		Fill(uitheme.Popover).Border(1, colorBorder).Shadow(uitheme.Default().PanelShadow)
 }

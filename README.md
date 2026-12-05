@@ -16,7 +16,14 @@ GVX Desktop runs Linux containers as unprivileged [gvx](https://github.com/gfire
 
 ### macOS
 
-On an Apple silicon Mac running macOS 13 or later, install with [Homebrew](https://brew.sh):
+On an Apple silicon Mac running macOS 13 or later, download `gvx-desktop-<version>-macos-arm64.dmg` from the [latest release](https://github.com/ironpark/gvx-desktop/releases/latest), open it, and drag **GVX Desktop** to **Applications**.
+
+The app is signed with a Developer ID and notarized by Apple, so it opens like any other downloaded app. New versions are offered in the app, under **Settings → GVX Desktop updates**.
+
+<details>
+<summary>Install with Homebrew</summary>
+
+Install the cask with [Homebrew](https://brew.sh):
 
 ```sh
 brew install --cask ironpark/tap/gvx-desktop
@@ -29,19 +36,33 @@ brew update
 brew upgrade --cask ironpark/tap/gvx-desktop
 ```
 
-For a manual install, download `gvx-desktop-<version>-macos-arm64.dmg` and its `.sha256` file from the [release page](https://github.com/ironpark/gvx-desktop/releases). Verify the checksum from the folder containing both files, then open the DMG and drag **GVX Desktop** to **Applications**.
+</details>
+
+<details>
+<summary>Verify the checksum</summary>
+
+Download the `.sha256` file published next to the DMG, and check it from the folder containing both files before you open the DMG:
 
 ```sh
 shasum -a 256 -c gvx-desktop-*-macos-arm64.dmg.sha256
 ```
 
-If macOS blocks an ad hoc signed build downloaded directly, try opening the app, then look for **Open Anyway** under **System Settings → Privacy & Security**. On macOS 14 and earlier, you can also Control-click the app and choose **Open**. After verifying the download, you can remove the quarantine attribute from the copy in **Applications** if needed:
+[Verify downloads](#verify-downloads) has the build provenance check.
+
+</details>
+
+<details>
+<summary>Releases before 0.13.0</summary>
+
+Releases before 0.13.0 were ad hoc signed, and macOS blocks one downloaded directly. Try opening the app, then look for **Open Anyway** under **System Settings → Privacy & Security**. On macOS 14 and earlier, you can also Control-click the app and choose **Open**. After verifying the download, you can remove the quarantine attribute from the copy in **Applications** if needed:
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/GVX Desktop.app"
 ```
 
-The Homebrew cask handles the quarantine attribute for ad hoc signed builds automatically.
+The Homebrew cask handles the quarantine attribute for those builds automatically.
+
+</details>
 
 The macOS app bundle includes the official Docker CLI (`docker`, `buildx`, and `compose`) inside `Contents/Helpers`. You can expose the bundled Docker CLI and `rungvx` to your terminals via `~/.gvx/bin` under **Settings → Docker** and **Settings → rungvx**.
 

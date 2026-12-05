@@ -16,7 +16,14 @@ GVX Desktop은 별도의 Linux VM, 백그라운드 데몬, root 권한 없이 Li
 
 ### macOS
 
-macOS 13 이상이 설치된 Apple Silicon Mac에서 [Homebrew](https://brew.sh)로 설치합니다.
+macOS 13 이상이 설치된 Apple Silicon Mac에서 [최신 릴리스](https://github.com/ironpark/gvx-desktop/releases/latest)의 `gvx-desktop-<version>-macos-arm64.dmg`를 내려받아 연 다음 **GVX Desktop**을 **응용 프로그램** 폴더로 옮깁니다.
+
+앱은 Developer ID로 서명되고 Apple의 공증을 받았으므로, 내려받은 다른 앱처럼 바로 열립니다. 새 버전은 앱의 **설정 → GVX Desktop 업데이트**에서 안내합니다.
+
+<details>
+<summary>Homebrew로 설치</summary>
+
+[Homebrew](https://brew.sh)로 cask를 설치합니다.
 
 ```sh
 brew install --cask ironpark/tap/gvx-desktop
@@ -29,19 +36,33 @@ brew update
 brew upgrade --cask ironpark/tap/gvx-desktop
 ```
 
-직접 설치하려면 [릴리스 페이지](https://github.com/ironpark/gvx-desktop/releases)에서 `gvx-desktop-<version>-macos-arm64.dmg`와 함께 게시된 `.sha256` 파일을 다운로드합니다. 두 파일이 있는 폴더에서 체크섬을 확인한 다음 DMG를 열어 **GVX Desktop**을 **응용 프로그램** 폴더로 옮깁니다.
+</details>
+
+<details>
+<summary>체크섬 확인</summary>
+
+DMG와 함께 게시된 `.sha256` 파일을 내려받고, DMG를 열기 전에 두 파일이 있는 폴더에서 확인합니다.
 
 ```sh
 shasum -a 256 -c gvx-desktop-*-macos-arm64.dmg.sha256
 ```
 
-직접 내려받은 ad hoc 서명 빌드를 macOS가 차단하면 앱을 한 번 열어 본 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 확인합니다. macOS 14 이하에서는 앱을 Control 키를 누른 채 클릭하고 **열기**를 선택할 수도 있습니다. 다운로드를 검증한 뒤 필요한 경우 **응용 프로그램** 폴더에 있는 앱의 격리 속성을 제거합니다.
+빌드 출처 검증은 [다운로드 검증](#다운로드-검증)에 있습니다.
+
+</details>
+
+<details>
+<summary>0.13.0 이전 릴리스</summary>
+
+0.13.0 이전 릴리스는 ad hoc 서명이라, 직접 내려받으면 macOS가 차단합니다. 앱을 한 번 열어 본 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 확인합니다. macOS 14 이하에서는 앱을 Control 키를 누른 채 클릭하고 **열기**를 선택할 수도 있습니다. 다운로드를 검증한 뒤 필요한 경우 **응용 프로그램** 폴더에 있는 앱의 격리 속성을 제거합니다.
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/GVX Desktop.app"
 ```
 
-Homebrew cask는 ad hoc 서명 빌드의 격리 속성을 자동으로 처리합니다.
+Homebrew cask는 이 빌드들의 격리 속성을 자동으로 처리합니다.
+
+</details>
 
 macOS 앱 번들에는 공식 Docker CLI(`docker`, `buildx`, `compose`)가 `Contents/Helpers` 안에 포함되어 있습니다. **설정 → Docker** 및 **설정 → rungvx**에서 `~/.gvx/bin`을 통해 번들 Docker CLI와 `rungvx`를 터미널 `PATH`에 등록할 수 있습니다.
 

@@ -168,7 +168,7 @@ Because the gvx Go SDK constrains the calling process, GVX Desktop runs one `run
 | [internal/store](internal/store) | Persist `sandboxes.json` and `settings.json` in the user configuration directory. |
 | [internal/ui](internal/ui) | All `ggui` application screens, dialogs, sidebar navigation, tray integration, Command Palette, and i18n catalogs. |
 | [cmd/installer](cmd/installer) | Self-contained Windows GUI setup and uninstaller wizard (`gvx-desktop-<version>-windows-<arch>-setup.exe`) built with `ggui/installer`. |
-| [release/](release/) | Deterministic build driver (`repro-build.sh`), toolchain & Docker CLI pins (`toolchain.env`, `docker-cli.env`), bundle/archive tooling (`bundletool/`, `repro-pack.go`, `fetch-docker-cli.sh`, `check-bundle.sh`), Homebrew cask (`cask.sh`), and Chocolatey (`choco.sh`). |
+| [release/](release/) | Deterministic build driver (`repro-build.sh`), toolchain & Docker CLI pins (`toolchain.env`, `docker-cli.env`), bundle/archive tooling (`bundletool/`, `repro-pack.go`, `fetch-docker-cli.sh`, `check-bundle.sh`), Homebrew cask (`cask.sh`), Chocolatey (`choco.sh`), and the AUR package (`aur.sh`). |
 
 ### Design documents
 
@@ -198,6 +198,26 @@ The [release workflow](.github/workflows/release.yml) runs entirely on GitHub-ho
 - **Downstream package managers**:
   - Updates `ironpark/homebrew-tap` via [release/cask.sh](release/cask.sh) using `TAP_GITHUB_TOKEN`.
   - Optionally packages and publishes to Chocolatey via [release/choco.sh](release/choco.sh) when the repository variable `CHOCO_PUBLISH` is set to `true` (see the workflow header for optional signing, notarization, Sparkle `GGUI_UPDATE_PRIVATE_KEY`, and `CHOCO_API_KEY` secrets).
+  - Writes the AUR package `gvx-desktop-bin` via [release/aur.sh](release/aur.sh) and builds, checks with `namcap`, installs, and removes it in an `archlinux:base-devel` container on every run, pull requests included. On a release it pushes the package to the AUR using `AUR_SSH_PRIVATE_KEY`; without the secret it leaves the AUR as it is.
+
+### Setting up the AUR package
+
+The AUR has no organization accounts: the package belongs to the AUR account whose SSH key the workflow pushes with. Once:
+
+1. Register at [aur.archlinux.org](https://aur.archlinux.org/register) and add the public half of a new SSH key, made for this alone (`ssh-keygen -t ed25519 -f aur -C gvx-desktop-aur`), under **My Account → SSH Public Key**.
+2. Store the private half as the repository secret `AUR_SSH_PRIVATE_KEY`.
+
+The next release's push makes `gvx-desktop-bin` on the AUR. To publish the current release without waiting for one, write the package and push it by hand:
+
+```sh
+V=0.13.0  # the current release
+curl -fsSL "https://github.com/ironpark/gvx-desktop/releases/download/v$V/SHA256SUMS" -o SHA256SUMS
+git clone ssh://aur@aur.archlinux.org/gvx-desktop-bin.git aur
+./release/aur.sh "$V" \
+  "$(awk '/linux-amd64.tar.gz$/ {print $1}' SHA256SUMS)" \
+  "$(awk '/linux-arm64.tar.gz$/ {print $1}' SHA256SUMS)" aur
+cd aur && git add PKGBUILD .SRCINFO && git commit -m "Update to $V" && git push origin HEAD:master
+```
 
 ### Reproducing a release locally
 
